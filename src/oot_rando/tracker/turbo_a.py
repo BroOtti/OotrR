@@ -576,7 +576,10 @@ def read_binds(hookshot_root):
 
 
 # --- Linux uinput + evdev backend ---
-import fcntl
+try:
+    import fcntl
+except ImportError:
+    fcntl = None  # type: ignore[assignment]
 import struct
 
 _EV_SYN = 0x00
