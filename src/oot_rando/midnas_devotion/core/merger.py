@@ -15,7 +15,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 import shutil
+from oot_rando.parallel import io_workers, parallel_copy_tree
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
@@ -362,14 +364,14 @@ def run_build(
         try:
             if char_src:
                 log(f"1. Copying character mod ({char_name})...")
-                shutil.copytree(char_src, stage_dir, dirs_exist_ok=True)
+                parallel_copy_tree(char_src, stage_dir)
             else:
                 log("1. Skipping character mod (Vanilla Link)")
             emit_progress(18)
 
             if rando_src:
                 log(f"2. Overlaying {os.path.basename(rando_src)}...")
-                shutil.copytree(rando_src, stage_dir, dirs_exist_ok=True)
+                parallel_copy_tree(rando_src, stage_dir)
             else:
                 log("2. Skipping randomizer overlay (No Randomizer)")
             emit_progress(30)
@@ -450,11 +452,22 @@ def run_build(
             emit_progress(50)
 
             # 4. Patch Havok Cloth on swapped NPC packs from character mod.
+            npc_packs = list(_discover_swapped_npc_packs(char_src))
             patched_npcs = []
-            for pack_name in _discover_swapped_npc_packs(char_src):
-                pack_path = os.path.join(stage_dir, "romfs", "Pack", "Actor", pack_name)
-                if patch_npc_cloth(pack_path, codecs):
-                    patched_npcs.append(pack_name)
+            npc_workers = io_workers(len(npc_packs), min_tasks=2)
+            if npc_workers > 1:
+                def _patch_one(pack_name):
+                    pack_path = os.path.join(stage_dir, "romfs", "Pack", "Actor", pack_name)
+                    return pack_name if patch_npc_cloth(pack_path, codecs) else None
+                with ThreadPoolExecutor(max_workers=npc_workers) as pool:
+                    for res in pool.map(_patch_one, npc_packs):
+                        if res is not None:
+                            patched_npcs.append(res)
+            else:
+                for pack_name in npc_packs:
+                    pack_path = os.path.join(stage_dir, "romfs", "Pack", "Actor", pack_name)
+                    if patch_npc_cloth(pack_path, codecs):
+                        patched_npcs.append(pack_name)
             log(f"4. Patched Havok Cloth on {len(patched_npcs)} character-swapped NPC(s): {patched_npcs}")
             emit_progress(60)
 

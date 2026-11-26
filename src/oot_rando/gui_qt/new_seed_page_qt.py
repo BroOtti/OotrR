@@ -203,6 +203,7 @@ class _GenerateThread(QThread):
 
     def run(self) -> None:
         try:
+            from oot_rando.gui.generation_worker import generate_isolated
             self.progress.emit("Running upfront preflight checks…")
             randomizer_services.preflight_plain_generation(
                 self._nup,
@@ -213,12 +214,12 @@ class _GenerateThread(QThread):
                 check_game_closed=False,
             )
             self.progress.emit("Generating and installing seed into " + str(self._mods) + "…")
-            result = randomizer_services.generate_in_mods(
+            result = generate_isolated(
                 self._nup,
                 self._mods,
                 self._settings,
-                progress=lambda msg: self.progress.emit(str(msg)),
-                archive=ARCHIVE,
+                ARCHIVE,
+                lambda msg: self.progress.emit(str(msg)),
             )
             installed_dir = result[0] if isinstance(result, tuple) else result
             self.finished_ok.emit(str(installed_dir))

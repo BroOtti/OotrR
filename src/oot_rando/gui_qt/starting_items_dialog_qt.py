@@ -65,15 +65,17 @@ ITEM_CATEGORIES: List[Tuple[str, List[Tuple[str, int]]]] = [
         ("Gold Skulltula Token", 100),
     ]),
     ("Stones & Medallions", [
+        ("__HEADER__", "Spiritual Stones"),
         ("Kokiri Emerald", 1),
         ("Goron Ruby", 1),
         ("Zora Sapphire", 1),
+        ("__HEADER__", "Medallions"),
+        ("Light Medallion", 1),
         ("Forest Medallion", 1),
         ("Fire Medallion", 1),
         ("Water Medallion", 1),
         ("Spirit Medallion", 1),
         ("Shadow Medallion", 1),
-        ("Light Medallion", 1),
     ]),
     ("Songs", [
         ("Zeldas Lullaby", 1),
@@ -194,7 +196,7 @@ class StartingItemsDialog(QDialog):
 
             grid.setRowStretch(row_i + 1, 1)
             scroll.setWidget(page)
-            self.tabs.addTab(scroll, cat_name)
+            self.tabs.addTab(scroll, cat_name.replace('&', '&&'))
 
         self.summary_lbl = QLabel("", self)
         self.summary_lbl.setObjectName("SmallLabel")
