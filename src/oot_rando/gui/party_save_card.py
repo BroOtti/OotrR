@@ -419,7 +419,9 @@ def summarize_party_save(seed_dir, saves_dir):
 
     hearts = 3 + int(counts.get("Heart Container", 0)) + (int(counts.get("Piece of Heart", 0)) // 4)
     skulltulas = int(counts.get("Gold Skulltula Token", 0))
-    rupees = int(counts.get("Rupees", counts.get("Rupee", 0)))
+    from oot_rando.tracker.auto_tracker import snapshot_rupees
+    snap_rupees = snapshot_rupees(snapshot)
+    rupees = snap_rupees if snap_rupees is not None else int(counts.get("Rupees", counts.get("Rupee", 0)))
     items_grid, stones, medallions, songs_top, songs_warp, songs_extra = _build_grid_and_badges(counts, known, tracked)
 
     # Normalize remake Echo Gem alias alongside Stone of Agony without duplicating

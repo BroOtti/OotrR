@@ -528,7 +528,29 @@ class QtGameHud(QWidget):
 
         self.checks_lbl = QLabel("0 / 0 checks", self.panel)
         self.checks_lbl.setStyleSheet("font-size: 8.5pt; font-weight: 700; color: #e8edf2;")
-        hdr.addWidget(self.checks_lbl, 1)
+        hdr.addWidget(self.checks_lbl)
+
+        self.gs_icon_lbl = QLabel("GS", self.panel)
+        self.gs_icon_lbl.setStyleSheet("font-size: 7.5pt; font-weight: 700; color: #e6c253; padding-left: 4px;")
+        self.gs_icon_lbl.setToolTip("Gold Skulltula Tokens")
+        hdr.addWidget(self.gs_icon_lbl)
+
+        self.gs_val_lbl = QLabel("0", self.panel)
+        self.gs_val_lbl.setStyleSheet("font-size: 8.5pt; font-weight: 700; color: #9aa5b1;")
+        self.gs_val_lbl.setToolTip("Gold Skulltula Tokens")
+        hdr.addWidget(self.gs_val_lbl)
+
+        self.rupee_icon_lbl = QLabel("◆", self.panel)
+        self.rupee_icon_lbl.setStyleSheet("font-size: 8pt; font-weight: 700; color: #5ce08e; padding-left: 4px;")
+        self.rupee_icon_lbl.setToolTip("Current Rupees")
+        hdr.addWidget(self.rupee_icon_lbl)
+
+        self.rupee_val_lbl = QLabel("0", self.panel)
+        self.rupee_val_lbl.setStyleSheet("font-size: 8.5pt; font-weight: 700; color: #9aa5b1;")
+        self.rupee_val_lbl.setToolTip("Current Rupees")
+        hdr.addWidget(self.rupee_val_lbl)
+
+        hdr.addStretch(1)
 
         self.mode_btn = QPushButton("Pin", self.panel)
         self.mode_btn.setToolTip("Toggle Pin (always visible) vs Auto (only visible while Longshot is running)")
@@ -903,6 +925,30 @@ class QtGameHud(QWidget):
         if souls:
             txt += " · Souls " + str(souls[0]) + "/" + str(souls[1])
         self.checks_lbl.setText(txt)
+        skulls = max(0, int(model.get("skulltulas") or 0))
+        rupees = max(0, int(model.get("rupees") or 0))
+        gs_pm = _resolve_hud_icon("Item_Token_Gold", dirs, 14, skulls > 0)
+        if not gs_pm.isNull():
+            self.gs_icon_lbl.setText("")
+            self.gs_icon_lbl.setPixmap(gs_pm)
+        else:
+            self.gs_icon_lbl.setPixmap(QPixmap())
+            self.gs_icon_lbl.setText("GS")
+        self.gs_val_lbl.setText(str(skulls))
+        self.gs_val_lbl.setStyleSheet(
+            "font-size: 8.5pt; font-weight: 700; color: " + ("#e6c253" if skulls > 0 else "#9aa5b1") + ";"
+        )
+        rp_pm = _resolve_hud_icon("Obj_Rupee_Green", dirs, 14, rupees > 0)
+        if not rp_pm.isNull():
+            self.rupee_icon_lbl.setText("")
+            self.rupee_icon_lbl.setPixmap(rp_pm)
+        else:
+            self.rupee_icon_lbl.setPixmap(QPixmap())
+            self.rupee_icon_lbl.setText("◆")
+        self.rupee_val_lbl.setText(str(rupees))
+        self.rupee_val_lbl.setStyleSheet(
+            "font-size: 8.5pt; font-weight: 700; color: " + ("#5ce08e" if rupees > 0 else "#9aa5b1") + ";"
+        )
         self.live_dot.setStyleSheet("color: " + ("#5ce08e" if live_active else "#e0b84c") + "; font-size: 9pt;")
         self.live_dot.setToolTip("Real-time RAM connected" if live_active else "Tracking from progress.sav")
         self.adjustSize()

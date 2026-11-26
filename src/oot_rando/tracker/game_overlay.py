@@ -602,6 +602,8 @@ def overlay_model(counts, readable, tracked, checks, states, keys=None):
     b_cnt = max(0, min(5, int((counts or {}).get("Bottle", 0) or 0)))
     if isinstance(model, dict):
         model["bottle_count"] = b_cnt
+        model["skulltulas"] = max(0, int((counts or {}).get("Gold Skulltula Token", 0) or 0))
+        model["rupees"] = max(0, int((counts or {}).get("Rupees", (counts or {}).get("Rupee", 0)) or 0))
         bottle_icons = set(ICONS.get("Bottle", ("Item_Bottle",))) if "ICONS" in globals() else {"Item_Bottle"}
         for val in model.values():
             if not isinstance(val, list):

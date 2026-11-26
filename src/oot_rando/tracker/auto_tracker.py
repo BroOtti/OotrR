@@ -30,6 +30,21 @@ BOTTLE_ITEM_NAMES = (
     'Rutos Letter',
 )
 
+RUPEE_INT_HASH = 0xA77921D7  # murmur3('PlayerStatus.CurrentRupee')
+
+
+def snapshot_rupees(snapshot):
+    if not isinstance(snapshot, dict):
+        return None
+    ints = snapshot.get("int")
+    if isinstance(ints, dict) and RUPEE_INT_HASH in ints:
+        try:
+            return max(0, int(ints[RUPEE_INT_HASH]))
+        except (TypeError, ValueError):
+            return 0
+    return None
+
+
 _SONG_STRING_TOKENS = {
     'Song_Lullaby': 'Zeldas Lullaby',
     'Song_Epona': 'Eponas Song',
@@ -672,8 +687,14 @@ class TrackerSession:
             )
             inv_counts["Bottle"] = b_cnt
             for item_name, amt in observed_checks.items():
-                if item_name in _SONG_STRING_TOKENS.values() or item_name.endswith('Song') or 'Lullaby' in item_name or item_name.startswith(('Minuet ', 'Bolero ', 'Serenade ', 'Requiem ', 'Nocturne ', 'Prelude ')):
+                if item_name in ("Gold Skulltula Token", "Heart Container", "Piece of Heart"):
                     inv_counts[item_name] = max(inv_counts[item_name], amt)
+                elif item_name in _SONG_STRING_TOKENS.values() or item_name.endswith('Song') or 'Lullaby' in item_name or item_name.startswith(('Minuet ', 'Bolero ', 'Serenade ', 'Requiem ', 'Nocturne ', 'Prelude ')):
+                    inv_counts[item_name] = max(inv_counts[item_name], amt)
+            rupee_val = snapshot_rupees(snapshot)
+            if rupee_val is not None:
+                inv_counts["Rupees"] = rupee_val
+                inv_known.add("Rupees")
             strings_map = snapshot.get('strings') if isinstance(snapshot, dict) else None
             if isinstance(strings_map, dict):
                 for val in strings_map.values():
