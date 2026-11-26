@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 from oot_rando.gui.party_save_card import _MEDALLION_TOKEN_MAP, _SONG_ICON_TOKENS, _STONE_TOKEN_MAP, _icon_search_dirs
 from oot_rando.gui_qt.theme_qt import COLORS
 
-_ICON_CACHE: Dict[Tuple[str, int, bool], QPixmap] = {}
+_ICON_CACHE: Dict[Tuple[str, int, bool, bool], QPixmap] = {}
 
 
 def _find_icon_file(token: str, search_dirs: List[Path]) -> Optional[Path]:
@@ -28,8 +28,8 @@ def _find_icon_file(token: str, search_dirs: List[Path]) -> Optional[Path]:
     return None
 
 
-def _load_qt_icon(icon_path: Path, size: int, owned: bool) -> QPixmap:
-    key = (str(icon_path), size, bool(owned))
+def _load_qt_icon(icon_path: Path, size: int, owned: bool, ghost_unowned: bool = False) -> QPixmap:
+    key = (str(icon_path), size, bool(owned), bool(ghost_unowned))
     cached = _ICON_CACHE.get(key)
     if cached is not None:
         return cached
@@ -40,13 +40,15 @@ def _load_qt_icon(icon_path: Path, size: int, owned: bool) -> QPixmap:
     pm = pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
     if not owned:
         img = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        lum_scale = 0.42 if ghost_unowned else 0.55
+        alpha_scale = 0.22 if ghost_unowned else 0.34
         for y in range(img.height()):
             for x in range(img.width()):
                 c = img.pixelColor(x, y)
                 if c.alpha() == 0:
                     continue
-                g = int((0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()) * 0.55)
-                img.setPixelColor(x, y, QColor(g, g, g, int(c.alpha() * 0.34)))
+                g = int((0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()) * lum_scale)
+                img.setPixelColor(x, y, QColor(g, g, g, int(c.alpha() * alpha_scale)))
         pm = QPixmap.fromImage(img)
     _ICON_CACHE[key] = pm
     return pm
@@ -145,7 +147,7 @@ class PartySaveCardWidget(QFrame):
 
         root = QHBoxLayout(self)
         root.setContentsMargins(14, 12, 14, 12)
-        root.setSpacing(12)
+        root.setSpacing(14)
 
         if not summary or not summary.get("started"):
             empty = QLabel("No save file detected yet — start a new game in the port and save.", self)
@@ -205,9 +207,10 @@ class PartySaveCardWidget(QFrame):
         root.addLayout(col2)
         root.addWidget(self._vsep())
 
-        # COLUMN 3: BALANCED INVENTORY ROWS (9 / 9 / 8) & CENTERED SONGS (6 / 6 / 1)
+        # COLUMN 3: BALANCED INVENTORY ROWS (9 / 9 / 8) & 2x6 SONGS + OFFSET 13TH
         col3 = QVBoxLayout()
-        col3.setSpacing(6)
+        col3.setSpacing(8)
+        col3.addStretch(1)
 
         flat_items = [cell for row_items in (summary.get("items") or []) for cell in row_items]
         balanced_rows = [flat_items[i:i + 9] for i in range(0, len(flat_items), 9)]
@@ -256,27 +259,44 @@ class PartySaveCardWidget(QFrame):
         hsep.setStyleSheet("background-color: #d7cfb8; border: none;")
         col3.addWidget(hsep)
 
-        songs_rows = QVBoxLayout()
-        songs_rows.setSpacing(4)
-        for group_key in ("songs_top", "songs_warp", "songs_extra"):
+        songs_wrap = QHBoxLayout()
+        songs_wrap.setContentsMargins(0, 2, 0, 0)
+        songs_wrap.setSpacing(12)
+        songs_wrap.addStretch(1)
+
+        songs_grid = QVBoxLayout()
+        songs_grid.setSpacing(5)
+        for group_key in ("songs_top", "songs_warp"):
             group = summary.get(group_key) or []
             if not group:
                 continue
             s_row = QHBoxLayout()
-            s_row.setSpacing(8)
-            s_row.addStretch(1)
+            s_row.setSpacing(6)
             for song in group:
                 s_row.addWidget(self._song_badge(song, search_dirs))
-            s_row.addStretch(1)
-            songs_rows.addLayout(s_row)
-        col3.addLayout(songs_rows)
+            songs_grid.addLayout(s_row)
+        songs_wrap.addLayout(songs_grid)
+
+        songs_extra = summary.get("songs_extra") or []
+        if songs_extra:
+            extra_col = QVBoxLayout()
+            extra_col.setContentsMargins(4, 0, 0, 0)
+            extra_col.setSpacing(4)
+            extra_col.addStretch(1)
+            for song in songs_extra:
+                extra_col.addWidget(self._song_badge(song, search_dirs), 0, Qt.AlignmentFlag.AlignCenter)
+            extra_col.addStretch(1)
+            songs_wrap.addLayout(extra_col)
+
+        songs_wrap.addStretch(1)
+        col3.addLayout(songs_wrap)
         col3.addStretch(1)
         root.addLayout(col3)
         root.addWidget(self._vsep())
 
         # COLUMN 4: CENTERED BOTTLES (5) & SINGLE-ROW UPGRADES (3)
         col4 = QVBoxLayout()
-        col4.setSpacing(8)
+        col4.setSpacing(7)
         col4.addStretch(1)
 
         bottles = summary.get("bottles") or []
@@ -388,23 +408,32 @@ class PartySaveCardWidget(QFrame):
     def _song_badge(self, song: dict, search_dirs: List[Path]) -> QLabel:
         owned = bool(song.get("owned"))
         name = str(song.get("item", ""))
+        col = str(song.get("colour") or COLORS["blue"])
         token = _SONG_ICON_TOKENS.get(name) or _SONG_ICON_TOKENS.get(name.replace(chr(39), ""))
         lbl = QLabel(self)
-        lbl.setFixedSize(26, 26)
+        lbl.setFixedSize(28, 28)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        lbl.setToolTip(name)
+        lbl.setToolTip(name + (" (Owned)" if owned else " (Not learned)"))
         f = _find_icon_file(token, search_dirs) if token else None
         if f is not None:
-            pm = _load_qt_icon(f, 22, owned)
+            pm = _load_qt_icon(f, 20, owned, ghost_unowned=True)
             if not pm.isNull():
+                if owned:
+                    lbl.setStyleSheet(
+                        "background-color: #fffdf7; border: 1.5px solid " + col + "; border-radius: 6px;"
+                    )
+                else:
+                    lbl.setStyleSheet(
+                        "background-color: #ede7d8; border: 1px dashed #c8bfa8; border-radius: 6px;"
+                    )
                 lbl.setPixmap(pm)
                 return lbl
-        col = str(song.get("colour") or COLORS["blue"]) if owned else "#8c826e"
+        fg = col if owned else "#8c826e"
         lbl.setText(str(song.get("abbr") or "S")[:3])
         lbl.setStyleSheet(
-            "background-color: " + ("#fffdf7" if owned else "#f2ede0") + "; "
-            "color: " + col + "; border: 1px solid " + (col if owned else "#d4cbb4") + "; "
-            "border-radius: 13px; font-size: 7pt; font-weight: " + ("700" if owned else "400") + ";"
+            "background-color: " + ("#fffdf7" if owned else "#ede7d8") + "; "
+            "color: " + fg + "; border: " + ("1.5px solid " + col if owned else "1px dashed #c8bfa8") + "; "
+            "border-radius: 14px; font-size: 7pt; font-weight: " + ("700" if owned else "400") + ";"
         )
         return lbl
 

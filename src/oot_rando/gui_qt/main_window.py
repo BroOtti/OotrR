@@ -1,5 +1,6 @@
 # Pure PySide6 main window preserving the classic OoT Randomizer shell on Wayland/X11/Windows.
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -149,11 +150,17 @@ class RandomizerWindow(QMainWindow):
         self.stack = QStackedWidget(self._content)
         self._content_lay.addWidget(self.stack, 1)
 
-        # Classic Randomizer bottom status bar (bottom-right progress + animated Triforce)
+        # Classic Randomizer bottom bar (left: Launch Longshot, right: status + Triforce)
         self._bottom = QWidget(self._content)
         b_lay = QHBoxLayout(self._bottom)
         b_lay.setContentsMargins(0, 12, 0, 0)
         b_lay.setSpacing(10)
+        self._launch_longshot_btn = QPushButton("▶  Launch Longshot", self._bottom)
+        self._launch_longshot_btn.setObjectName("GoldButton")
+        self._launch_longshot_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._launch_longshot_btn.setToolTip("Launch Longshot directly from any tab.")
+        self._launch_longshot_btn.clicked.connect(self._launch_longshot)
+        b_lay.addWidget(self._launch_longshot_btn)
         b_lay.addStretch(1)
         self._status_lbl = QLabel("Choose your game, then prepare your run.", self._bottom)
         self._status_lbl.setObjectName("StatusLabel")
@@ -182,6 +189,92 @@ class RandomizerWindow(QMainWindow):
         self.show_page("home")
         QTimer.singleShot(80, self._restore_last_artifact)
         QTimer.singleShot(140, self._start_turbo)
+
+    @staticmethod
+    def _prefer_direct_game_binary(cand: Path) -> Path:
+        # On Linux/Windows Longshot layouts, <game>/longshot is a wrapper that opens
+        # the Longshot Launcher AppImage, while <game>/bin/longshot is the actual game.
+        if cand.parent.name.lower() != "bin":
+            direct = cand.parent / "bin" / cand.name
+            if direct.is_file() and os.access(direct, os.X_OK):
+                return direct
+        return cand
+
+    def _resolve_longshot_binary(self) -> Optional[Path]:
+        # 1. If Midna tab is open with a configured binary, prefer its direct game binary
+        midna_win = getattr(self, "_midna_window", None)
+        if midna_win is not None:
+            cfg = getattr(midna_win, "cfg", None)
+            cand = getattr(cfg, "longshot_binary", "") if cfg is not None else ""
+            if cand and os.path.isfile(cand):
+                return self._prefer_direct_game_binary(Path(cand))
+
+        # 2. Auto-detect from active mods_dir / Longshot installation
+        try:
+            from oot_rando import pc_port
+            mods_dir = getattr(self.state, "mods_dir", None)
+            roots = []
+            if mods_dir:
+                mp = Path(mods_dir)
+                roots.extend([mp, mp.parent, mp.parent.parent])
+                try:
+                    info = pc_port.resolve_longshot_update(mp)
+                    if info.get("root"):
+                        roots.append(Path(info["root"]))
+                except Exception:
+                    pass
+            seen = set()
+            for r in roots:
+                try:
+                    rp = str(r.resolve())
+                except OSError:
+                    rp = str(r)
+                if rp in seen:
+                    continue
+                seen.add(rp)
+                exe = pc_port.port_exe(r)
+                if exe is not None and exe.is_file():
+                    return self._prefer_direct_game_binary(exe)
+        except Exception:
+            pass
+
+        # 3. Fallback: saved Midna config
+        try:
+            from oot_rando.midnas_devotion.core.config import AppConfig
+            cfg = AppConfig()
+            if cfg.longshot_binary and os.path.isfile(cfg.longshot_binary):
+                return self._prefer_direct_game_binary(Path(cfg.longshot_binary))
+        except Exception:
+            pass
+
+        return None
+
+    def _launch_longshot(self) -> None:
+        binary = self._resolve_longshot_binary()
+        if binary is None or not binary.is_file():
+            QMessageBox.warning(
+                self,
+                "Longshot Not Found",
+                "Could not find the Longshot game executable." + chr(10) + chr(10)
+                + "Make sure your game folder is set in Setup (or set the Longshot binary in Midna" + chr(39) + "s Devotion).",
+            )
+            return
+        try:
+            from oot_rando.midnas_devotion.core.config import clean_subprocess_env
+            env = clean_subprocess_env()
+        except Exception:
+            env = os.environ.copy()
+        launch_cwd = binary.parent.parent if binary.parent.name.lower() == "bin" else binary.parent
+        try:
+            subprocess.Popen([str(binary)], cwd=str(launch_cwd), env=env, close_fds=True)
+        except OSError as exc:
+            QMessageBox.critical(
+                self,
+                "Launch Failed",
+                "Could not start Longshot:" + chr(10) + str(binary) + chr(10) + chr(10) + str(exc),
+            )
+            return
+        self._status_lbl.setText("Launched Longshot.")
 
     def _add_page(self, key: str, nav: str, title: str, subtitle: str, widget: QWidget) -> None:
         self.stack.addWidget(widget)

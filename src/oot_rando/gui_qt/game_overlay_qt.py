@@ -20,14 +20,14 @@ from oot_rando.gui_qt.theme_qt import FontsQt
 from oot_rando.paths import state_dir
 from oot_rando.tracker import game_overlay, live_memory
 
-_HUD_PIXMAP_CACHE: Dict[Tuple[str, int, bool], QPixmap] = {}
+_HUD_PIXMAP_CACHE: Dict[Tuple[str, int, bool, bool], QPixmap] = {}
 _DISPLAY_RENAMES = {
     "Stone of Agony": "Echo Gem",
     "Lens of Truth": "Goggles of Truth",
 }
 
 
-def _resolve_hud_icon(token: Optional[str], search_dirs: List[Path], size: int, owned: bool) -> QPixmap:
+def _resolve_hud_icon(token: Optional[str], search_dirs: List[Path], size: int, owned: bool, ghost_unowned: bool = False) -> QPixmap:
     if not token:
         return QPixmap()
     cand_names = [token] if token.lower().endswith(".png") else [token + ".png", token]
@@ -45,7 +45,7 @@ def _resolve_hud_icon(token: Optional[str], search_dirs: List[Path], size: int, 
     if found is None:
         return QPixmap()
 
-    cache_key = (str(found), size, bool(owned))
+    cache_key = (str(found), size, bool(owned), bool(ghost_unowned))
     cached = _HUD_PIXMAP_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -56,13 +56,15 @@ def _resolve_hud_icon(token: Optional[str], search_dirs: List[Path], size: int, 
     pm = pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
     if not owned:
         img = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        lum_scale = 0.44 if ghost_unowned else 0.62
+        alpha_scale = 0.22 if ghost_unowned else 0.34
         for y in range(img.height()):
             for x in range(img.width()):
                 col = img.pixelColor(x, y)
                 if col.alpha() == 0:
                     continue
-                lum = int((0.299 * col.red() + 0.587 * col.green() + 0.114 * col.blue()) * 0.62)
-                img.setPixelColor(x, y, QColor(lum, lum, lum, int(col.alpha() * 0.34)))
+                lum = int((0.299 * col.red() + 0.587 * col.green() + 0.114 * col.blue()) * lum_scale)
+                img.setPixelColor(x, y, QColor(lum, lum, lum, int(col.alpha() * alpha_scale)))
         pm = QPixmap.fromImage(img)
     _HUD_PIXMAP_CACHE[cache_key] = pm
     return pm
@@ -74,6 +76,9 @@ class _LayerShellBridge:
     _lib = None
     _checked = False
     _fn_screen_cfg = None
+    _fn_set_screen = None
+    _fn_active_scr = None
+    _fn_close_dismissed = None
 
     class _QMargins(ctypes.Structure):
         _fields_ = [
@@ -100,6 +105,18 @@ class _LayerShellBridge:
                 lib._ZN12LayerShellQt6Window16setExclusiveZoneEi.argtypes = [ctypes.c_void_p, ctypes.c_int]
                 lib._ZN12LayerShellQt6Window24setKeyboardInteractivityENS0_21KeyboardInteractivityE.argtypes = [ctypes.c_void_p, ctypes.c_int]
                 lib._ZN12LayerShellQt6Window10setMarginsERK8QMargins.argtypes = [ctypes.c_void_p, ctypes.POINTER(cls._QMargins)]
+                fn_set_scr = getattr(lib, "_ZN12LayerShellQt6Window9setScreenEP7QScreen", None)
+                if fn_set_scr is not None:
+                    fn_set_scr.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+                    cls._fn_set_screen = fn_set_scr
+                fn_act = getattr(lib, "_ZN12LayerShellQt6Window26setWantsToBeOnActiveScreenEb", None)
+                if fn_act is not None:
+                    fn_act.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+                    cls._fn_active_scr = fn_act
+                fn_cd = getattr(lib, "_ZN12LayerShellQt6Window19setCloseOnDismissedEb", None)
+                if fn_cd is not None:
+                    fn_cd.argtypes = [ctypes.c_void_p, ctypes.c_bool]
+                    cls._fn_close_dismissed = fn_cd
                 fn_sc = getattr(lib, "_ZN12LayerShellQt6Window22setScreenConfigurationENS0_19ScreenConfigurationE", None)
                 if fn_sc is not None:
                     fn_sc.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -127,14 +144,28 @@ class _LayerShellBridge:
             lw = lib._ZN12LayerShellQt6Window3getEP7QWindow(ctypes.c_void_p(ptr))
             if not lw:
                 return None
-            if cls._fn_screen_cfg is not None:
-                cls._fn_screen_cfg(lw, 0)  # ScreenFromQWindow
-            lib._ZN12LayerShellQt6Window8setLayerENS0_5LayerE(lw, 3)  # LayerOverlay
-            lib._ZN12LayerShellQt6Window10setAnchorsE6QFlagsINS0_6AnchorEE(lw, 5)  # Top | Left
-            lib._ZN12LayerShellQt6Window16setExclusiveZoneEi(lw, -1)
-            lib._ZN12LayerShellQt6Window24setKeyboardInteractivityENS0_21KeyboardInteractivityE(lw, 0)  # None
+            lw_vp = ctypes.c_void_p(lw)
+            if cls._fn_close_dismissed is not None:
+                cls._fn_close_dismissed(lw_vp, False)
+            if target_screen is not None:
+                if cls._fn_active_scr is not None:
+                    cls._fn_active_scr(lw_vp, False)
+                if cls._fn_set_screen is not None:
+                    scr_ptr = shiboken6.getCppPointer(target_screen)[0]
+                    cls._fn_set_screen(lw_vp, ctypes.c_void_p(scr_ptr))
+                elif cls._fn_screen_cfg is not None:
+                    cls._fn_screen_cfg(lw_vp, 0)
+            else:
+                if cls._fn_active_scr is not None:
+                    cls._fn_active_scr(lw_vp, True)
+                elif cls._fn_screen_cfg is not None:
+                    cls._fn_screen_cfg(lw_vp, 1)
+            lib._ZN12LayerShellQt6Window8setLayerENS0_5LayerE(lw_vp, 3)
+            lib._ZN12LayerShellQt6Window10setAnchorsE6QFlagsINS0_6AnchorEE(lw_vp, 5)
+            lib._ZN12LayerShellQt6Window16setExclusiveZoneEi(lw_vp, -1)
+            lib._ZN12LayerShellQt6Window24setKeyboardInteractivityENS0_21KeyboardInteractivityE(lw_vp, 0)
             m = cls._QMargins(max(0, int(left)), max(0, int(top)), 0, 0)
-            lib._ZN12LayerShellQt6Window10setMarginsERK8QMargins(lw, ctypes.byref(m))
+            lib._ZN12LayerShellQt6Window10setMarginsERK8QMargins(lw_vp, ctypes.byref(m))
             return int(lw)
         except Exception:
             return None
@@ -230,11 +261,24 @@ class _HudCanvas(QWidget):
         gap = max(2, int(round(4 * s)))
         cols = 9
         rows = len(self.model.get("cells") or []) or 4
+        songs = self.model.get("songs") or []
         keys = self.model.get("keys") or []
         w = cols * cell + (cols - 1) * gap + int(round(12 * s))
         h = rows * cell + (rows - 1) * gap + int(round(8 * s))
+        if songs:
+            ox = int(round(6 * s))
+            avail_w = w - 2 * ox
+            flat_songs = [sg for srow in songs for sg in srow]
+            n_songs = max(1, len(flat_songs))
+            sgap = max(2, int(round(2.5 * s)))
+            ggap = max(5, int(round(7 * s))) if len(songs) > 1 and len(songs[0]) < n_songs else sgap
+            total_gaps = max(0, n_songs - 1) * sgap + (ggap - sgap if len(songs) > 1 else 0)
+            scell = max(18, int((avail_w - total_gaps) // n_songs))
+            h += int(round(7 * s)) + scell
         if keys:
-            h += int(round(28 * s))
+            k_rows = (len(keys) + 7) // 8
+            kh = int(round(28 * s))
+            h += int(round(7 * s)) + k_rows * kh + max(0, k_rows - 1) * gap
         self.setFixedSize(max(180, w), max(110, h))
 
     def paintEvent(self, _event) -> None:
@@ -248,6 +292,7 @@ class _HudCanvas(QWidget):
         icon_px = max(16, int(round(24 * s)))
         ox = int(round(6 * s))
         oy = int(round(4 * s))
+        avail_w = self.width() - 2 * ox
 
         badge_font = QFont()
         badge_font.setPointSizeF(max(6.5, 7.5 * s))
@@ -256,6 +301,14 @@ class _HudCanvas(QWidget):
         abbr_font = QFont()
         abbr_font.setPointSizeF(max(6.5, 7.5 * s))
         abbr_font.setBold(True)
+
+        key_lbl_font = QFont()
+        key_lbl_font.setPointSizeF(max(6.0, 6.8 * s))
+        key_lbl_font.setBold(True)
+
+        key_cnt_font = QFont()
+        key_cnt_font.setPointSizeF(max(6.0, 7.0 * s))
+        key_cnt_font.setBold(True)
 
         cells = self.model.get("cells") or []
         for r_idx, row in enumerate(cells):
@@ -267,7 +320,6 @@ class _HudCanvas(QWidget):
                 shape = item.get("shape")
                 rect = QRectF(x, y, cell, cell)
 
-                # Slot tile
                 bg = QColor(24, 32, 42, 205) if owned else QColor(16, 20, 26, 130)
                 border = QColor(col_hex) if owned else QColor(255, 255, 255, 34)
                 p.setPen(QPen(border, 1.4 if owned else 1.0))
@@ -312,7 +364,6 @@ class _HudCanvas(QWidget):
                     p.setPen(QColor(col_hex) if owned else QColor(150, 158, 168, 120))
                     p.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(item.get("abbr") or "")[:3])
 
-                # Progressive level badge
                 lvl = int(item.get("level") or 0)
                 max_lvls = int(item.get("levels") or 1)
                 if owned and max_lvls > 1:
@@ -324,35 +375,93 @@ class _HudCanvas(QWidget):
                     p.setPen(QColor("#a2e2b8") if lvl >= max_lvls else QColor("#f7d57c"))
                     p.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, str(lvl))
 
-        # Optional Dungeon Keys row
+        cur_y = oy + len(cells) * (cell + gap)
+
+        # Line 1: All 12 Songs on one full-width row (6 normal | 6 warp)
+        songs = self.model.get("songs") or []
+        if songs:
+            flat_songs = [sg for srow in songs for sg in srow]
+            split_at = len(songs[0]) if len(songs) > 1 else -1
+            n_songs = max(1, len(flat_songs))
+            cur_y += int(round(2 * s))
+            p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
+            p.drawLine(ox, cur_y, self.width() - ox, cur_y)
+            cur_y += int(round(4 * s))
+            sgap = max(2, int(round(2.5 * s)))
+            ggap = max(5, int(round(7 * s))) if 0 < split_at < n_songs else sgap
+            total_gaps = max(0, n_songs - 1) * sgap + (ggap - sgap if 0 < split_at < n_songs else 0)
+            scell = max(18, int((avail_w - total_gaps) // n_songs))
+            sicon = max(12, int(round(scell * 0.74)))
+            row_w = n_songs * scell + total_gaps
+            sx = ox + (avail_w - row_w) / 2.0
+            for s_idx, sg in enumerate(flat_songs):
+                if s_idx == split_at and split_at > 0:
+                    div_x = sx - (ggap / 2.0) + (sgap / 2.0)
+                    p.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
+                    p.drawLine(int(round(div_x)), int(cur_y + 3 * s), int(round(div_x)), int(cur_y + scell - 3 * s))
+                    sx += (ggap - sgap)
+                srect = QRectF(sx, cur_y, scell, scell)
+                owned = bool(sg.get("owned"))
+                scol = str(sg.get("colour") or "#7da6d8")
+                sbg = QColor(24, 32, 42, 215) if owned else QColor(14, 18, 24, 105)
+                sbrd = QColor(scol) if owned else QColor(255, 255, 255, 22)
+                p.setPen(QPen(sbrd, 1.35 if owned else 0.9))
+                p.setBrush(QBrush(sbg))
+                p.drawRoundedRect(srect, 4.0 * s, 4.0 * s)
+                spm = _resolve_hud_icon(sg.get("icon"), self.search_dirs, sicon, owned, ghost_unowned=True)
+                if not spm.isNull():
+                    p.drawPixmap(
+                        int(round(sx + (scell - spm.width()) / 2.0)),
+                        int(round(cur_y + (scell - spm.height()) / 2.0)),
+                        spm,
+                    )
+                else:
+                    p.setFont(key_lbl_font)
+                    p.setPen(QColor(scol) if owned else QColor(150, 158, 168, 95))
+                    p.drawText(srect, Qt.AlignmentFlag.AlignCenter, str(sg.get("abbr") or "")[:3])
+                sx += scell + sgap
+            cur_y += scell + int(round(1 * s))
+
+        # Line 2: All 8 Dungeon Keys on one full-width row (uppercase label + count/star)
         keys = self.model.get("keys") or []
         if keys:
-            ky = oy + len(cells) * (cell + gap) + int(round(4 * s))
-            avail_w = self.width() - 2 * ox
-            kw = max(24, int((avail_w - (len(keys) - 1) * gap) / max(1, len(keys))))
-            kh = int(round(22 * s))
-            p.setFont(badge_font)
+            cur_y += int(round(2 * s))
+            p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
+            p.drawLine(ox, cur_y, self.width() - ox, cur_y)
+            cur_y += int(round(4 * s))
+            kcols = min(8, len(keys))
+            kgap = max(2, int(round(3 * s)))
+            kw = (avail_w - (kcols - 1) * kgap) / float(kcols)
+            kh = int(round(28 * s))
             for idx, kc in enumerate(keys):
-                kx = ox + idx * (kw + gap)
+                kr = idx // 8
+                kci = idx % 8
+                kx = ox + kci * (kw + kgap)
+                ky = cur_y + kr * (kh + gap)
                 krect = QRectF(kx, ky, kw, kh)
                 comp = bool(kc.get("complete"))
                 small = kc.get("small")
                 boss = kc.get("boss")
                 has_any = bool((small and small[0] > 0) or boss is True)
-                border_c = QColor("#5ec488") if comp else (QColor("#d9ad4c") if has_any else QColor(255, 255, 255, 38))
-                bg_c = QColor(22, 42, 32, 200) if comp else QColor(18, 22, 28, 175)
-                p.setPen(QPen(border_c, 1.1))
+                border_c = QColor("#5ec488") if comp else (QColor("#d9ad4c") if has_any else QColor(255, 255, 255, 34))
+                bg_c = QColor(22, 42, 32, 205) if comp else QColor(18, 22, 28, 175)
+                p.setPen(QPen(border_c, 1.15))
                 p.setBrush(QBrush(bg_c))
                 p.drawRoundedRect(krect, 4.0, 4.0)
-                s_txt = str(kc.get("abbr") or "")
-                if small is not None:
-                    s_txt += " " + str(small[0]) + "/" + str(small[1])
-                if boss is True:
-                    s_txt += "★"
+                abbr = str(kc.get("abbr") or "").upper()
+                count_part = (str(small[0]) + "/" + str(small[1])) if small is not None else ""
+                star_part = "★" if boss is True else ""
+                top_r = QRectF(kx, ky + 1.0 * s, kw, kh * 0.48)
+                bot_r = QRectF(kx, ky + kh * 0.46, kw, kh * 0.52)
+                p.setFont(key_lbl_font)
                 p.setPen(QColor("#e8edf2") if (comp or has_any) else QColor("#8b95a1"))
-                p.drawText(krect, Qt.AlignmentFlag.AlignCenter, s_txt)
+                p.drawText(top_r, Qt.AlignmentFlag.AlignCenter, abbr)
+                bot_txt = count_part + (star_part if not count_part else (star_part if star_part else ""))
+                if bot_txt:
+                    p.setFont(key_cnt_font)
+                    p.setPen(QColor("#f7d57c") if (boss is True and not comp) else (QColor("#a2e2b8") if comp else QColor("#cfd8e3")))
+                    p.drawText(bot_r, Qt.AlignmentFlag.AlignCenter, bot_txt)
         p.end()
-
 
 class QtGameHud(QWidget):
     closed_hud = Signal()
@@ -433,8 +542,8 @@ class QtGameHud(QWidget):
         self.mon_btn.clicked.connect(self._cycle_monitor)
         hdr.addWidget(self.mon_btn)
 
-        self._corner_idx: int = 0
-        self.corner_btn = QPushButton("↖", self.panel)
+        self._corner_idx: int = 3
+        self.corner_btn = QPushButton("↘", self.panel)
         self.corner_btn.setToolTip("Snap overlay to Top-Left / Top-Right / Bottom-Left / Bottom-Right")
         self.corner_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.corner_btn.clicked.connect(self._cycle_corner)
@@ -553,54 +662,181 @@ class QtGameHud(QWidget):
             self.status = "Overlay hidden"
         return self.enabled
 
-    def _resolve_target_screen(self):
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app is None:
-            return None
-        screens = app.screens()
-        prim = app.primaryScreen()
-        if prim is not None and prim in screens:
-            ordered = [prim] + [s for s in screens if s is not prim]
-        else:
-            ordered = list(screens)
-        if not ordered:
-            return None
-        self._target_screen_idx = self._target_screen_idx % len(ordered)
-        if hasattr(self, "mon_btn"):
-            self.mon_btn.setVisible(len(ordered) > 1)
-            self.mon_btn.setText("M" + str(self._target_screen_idx + 1))
-        return ordered[self._target_screen_idx]
+    def _load_multimon_state(self) -> None:
+        if getattr(self, "_mm_state_loaded", False):
+            return
+        self._mm_state_loaded = True
+        self._preferred_screen_name: Optional[str] = None
+        self._norm_pos: Optional[Tuple[float, float]] = None
+        self._bound_screen = None
+        pos_path = state_dir() / "overlay_position.json"
+        if pos_path.is_file():
+            try:
+                raw = json.loads(pos_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    sn = raw.get("screen_name")
+                    if isinstance(sn, str) and sn.strip():
+                        self._preferred_screen_name = sn.strip()
+                    rx, ry = raw.get("rx"), raw.get("ry")
+                    if isinstance(rx, (int, float)) and isinstance(ry, (int, float)):
+                        self._norm_pos = (max(0.0, min(1.0, float(rx))), max(0.0, min(1.0, float(ry))))
+            except Exception:
+                pass
 
-    def _cycle_monitor(self) -> None:
-        self._target_screen_idx += 1
-        was_vis = self.isVisible()
-        if was_vis:
+    def _save_multimon_state(self) -> None:
+        self._save_prefs()
+        pos_path = state_dir() / "overlay_position.json"
+        try:
+            data = json.loads(pos_path.read_text(encoding="utf-8")) if pos_path.is_file() else {}
+            if not isinstance(data, dict):
+                data = {}
+            if getattr(self, "_preferred_screen_name", None):
+                data["screen_name"] = self._preferred_screen_name
+            if getattr(self, "_norm_pos", None) is not None:
+                data["rx"] = round(float(self._norm_pos[0]), 4)
+                data["ry"] = round(float(self._norm_pos[1]), 4)
+            pos_path.parent.mkdir(parents=True, exist_ok=True)
+            pos_path.write_text(json.dumps(data), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _screen_metrics(self, scr) -> Tuple[int, int, int, int]:
+        if scr is not None:
+            geo = scr.availableGeometry()
+            if geo.width() <= 0 or geo.height() <= 0:
+                geo = scr.geometry()
+            if geo.width() > 0 and geo.height() > 0:
+                return (geo.width(), geo.height(), geo.x(), geo.y())
+        return (1920, 1080, 0, 0)
+
+    def _effective_hud_size(self) -> Tuple[int, int]:
+        sh = self.sizeHint()
+        w = max(160, sh.width(), self.width())
+        h = max(90, sh.height(), self.height())
+        return (w, h)
+
+    def _clamp_local_pos(self, lx: int, ly: int, scr, pad: int = 8) -> Tuple[int, int]:
+        sw, sh, _, _ = self._screen_metrics(scr)
+        w, h = self._effective_hud_size()
+        max_x = max(0, sw - w - pad)
+        max_y = max(0, sh - h - pad)
+        min_x = min(pad, max_x)
+        min_y = min(pad, max_y)
+        return (max(min_x, min(int(lx), max_x)), max(min_y, min(int(ly), max_y)))
+
+    def _pos_from_norm(self, rx: float, ry: float, scr, pad: int = 16) -> Tuple[int, int]:
+        sw, sh, _, _ = self._screen_metrics(scr)
+        w, h = self._effective_hud_size()
+        span_x = max(0, sw - w - 2 * pad)
+        span_y = max(0, sh - h - 2 * pad)
+        lx = pad + int(round(max(0.0, min(1.0, float(rx))) * span_x))
+        ly = pad + int(round(max(0.0, min(1.0, float(ry))) * span_y))
+        return self._clamp_local_pos(lx, ly, scr, pad=min(8, pad))
+
+    def _norm_from_pos(self, lx: int, ly: int, scr, pad: int = 16) -> Tuple[float, float]:
+        sw, sh, _, _ = self._screen_metrics(scr)
+        w, h = self._effective_hud_size()
+        span_x = max(1, sw - w - 2 * pad)
+        span_y = max(1, sh - h - 2 * pad)
+        rx = max(0.0, min(1.0, (float(lx) - pad) / span_x))
+        ry = max(0.0, min(1.0, (float(ly) - pad) / span_y))
+        return (round(rx, 4), round(ry, 4))
+
+    def _ensure_screen_controls(self) -> None:
+        from PySide6.QtGui import QGuiApplication
+        app = QGuiApplication.instance()
+        if app is not None and not getattr(self, "_scr_signals_hooked", False):
+            self._scr_signals_hooked = True
+            app.screenAdded.connect(self._on_screens_changed)
+            app.screenRemoved.connect(self._on_screens_changed)
+        screens = QGuiApplication.screens() if app is not None else []
+        if hasattr(self, "mon_btn"):
+            self.mon_btn.setVisible(len(screens) > 1)
+            cur = getattr(self, "_bound_screen", None) or self._resolve_target_screen()
+            if cur is not None and screens:
+                try:
+                    idx = screens.index(cur)
+                except ValueError:
+                    idx = 0
+                self._target_screen_idx = idx
+                self.mon_btn.setText(f"M{idx + 1}")
+                g = cur.geometry()
+                self.mon_btn.setToolTip(f"Monitor M{idx + 1}: {cur.name()} ({g.width()}x{g.height()}) — click to switch monitor")
+
+    def _on_screens_changed(self, _scr=None) -> None:
+        self._ensure_screen_controls()
+        if self.isVisible():
             self.hide()
             self._layer_win = None
             self._ls_applied_pos = None
             self._sync_visibility()
 
+    def _cycle_screen(self) -> None:
+        from PySide6.QtGui import QGuiApplication
+        self._load_multimon_state()
+        screens = QGuiApplication.screens()
+        if len(screens) <= 1:
+            return
+        cur = getattr(self, "_bound_screen", None) or self._resolve_target_screen()
+        try:
+            idx = screens.index(cur)
+        except ValueError:
+            idx = 0
+        next_idx = (idx + 1) % len(screens)
+        nxt = screens[next_idx]
+        if self._norm_pos is None and self._saved_pos is not None and cur is not None:
+            self._norm_pos = self._norm_from_pos(self._saved_pos[0], self._saved_pos[1], cur)
+        self._target_screen_idx = next_idx
+        self._preferred_screen_name = nxt.name()
+        self._bound_screen = nxt
+        if hasattr(self, "mon_btn"):
+            self.mon_btn.setText(f"M{next_idx + 1}")
+        if self.isVisible():
+            self.hide()
+        wh = self.windowHandle()
+        if wh is not None and self._is_wayland():
+            try:
+                wh.destroy()
+            except Exception:
+                pass
+        self._layer_win = None
+        self._ls_applied_pos = None
+        self._sync_visibility()
+        self._ensure_screen_controls()
+        self._save_multimon_state()
+
+    def _resolve_target_screen(self):
+        from PySide6.QtGui import QCursor, QGuiApplication
+        self._load_multimon_state()
+        screens = QGuiApplication.screens()
+        if not screens:
+            return None
+        pref = getattr(self, "_preferred_screen_name", None)
+        if pref:
+            for s in screens:
+                if s.name() == pref:
+                    return s
+        cur_scr = QGuiApplication.screenAt(QCursor.pos())
+        if cur_scr is not None:
+            return cur_scr
+        return QGuiApplication.primaryScreen() or screens[0]
+
+    def _cycle_monitor(self) -> None:
+        self._cycle_screen()
+
     def _cycle_corner(self) -> None:
+        self._load_multimon_state()
         self._corner_idx = (self._corner_idx + 1) % 4
         icons = ("↖", "↗", "↙", "↘")
         self.corner_btn.setText(icons[self._corner_idx])
-        scr = self._resolve_target_screen() or self.screen()
+        norms = ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0))
+        self._norm_pos = norms[self._corner_idx]
+        scr = getattr(self, "_bound_screen", None) or self._resolve_target_screen() or self.screen()
+        self._bound_screen = scr
         if scr is not None:
-            geo = scr.geometry()
-            sw, sh = geo.width(), geo.height()
-            ox, oy = geo.x(), geo.y()
-        else:
-            sw, sh, ox, oy = 1920, 1080, 0, 0
-        pad = 16
-        w, h = max(200, self.width()), max(120, self.height())
-        positions = (
-            (pad, pad),
-            (max(pad, sw - w - pad), pad),
-            (pad, max(pad, sh - h - pad)),
-            (max(pad, sw - w - pad), max(pad, sh - h - pad)),
-        )
-        nx, ny = positions[self._corner_idx]
+            self._preferred_screen_name = scr.name()
+        nx, ny = self._pos_from_norm(self._norm_pos[0], self._norm_pos[1], scr, pad=16)
+        _, _, ox, oy = self._screen_metrics(scr)
         self._saved_pos = (nx, ny)
         self._ls_pending_pos = (nx, ny)
         if self._layer_win:
@@ -608,9 +844,11 @@ class QtGameHud(QWidget):
             self._flush_ls_margins()
         else:
             self.move(ox + nx, oy + ny)
-        self._save_prefs()
+        self._save_multimon_state()
 
     def _sync_visibility(self) -> None:
+        self._load_multimon_state()
+        self._ensure_screen_controls()
         if not self.enabled:
             if self.isVisible():
                 self.hide()
@@ -625,24 +863,37 @@ class QtGameHud(QWidget):
             return
 
         if not self.isVisible():
-            sx, sy = self._saved_pos if self._saved_pos is not None else (16, 16)
+            self.adjustSize()
             target_scr = self._resolve_target_screen()
+            self._bound_screen = target_scr
+            if target_scr is not None and not self._preferred_screen_name:
+                self._preferred_screen_name = target_scr.name()
+            _, _, ox, oy = self._screen_metrics(target_scr)
+            if self._norm_pos is not None:
+                sx, sy = self._pos_from_norm(self._norm_pos[0], self._norm_pos[1], target_scr, pad=16)
+            elif self._saved_pos is not None:
+                sx, sy = self._clamp_local_pos(self._saved_pos[0], self._saved_pos[1], target_scr, pad=16)
+                self._norm_pos = self._norm_from_pos(sx, sy, target_scr, pad=16)
+            else:
+                self._norm_pos = (1.0, 1.0)
+                sx, sy = self._pos_from_norm(1.0, 1.0, target_scr, pad=16)
+            self._saved_pos = (sx, sy)
             if self._is_wayland():
                 self._layer_win = _LayerShellBridge.configure(self, sx, sy, target_screen=target_scr)
                 self._ls_applied_pos = (sx, sy)
+                self._ls_pending_pos = (sx, sy)
             else:
-                if target_scr is not None and self._saved_pos is None:
-                    geo = target_scr.geometry()
-                    sx, sy = geo.x() + 16, geo.y() + 16
-                self.move(sx, sy)
+                self.move(ox + sx, oy + sy)
             self.show()
             self.raise_()
+            self._ensure_screen_controls()
             if self._is_wayland() and not self._layer_win:
                 self._kwin_applied = True
                 QTimer.singleShot(120, lambda: _apply_kwin_keep_above(self.windowTitle(), sx, sy))
         self.status = "Overlay on (drag header to position)" if game_up else "Overlay pinned (drag header to position)"
 
     def update_model(self, model: Dict[str, Any], live_active: bool = False) -> None:
+        self._load_multimon_state()
         dirs = [Path(d) for d in _icon_search_dirs(state_dir() / "icons")]
         self.canvas.set_data(model, self.scale_factor, dirs)
         done = int(model.get("done") or 0)
@@ -655,6 +906,22 @@ class QtGameHud(QWidget):
         self.live_dot.setStyleSheet("color: " + ("#5ce08e" if live_active else "#e0b84c") + "; font-size: 9pt;")
         self.live_dot.setToolTip("Real-time RAM connected" if live_active else "Tracking from progress.sav")
         self.adjustSize()
+        if self.isVisible() and getattr(self, "_ls_drag_anchor", None) is None and getattr(self, "_drag_offset", None) is None:
+            scr = getattr(self, "_bound_screen", None) or self._resolve_target_screen() or self.screen()
+            if self._norm_pos is not None:
+                sx, sy = self._pos_from_norm(self._norm_pos[0], self._norm_pos[1], scr, pad=16)
+            elif self._saved_pos is not None:
+                sx, sy = self._clamp_local_pos(self._saved_pos[0], self._saved_pos[1], scr, pad=8)
+            else:
+                sx, sy = self._pos_from_norm(1.0, 1.0, scr, pad=16)
+            if self._layer_win:
+                if self._ls_applied_pos != (sx, sy):
+                    self._ls_pending_pos = (sx, sy)
+                    self._flush_ls_margins()
+            else:
+                _, _, ox, oy = self._screen_metrics(scr)
+                self._saved_pos = (sx, sy)
+                self.move(ox + sx, oy + sy)
 
     def _flush_ls_margins(self) -> None:
         if not self._layer_win or self._ls_pending_pos is None:
@@ -691,45 +958,45 @@ class QtGameHud(QWidget):
         super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event) -> None:
-        if self._ls_drag_anchor is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            ax, ay = self._ls_drag_anchor
+        from PySide6.QtGui import QGuiApplication
+        self._load_multimon_state()
+        if self._layer_win and getattr(self, "_ls_drag_anchor", None) is not None:
+            scr = getattr(self, "_bound_screen", None) or self._resolve_target_screen() or self.screen()
             lp = event.position()
-            dx = int(round(lp.x() - ax))
-            dy = int(round(lp.y() - ay))
-            if dx != 0 or dy != 0:
-                bx, by = self._ls_applied_pos if self._ls_applied_pos is not None else (16, 16)
-                scr = self._resolve_target_screen() or self.screen()
-                if scr is not None:
-                    geo = scr.geometry()
-                    max_x = max(0, geo.width() - self.width())
-                    max_y = max(0, geo.height() - self.height())
-                else:
-                    max_x, max_y = 3840, 2160
-                nx = max(0, min(max_x, bx + dx))
-                ny = max(0, min(max_y, by + dy))
-                self._ls_pending_pos = (nx, ny)
-                if not self._ls_drag_timer.isActive():
-                    self._ls_drag_timer.start()
+            dx = float(lp.x()) - self._ls_drag_anchor[0]
+            dy = float(lp.y()) - self._ls_drag_anchor[1]
+            base = self._ls_applied_pos or self._saved_pos or (16, 16)
+            nx, ny = self._clamp_local_pos(int(round(base[0] + dx)), int(round(base[1] + dy)), scr, pad=4)
+            self._ls_pending_pos = (nx, ny)
+            self._norm_pos = self._norm_from_pos(nx, ny, scr, pad=16)
+            self._flush_ls_margins()
             event.accept()
             return
-        if self._drag_offset is not None and (event.buttons() & Qt.MouseButton.LeftButton):
-            target = event.globalPosition().toPoint() - self._drag_offset
-            self.move(target)
+        if getattr(self, "_drag_offset", None) is not None:
+            gp = event.globalPosition().toPoint()
+            target = gp - self._drag_offset
+            scr = QGuiApplication.screenAt(gp) or getattr(self, "_bound_screen", None) or self._resolve_target_screen()
+            self._bound_screen = scr
+            if scr is not None:
+                self._preferred_screen_name = scr.name()
+            _, _, ox, oy = self._screen_metrics(scr)
+            lx, ly = self._clamp_local_pos(target.x() - ox, target.y() - oy, scr, pad=4)
+            self._saved_pos = (lx, ly)
+            self._norm_pos = self._norm_from_pos(lx, ly, scr, pad=16)
+            self.move(ox + lx, oy + ly)
             event.accept()
-            return
-        super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
-        if self._ls_drag_anchor is not None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            had_drag = getattr(self, "_ls_drag_anchor", None) is not None or getattr(self, "_drag_offset", None) is not None
             self._ls_drag_anchor = None
-            if self._ls_drag_timer.isActive():
-                self._ls_drag_timer.stop()
-            self._flush_ls_margins()
-            self._save_prefs()
-            event.accept()
-            return
-        if self._drag_offset is not None:
             self._drag_offset = None
-            self._saved_pos = (int(self.x()), int(self.y()))
-            self._save_prefs()
-        super().mouseReleaseEvent(event)
+            if self._layer_win and self._ls_pending_pos is not None:
+                self._flush_ls_margins()
+            if had_drag:
+                scr = getattr(self, "_bound_screen", None) or self._resolve_target_screen() or self.screen()
+                if self._saved_pos is not None:
+                    self._norm_pos = self._norm_from_pos(self._saved_pos[0], self._saved_pos[1], scr, pad=16)
+                self._save_multimon_state()
+            event.accept()
+

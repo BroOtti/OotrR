@@ -15,6 +15,125 @@ from oot_rando.pc_port import KNOWN_EXES, port_exe
 
 NAND_SAVE = ('nand', 'user', 'save')
 
+BOTTLE_ITEM_NAMES = (
+    'Bottle',
+    'Bottle with Milk',
+    'Bottle with Red Potion',
+    'Bottle with Green Potion',
+    'Bottle with Blue Potion',
+    'Bottle with Fairy',
+    'Bottle with Fish',
+    'Bottle with Blue Fire',
+    'Bottle with Bugs',
+    'Bottle with Big Poe',
+    'Bottle with Poe',
+    'Rutos Letter',
+)
+
+_SONG_STRING_TOKENS = {
+    'Song_Lullaby': 'Zeldas Lullaby',
+    'Song_Epona': 'Eponas Song',
+    'Song_Saria': 'Sarias Song',
+    'Song_Sun': 'Suns Song',
+    'Song_Time': 'Song of Time',
+    'Song_Storms': 'Song of Storms',
+    'Song_Minuet': 'Minuet of Forest',
+    'Song_Bolero': 'Bolero of Fire',
+    'Song_Serenade': 'Serenade of Water',
+    'Song_Requiem': 'Requiem of Spirit',
+    'Song_Nocturne': 'Nocturne of Shadow',
+    'Song_Prelude': 'Prelude of Light',
+    'Song_Scarecrow': 'Scarecrows Song',
+    'Item_Melody_Lullaby': 'Zeldas Lullaby',
+    'Item_Melody_EponaSong': 'Eponas Song',
+    'Item_Melody_SariaSong': 'Sarias Song',
+    'Item_Melody_SunSong': 'Suns Song',
+    'Item_Melody_TimeSong': 'Song of Time',
+    'Item_Melody_StormSong': 'Song of Storms',
+}
+
+
+# --- Bottle resolution helpers ---
+_BOTTLE_EQUIP_ENUM_KEYS = (0xBC32CE24, 0xA002A3B7, 0x6BEE602D)
+_BOTTLE_EQUIP_ENUM_LEVELS = {
+    583476108: 1,    # BottleA
+    2894634965: 2,   # BottleB
+    2816034321: 3,   # BottleC
+    3042895075: 4,   # BottleD
+    3637260296: 5,   # BottleE
+}
+
+
+def is_bottle_item_or_actor(item_name="", actor="", reward=""):
+    """True when an item/actor/reward represents an actual bottle container (excluding shop refills)."""
+    act = str(actor or "").strip()
+    if act.startswith("Shop_Bottle_"):
+        return False
+    ruto_alt = "Ruto" + chr(39) + "s Letter"
+    for raw in (item_name, reward):
+        plain = str(raw or "").strip()
+        if not plain or plain.startswith("Buy "):
+            continue
+        if plain in BOTTLE_ITEM_NAMES or plain in (ruto_alt, "Bottle with Letter"):
+            return True
+        if plain.startswith("Remake:"):
+            rem = plain.removeprefix("Remake:").strip()
+            if rem in BOTTLE_ITEM_NAMES or rem in (ruto_alt, "Bottle with Letter"):
+                return True
+            if rem.startswith("Item_Bottle") or rem in ("Obj_Bottle_Letter", "Pouch_Bottle"):
+                return True
+    if act:
+        base = act.removeprefix("Obj_Rando_").removeprefix("Obj_RandoWater_").removeprefix("Shop_Rando_")
+        if base.startswith("Item_Bottle") or base in ("Obj_Bottle_Letter", "Pouch_Bottle"):
+            return True
+    return False
+
+def count_starting_bottles(manifest):
+    """Count starting bottle containers declared in seed manifest[starting] (dict or list)."""
+    if not isinstance(manifest, dict):
+        return 0
+    starting = manifest.get("starting")
+    if isinstance(starting, dict):
+        return sum(max(0, int(v or 0)) for k, v in starting.items() if is_bottle_item_or_actor(k))
+    if not isinstance(starting, list):
+        return 0
+    total = 0
+    for entry in starting:
+        if isinstance(entry, str):
+            if is_bottle_item_or_actor(entry):
+                total += 1
+        elif isinstance(entry, dict):
+            if is_bottle_item_or_actor(entry.get("item", ""), entry.get("actor", ""), entry.get("reward", "")):
+                total += max(1, int(entry.get("count", 1) or 1))
+    return total
+
+def resolve_bottle_count(snapshot, counts, observed_counts=None, max_bottles=5, starting_bottles=0, collected_bottles=None):
+    """Compute unified bottle count (0..max_bottles) across starting items, checks, C-button enums, and flags."""
+    flag_count = int(counts.get("Bottle", 0))
+    for alt in BOTTLE_ITEM_NAMES[1:]:
+        if counts.get(alt, 0):
+            flag_count = max(flag_count, 1)
+    if collected_bottles is not None:
+        check_count = max(0, int(collected_bottles))
+    elif observed_counts:
+        check_count = sum(int(observed_counts.get(name, 0)) for name in BOTTLE_ITEM_NAMES if is_bottle_item_or_actor(name))
+    else:
+        check_count = 0
+    acquired = max(0, int(starting_bottles)) + check_count
+    enum_min = 0
+    enums_map = snapshot.get("enum") if isinstance(snapshot, dict) else None
+    if isinstance(enums_map, dict):
+        for ek in _BOTTLE_EQUIP_ENUM_KEYS:
+            ev = enums_map.get(ek)
+            if ev in _BOTTLE_EQUIP_ENUM_LEVELS:
+                enum_min = max(enum_min, _BOTTLE_EQUIP_ENUM_LEVELS[ev])
+    string_min = 0
+    strings_map = snapshot.get("strings") if isinstance(snapshot, dict) else None
+    if isinstance(strings_map, dict):
+        if any(str(v).startswith("Item_Bottle") for v in strings_map.values() if v):
+            string_min = 1
+    return min(max_bottles, max(flag_count, acquired, enum_min, string_min))
+
 
 def emulator_save_root(path):
     """NAND save folder of a portable emulator whose mods folder holds ``path``, or None.
@@ -522,7 +641,46 @@ class TrackerSession:
             goal_key = self.metadata.get('goal_marker')
             goal = bool(goal_key) and snapshot['bool'].get(int(goal_key)) is True
             access = self._availability(snapshot, self.metadata)
-            inventory = self.observed_inventory(snapshot, self.metadata)
+            inv_counts, inv_known = self.observed_inventory(snapshot, self.metadata)
+            observed_checks = Counter()
+            bottle_checks = 0
+            for gid in automatic:
+                row = self.metadata["checks"].get(gid) or {}
+                if row.get("item"):
+                    observed_checks[row["item"]] += 1
+                if is_bottle_item_or_actor(row.get("item", ""), row.get("actor", ""), row.get("reward", "")):
+                    bottle_checks += 1
+            manual_obj = getattr(self, "manual", None)
+            if manual_obj is not None:
+                raw_manual = getattr(manual_obj, "checked", None)
+                if callable(raw_manual):
+                    try:
+                        raw_manual = raw_manual()
+                    except Exception:
+                        raw_manual = None
+                if isinstance(raw_manual, (set, frozenset, list, dict)):
+                    for gid in set(raw_manual) - automatic:
+                        row = self.metadata["checks"].get(gid) or {}
+                        if not row.get("collection") and is_bottle_item_or_actor(row.get("item", ""), row.get("actor", ""), row.get("reward", "")):
+                            bottle_checks += 1
+            b_cnt = resolve_bottle_count(
+                snapshot,
+                inv_counts,
+                observed_checks,
+                starting_bottles=count_starting_bottles(self.manifest),
+                collected_bottles=bottle_checks,
+            )
+            inv_counts["Bottle"] = b_cnt
+            for item_name, amt in observed_checks.items():
+                if item_name in _SONG_STRING_TOKENS.values() or item_name.endswith('Song') or 'Lullaby' in item_name or item_name.startswith(('Minuet ', 'Bolero ', 'Serenade ', 'Requiem ', 'Nocturne ', 'Prelude ')):
+                    inv_counts[item_name] = max(inv_counts[item_name], amt)
+            strings_map = snapshot.get('strings') if isinstance(snapshot, dict) else None
+            if isinstance(strings_map, dict):
+                for val in strings_map.values():
+                    sg = _SONG_STRING_TOKENS.get(str(val))
+                    if sg:
+                        inv_counts[sg] = max(inv_counts[sg], 1)
+            inventory = (inv_counts, inv_known)
             from oot_rando.patching.key_adapter import dungeon_keys
             keys = dungeon_keys(self.metadata.get('keys'), snapshot)
             stamp = datetime.fromtimestamp(snapshot['mtime_ns'] / 1e9).strftime('%H:%M:%S')

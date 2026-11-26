@@ -1,0 +1,143 @@
+import os
+import unittest
+from collections import Counter
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtCore import QRect
+from PySide6.QtGui import QImage
+from PySide6.QtWidgets import QApplication
+
+from oot_rando.gui_qt import game_overlay_qt
+from oot_rando.tracker import game_overlay
+from oot_rando.tracker.auto_tracker import (
+    count_starting_bottles,
+    is_bottle_item_or_actor,
+    resolve_bottle_count,
+)
+
+
+class TestBottleSyncAndMultiMonitor(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_key_abbr_capitalization_standardized(self):
+        for dungeon, abbr in game_overlay.KEY_ABBR.items():
+            self.assertEqual(abbr, abbr.upper(), f"{dungeon} abbr should be uppercase")
+
+    def test_starting_and_collected_bottles_exclude_shop_refills(self):
+        mf_list = {
+            "starting": [
+                {"item": "Bottle", "actor": "Item_Bottle"},
+                {"item": "Bottle", "actor": "Item_Bottle"},
+                {"item": "Bottle", "actor": "Item_Bottle"},
+                {"item": "Zeldas Letter", "actor": "Item_ZeldaLetter"},
+            ]
+        }
+        mf_dict = {"starting": {"Bottle": 3, "Kokiri Sword": 1}}
+        self.assertEqual(count_starting_bottles(mf_list), 3)
+        self.assertEqual(count_starting_bottles(mf_dict), 3)
+        self.assertFalse(is_bottle_item_or_actor("Buy Bottle Bug", "Shop_Bottle_Bug"))
+        self.assertFalse(is_bottle_item_or_actor("Remake: Shop_Bottle_HalfMilk", "Shop_Bottle_HalfMilk"))
+        self.assertTrue(is_bottle_item_or_actor("Bottle with Red Potion", "Item_Bottle_RedPotion"))
+        self.assertTrue(is_bottle_item_or_actor("Rutos Letter", "Obj_Bottle_Letter"))
+        self.assertTrue(is_bottle_item_or_actor("Bottle", "Shop_Rando_Item_Bottle"))
+
+        snap = {"bool": {}, "enum": {}, "strings": {}}
+        counts = Counter({"Bottle": 1})
+        self.assertEqual(resolve_bottle_count(snap, counts, Counter(), starting_bottles=3, collected_bottles=0), 3)
+        self.assertEqual(resolve_bottle_count(snap, counts, Counter(), starting_bottles=3, collected_bottles=1), 4)
+        snap_d = {"bool": {}, "enum": {0xBC32CE24: 3042895075}, "strings": {}}
+        self.assertEqual(resolve_bottle_count(snap_d, counts, Counter(), starting_bottles=3, collected_bottles=0), 4)
+
+    def test_overlay_model_and_two_line_songs_keys_canvas(self):
+        canvas = game_overlay_qt._HudCanvas()
+        sample_keys = [
+            ("Forest Temple", (0, 5), False),
+            ("Fire Temple", (2, 8), True),
+            ("Water Temple", (6, 6), True),
+            ("Shadow Temple", (0, 5), False),
+            ("Spirit Temple", (0, 5), False),
+            ("Bottom of the Well", (0, 3), None),
+            ("Gerudo Training Ground", (0, 9), None),
+            ("Ganon\x27s Castle", (0, 2), False),
+        ]
+        renders = {}
+        for n in (0, 1, 3, 4, 5):
+            model = game_overlay.overlay_model({"Bottle": n} if n else {}, {"Bottle"}, {"Bottle"}, [], {}, sample_keys)
+            self.assertEqual(model.get("bottle_count"), n)
+            canvas.set_data(model, 1.2, canvas.search_dirs)
+            img = QImage(canvas.size(), QImage.Format.Format_ARGB32_Premultiplied)
+            img.fill(0)
+            canvas.render(img)
+            renders[n] = bytes(img.constBits())
+        self.assertNotEqual(renders[0], renders[1])
+        self.assertNotEqual(renders[1], renders[3])
+        self.assertNotEqual(renders[3], renders[4])
+        self.assertNotEqual(renders[4], renders[5])
+
+    def test_multimonitor_clamping_and_single_monitor_button(self):
+        hud = game_overlay_qt.QtGameHud(None, None)
+        self.assertFalse(hasattr(hud, "screen_btn"))
+        self.assertTrue(hasattr(hud, "mon_btn"))
+        hud.scale_factor = 1.6
+        hud.update_model(game_overlay.overlay_model({"Bottle": 4}, {"Bottle"}, {"Bottle"}, [], {}))
+
+        class _FakeScreen:
+            def __init__(self, x, y, w, h):
+                self._rect = QRect(x, y, w, h)
+            def availableGeometry(self):
+                return self._rect
+            def geometry(self):
+                return self._rect
+
+        w, h = hud._effective_hud_size()
+        for ox, oy, sw, sh in (
+            (0, 0, 1366, 768),
+            (0, 0, 1920, 1080),
+            (278, 0, 2048, 1152),
+            (0, 1152, 2560, 1440),
+            (2560, 0, 3840, 2160),
+            (0, 0, 1080, 1920),
+        ):
+            scr = _FakeScreen(ox, oy, sw, sh)
+            cx, cy = hud._clamp_local_pos(2009, 939, scr, pad=16)
+            self.assertGreaterEqual(cx, 0)
+            self.assertGreaterEqual(cy, 0)
+            self.assertLessEqual(cx + w, sw)
+            self.assertLessEqual(cy + h, sh)
+            bx, by = hud._pos_from_norm(1.0, 1.0, scr, pad=16)
+            self.assertLessEqual(bx + w, sw)
+            self.assertLessEqual(by + h, sh)
+        hud.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+
+class TestSaveWorkSlotTieBreaker(unittest.TestCase):
+    def test_save_work_identical_mtime_prefers_newer_sibling_save_slot(self):
+        import tempfile
+        from pathlib import Path
+        from oot_rando.gui.party_save_card import _select_party_save
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            uid = "5a3c9e1f0b7d24680000000000000001"
+            s0 = root / "save" / uid / "slot_00" / "progress.sav"
+            s4 = root / "save" / uid / "slot_04" / "progress.sav"
+            w0 = root / "save-work" / uid / "slot_00" / "progress.sav"
+            w4 = root / "save-work" / uid / "slot_04" / "progress.sav"
+            for p in (s0, s4, w0, w4):
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b"SAV")
+            os.utime(s0, (1_700_000_100, 1_700_000_100))
+            os.utime(s4, (1_700_000_500, 1_700_000_500))
+            os.utime(w0, (1_700_001_000, 1_700_001_000))
+            os.utime(w4, (1_700_001_000, 1_700_001_000))
+
+            picked, _, _ = _select_party_save(root / "save")
+            self.assertEqual(picked.parent.name, "slot_04")

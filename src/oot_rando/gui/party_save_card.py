@@ -8,7 +8,7 @@ from pathlib import Path
 import tkinter as tk
 
 from oot_rando.paths import resource, state_dir
-from oot_rando.tracker.auto_tracker import TrackerSession
+from oot_rando.tracker.auto_tracker import TrackerSession, count_starting_bottles, is_bottle_item_or_actor, resolve_bottle_count
 from oot_rando.tracker import game_overlay
 from oot_rando.tracker.save_reader import load_snapshot
 
@@ -142,40 +142,103 @@ def _apply_string_snapshot_items(snapshot, counts):
 
 def _list_party_saves(saves_dir):
     root = Path(saves_dir)
-    if not root.is_dir():
+    search_roots = []
+    if root.is_dir():
+        search_roots.append(root)
+    if root.name == "save" and (root.parent / "save-work").is_dir():
+        search_roots.append(root.parent / "save-work")
+    if not search_roots:
         return []
     found = []
-    for sav in root.rglob("progress.sav"):
-        try:
-            st = sav.stat()
-        except OSError:
-            continue
-        found.append((st.st_mtime_ns, st.st_size, sav))
+    seen = set()
+    for sroot in search_roots:
+        for sav in sroot.rglob("progress.sav"):
+            try:
+                rp = str(sav.resolve())
+                if rp in seen:
+                    continue
+                seen.add(rp)
+                st = sav.stat()
+            except OSError:
+                continue
+            found.append((st.st_mtime_ns, st.st_size, sav))
     found.sort(key=lambda item: item[0], reverse=True)
     return found
 
+def _sibling_save_mtime_ns(sav):
+    """When Longshot bulk-copies save/ -> save-work/ on launch, use sibling save/ mtime to break ties."""
+    parts = list(sav.parts)
+    if "save-work" not in parts:
+        return 0
+    idx = parts.index("save-work")
+    parts[idx] = "save"
+    sib = Path(*parts)
+    try:
+        return sib.stat().st_mtime_ns if sib.is_file() else 0
+    except OSError:
+        return 0
+
+
+def _snapshot_progress_score(snap):
+    if not isinstance(snap, dict):
+        return (0, 0)
+    b_true = sum(1 for v in (snap.get("bool") or {}).values() if v is True)
+    b64_true = len(snap.get("bool64") or ())
+    nz_int = sum(1 for v in (snap.get("int") or {}).values() if v)
+    return (b_true + b64_true, nz_int)
+
 
 def _select_party_save(saves_dir, seed_marker=None):
-    """Pick the newest save matching seed_marker when available, else the newest save."""
+    """Pick the newest save matching seed_marker, breaking save-work bulk-copy ties by sibling mtime & progress."""
     candidates = _list_party_saves(saves_dir)
     if not candidates:
         return None, None, None
+
+    marker_int = None
     if seed_marker is not None:
         try:
             marker_int = int(seed_marker)
         except (TypeError, ValueError):
             marker_int = None
+
+    raw_matched = []
+    newest_mt = None
+    burst_ns = 2_000_000_000  # 2 seconds: Longshot startup copy window
+    for mt_ns, sz, sav in candidates:
+        if newest_mt is not None and (newest_mt - mt_ns) > burst_ns:
+            break
+        snap = None
         if marker_int is not None:
-            for mt_ns, sz, sav in candidates:
-                try:
-                    snap = load_snapshot(sav)
-                except Exception:
-                    continue
-                if isinstance(snap, dict) and snap.get("bool", {}).get(marker_int) is True:
-                    return sav, (mt_ns, sz), snap
-            return None, None, None
-    mt_ns, sz, sav = candidates[0]
-    return sav, (mt_ns, sz), None
+            try:
+                snap = load_snapshot(sav)
+            except Exception:
+                continue
+            if not (isinstance(snap, dict) and snap.get("bool", {}).get(marker_int) is True):
+                continue
+        if newest_mt is None:
+            newest_mt = mt_ns
+        raw_matched.append((mt_ns, sav, sz, snap))
+
+    if not raw_matched:
+        return None, None, None
+    if len(raw_matched) == 1:
+        mt_ns, sav, sz, snap = raw_matched[0]
+        return sav, (mt_ns, sz), snap
+
+    ranked = []
+    for mt_ns, sav, sz, snap in raw_matched:
+        if snap is None:
+            try:
+                snap = load_snapshot(sav)
+            except Exception:
+                snap = None
+        sib_mt = _sibling_save_mtime_ns(sav)
+        prog = _snapshot_progress_score(snap)
+        ranked.append((sib_mt, prog, mt_ns, sav.parent.name, sav, sz, snap))
+
+    ranked.sort(key=lambda r: (r[0], r[1], r[2], r[3]), reverse=True)
+    _sib, _prog, mt_ns, _slot, sav, sz, snap = ranked[0]
+    return sav, (mt_ns, sz), snap
 
 
 def _load_tracking_metadata(seed_path):
@@ -242,6 +305,10 @@ def _build_grid_and_badges(counts, known, tracked):
 
 def _empty_summary(total, tracked):
     items_grid, stones, medallions, songs_top, songs_warp, songs_extra = _build_grid_and_badges(Counter(), set(), tracked)
+    bottles = [
+        {"slot": f"B{i + 1}", "owned": False, "icon": game_overlay.icon_name("Bottle", 1)}
+        for i in range(5)
+    ]
     return {
         "started": False,
         "slot": "New File",
@@ -253,21 +320,36 @@ def _empty_summary(total, tracked):
         "stones": stones,
         "medallions": medallions,
         "items": items_grid,
+        "bottles": bottles,
         "songs_top": songs_top,
         "songs_warp": songs_warp,
         "songs_extra": songs_extra,
     }
-
 
 def clear_save_summary_cache():
     """Clear cached save-card summaries so modified/newly created saves re-render immediately."""
     _SAVE_SUMMARY_CACHE.clear()
 
 
+def _load_seed_manifest(seed_path):
+    mf_path = Path(seed_path) / "manifest.json"
+    if not mf_path.is_file():
+        return {}, mf_path
+    try:
+        raw = json.loads(mf_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            return raw, mf_path
+    except Exception:
+        pass
+    return {}, mf_path
+
+
 def summarize_party_save(seed_dir, saves_dir):
     """Return an OoT file-select summary dict for a party seed + save folder."""
     seed_path = Path(seed_dir)
     metadata, meta_path = _load_tracking_metadata(seed_path)
+    manifest, mf_path = _load_seed_manifest(seed_path)
+    starting_bottles = count_starting_bottles(manifest)
     checks_map = metadata.get("checks") if isinstance(metadata.get("checks"), dict) else {}
     total = len(checks_map)
     tracked = {r.get("item") for r in metadata.get("inventory", []) if isinstance(r, dict) and r.get("item")}
@@ -282,8 +364,12 @@ def summarize_party_save(seed_dir, saves_dir):
         meta_mtime = meta_path.stat().st_mtime_ns if meta_path.is_file() else 0
     except OSError:
         meta_mtime = 0
+    try:
+        mf_mtime = mf_path.stat().st_mtime_ns if mf_path.is_file() else 0
+    except OSError:
+        mf_mtime = 0
 
-    cache_key = (str(sav), mt_ns, sz, str(meta_path), meta_mtime)
+    cache_key = (str(sav), mt_ns, sz, str(meta_path), meta_mtime, mf_mtime)
     cached = _SAVE_SUMMARY_CACHE.get(cache_key)
     if cached is not None:
         return cached
@@ -299,6 +385,7 @@ def summarize_party_save(seed_dir, saves_dir):
     counts, known = TrackerSession.observed_inventory(snapshot, metadata)
     _apply_string_snapshot_items(snapshot, counts)
     done = 0
+    bottle_checks = 0
     observed_counts = Counter()
     for _gid, row in checks_map.items():
         ref = row.get("collection") if isinstance(row, dict) else None
@@ -306,6 +393,8 @@ def summarize_party_save(seed_dir, saves_dir):
             done += 1
             if row.get("item"):
                 observed_counts[row["item"]] += 1
+            if is_bottle_item_or_actor(row.get("item", ""), row.get("actor", ""), row.get("reward", "")):
+                bottle_checks += 1
 
     song_names = {s[0] for s in SONGS_TOP + SONGS_WARP + SONGS_EXTRA}
     for item, amount in observed_counts.items():
@@ -314,16 +403,24 @@ def summarize_party_save(seed_dir, saves_dir):
         elif item in tracked or item in song_names:
             counts[item] = max(counts[item], amount)
 
-    hearts = 3 + int(counts.get("Heart Container", 0)) + (int(counts.get("Piece of Heart", 0)) // 4)
-    skulltulas = int(counts.get("Gold Skulltula Token", 0))
-    rupees = int(counts.get("Rupees", counts.get("Rupee", 0)))
-    items_grid, stones, medallions, songs_top, songs_warp, songs_extra = _build_grid_and_badges(counts, known, tracked)
-
-    bottle_count = int(counts.get("Bottle", 0))
+    bottle_count = resolve_bottle_count(
+        snapshot,
+        counts,
+        observed_counts,
+        max_bottles=5,
+        starting_bottles=starting_bottles,
+        collected_bottles=bottle_checks,
+    )
+    counts["Bottle"] = bottle_count
     bottles = [
         {"slot": f"B{i + 1}", "owned": bottle_count > i, "icon": game_overlay.icon_name("Bottle", 1)}
         for i in range(5)
     ]
+
+    hearts = 3 + int(counts.get("Heart Container", 0)) + (int(counts.get("Piece of Heart", 0)) // 4)
+    skulltulas = int(counts.get("Gold Skulltula Token", 0))
+    rupees = int(counts.get("Rupees", counts.get("Rupee", 0)))
+    items_grid, stones, medallions, songs_top, songs_warp, songs_extra = _build_grid_and_badges(counts, known, tracked)
 
     # Normalize remake Echo Gem alias alongside Stone of Agony without duplicating
     # the 3x9 inventory grid slot in the UPGRADES panel.

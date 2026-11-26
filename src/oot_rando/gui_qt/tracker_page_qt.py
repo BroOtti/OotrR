@@ -537,7 +537,8 @@ class TrackerPageQt(QWidget):
             self._hud.update_model(game_overlay.overlay_model({}, set(), set(), [], {}), live_active=False)
             return
         if states is None:
-            states = self.state.check_states or {chk["id"]: tracker.check_state(chk["id"]) for chk in self.state.current_checks}
+            states = {chk["id"]: tracker.check_state(chk["id"]) for chk in self.state.current_checks}
+            self.state.check_states = states
         inv, readable, tracked = tracker.inventory()
         keys = tracker.keys()
         hud_sig = (tuple(sorted(inv.items())), tuple(str(k) for k in keys), len(states), sum(1 for v in states.values() if v.get("completed")))

@@ -159,13 +159,21 @@ class PartiesPageQt(QWidget):
 
         self._last_save_sig = None
         self._save_watch_timer = QTimer(self)
-        self._save_watch_timer.setInterval(1500)
+        self._save_watch_timer.setInterval(300_000)
         self._save_watch_timer.timeout.connect(self._poll_save_changes)
 
         self.lib_path_lbl = QLabel("", body)
         self.lib_path_lbl.setObjectName("SmallLabel")
         self.lib_path_lbl.setWordWrap(True)
         self._body_lay.addWidget(self.lib_path_lbl)
+
+        self.refresh_note_lbl = QLabel(
+            "Save cards auto-refresh every 5 minutes (click Refresh to update immediately).",
+            body,
+        )
+        self.refresh_note_lbl.setObjectName("MutedLabel")
+        self.refresh_note_lbl.setWordWrap(True)
+        self._body_lay.addWidget(self.refresh_note_lbl)
 
         # Search row
         self.search_bar = QWidget(body)
@@ -442,6 +450,35 @@ class PartiesPageQt(QWidget):
         self._clear_cards()
         if hasattr(self, "_last_save_sig"):
             self._last_save_sig = self._compute_save_signature()
+        if self.party_library is not None:
+            self.lib_path_lbl.setText("Library: " + str(self.party_library.root))
+        else:
+            self.lib_path_lbl.setText("")
+        if not self._parties_enabled:
+            return
+        if self.party_library is None:
+            self._add_empty_card("Library unavailable", self.party_library_error or "Could not open party library.")
+            return
+        try:
+            parties = self.party_library.list()
+        except Exception as exc:
+            self._add_empty_card("Library unavailable", str(exc))
+            return
+
+        query = self.search_edit.text().strip().casefold()
+        shown = [p for p in parties if query in str(p.get("name", "")).casefold()]
+        if not shown:
+            self._add_empty_card(
+                "No party found" if parties else "Your next adventure starts here",
+                "Try another name." if parties else "Create a party, import a seed or keep the one already installed.",
+            )
+            return
+
+        self._ensure_party_icons()
+        prepared = [self._prepare_party_entry(p) for p in shown]
+        prepared.sort(key=lambda item: item[0])
+        for _sort_key, party, pre_summary, pre_err in prepared:
+            self.cards_lay.addWidget(self._build_party_card(party, pre_summary, pre_err))
 
     def _compute_save_signature(self):
         """Fingerprint slot progress.sav files across library save roots and sibling save-work."""
@@ -504,35 +541,6 @@ class PartiesPageQt(QWidget):
         super().hideEvent(event)
         if self._save_watch_timer.isActive():
             self._save_watch_timer.stop()
-        if self.party_library is not None:
-            self.lib_path_lbl.setText("Library: " + str(self.party_library.root))
-        else:
-            self.lib_path_lbl.setText("")
-        if not self._parties_enabled:
-            return
-        if self.party_library is None:
-            self._add_empty_card("Library unavailable", self.party_library_error or "Could not open party library.")
-            return
-        try:
-            parties = self.party_library.list()
-        except Exception as exc:
-            self._add_empty_card("Library unavailable", str(exc))
-            return
-
-        query = self.search_edit.text().strip().casefold()
-        shown = [p for p in parties if query in str(p.get("name", "")).casefold()]
-        if not shown:
-            self._add_empty_card(
-                "No party found" if parties else "Your next adventure starts here",
-                "Try another name." if parties else "Create a party, import a seed or keep the one already installed.",
-            )
-            return
-
-        self._ensure_party_icons()
-        prepared = [self._prepare_party_entry(p) for p in shown]
-        prepared.sort(key=lambda item: item[0])
-        for _sort_key, party, pre_summary, pre_err in prepared:
-            self.cards_lay.addWidget(self._build_party_card(party, pre_summary, pre_err))
 
     def _prepare_party_entry(self, party: dict):
         ident = party["id"]
