@@ -41,6 +41,9 @@ def _run(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     command = argv.pop(0) if argv and not argv[0].startswith('-') else 'gui'
     if command == 'gui':
+        from oot_rando.gui_qt.main_window import main as gui
+        return gui(argv)
+    if command == 'gui-tk':
         from oot_rando.gui.randomizer_gui import main as gui
         return gui(argv)
     if command == 'audit':

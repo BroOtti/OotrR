@@ -1,0 +1,299 @@
+"""Classic Setup page ported 1:1 to native PySide6."""
+from pathlib import Path
+from typing import Callable, Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from oot_rando import __version__, native_dialogs, updater
+from oot_rando.gui_qt.state import QtAppState
+
+
+class SetupPage(QWidget):
+    def __init__(
+        self,
+        state: QtAppState,
+        *,
+        on_reload_tracker: Optional[Callable[[], None]] = None,
+        on_install_qol: Optional[Callable[[bool, bool], None]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self.state = state
+        self._on_reload_tracker = on_reload_tracker
+        self._on_install_qol = on_install_qol
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea(self)
+        scroll.setObjectName("PageScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        outer.addWidget(scroll)
+
+        body = QWidget(scroll)
+        body.setObjectName("PageScrollBody")
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(0, 0, 6, 16)
+        lay.setSpacing(14)
+        scroll.setWidget(body)
+
+        # 1. Game files card
+        game_card, g_lay = self._make_card(
+            body,
+            "Game files",
+            "Seeds are generated straight into the mods folder. The original files stay in place.",
+        )
+        self.nup_edit = self._add_path_row(g_lay, "GAME FILE (.NUP)", self._choose_nup)
+        self.nup_edit.editingFinished.connect(lambda: self.state.set_nup(self.nup_edit.text()))
+
+        self.mods_edit = self._add_path_row(
+            g_lay,
+            "MODS FOLDER — PC PORT (HOOKSHOT, LONGSHOT...) / MODS OR THE EMULATOR TITLE FOLDER",
+            self._choose_mods,
+        )
+        self.mods_edit.editingFinished.connect(lambda: self.state.set_mods(self.mods_edit.text()))
+
+        hint_pc = QLabel("PC port (Hookshot, Longshot...): choose the mods folder next to the game exe.", game_card)
+        hint_pc.setObjectName("SmallLabel")
+        g_lay.addWidget(hint_pc)
+
+        emu_lbl = QLabel("OTHER EMULATOR EXECUTABLES (OPTIONAL)", game_card)
+        emu_lbl.setObjectName("FieldLabel")
+        emu_lbl.setContentsMargins(0, 8, 0, 0)
+        g_lay.addWidget(emu_lbl)
+
+        self.emu_edit = QLineEdit(game_card)
+        self.emu_edit.editingFinished.connect(lambda: self.state.set_extra_emulators(self.emu_edit.text()))
+        g_lay.addWidget(self.emu_edit)
+
+        emu_hint = QLabel(
+            "Live tracking finds Hookshot, Longshot, Lichii, Ryuchii, Eden, yuzu, suyu, citron and sudachi. "
+            "Another yuzu-based emulator? Add its executable name here (comma-separated; on Linux, with or without .exe).",
+            game_card,
+        )
+        emu_hint.setObjectName("SmallLabel")
+        emu_hint.setWordWrap(True)
+        g_lay.addWidget(emu_hint)
+        lay.addWidget(game_card)
+
+        # 2. Quality of life only card
+        qol_card, q_lay = self._make_card(
+            body,
+            "Quality of life only",
+            "No randomization: only the options below, in their own folder (OoT_QoL).",
+        )
+        self.qol_intro_cb = QCheckBox("Skip the introduction cutscene", qol_card)
+        self.qol_intro_cb.setChecked(self.state.qol_intro_skip)
+        q_lay.addWidget(self.qol_intro_cb)
+
+        self.qol_chests_cb = QCheckBox("Chests (big and small) without cutscene", qol_card)
+        self.qol_chests_cb.setChecked(self.state.qol_fast_chests)
+        q_lay.addWidget(self.qol_chests_cb)
+
+        qol_row = QHBoxLayout()
+        qol_row.setContentsMargins(0, 6, 0, 0)
+        qol_row.addStretch(1)
+        qol_note = QLabel("Close the game first. A randomizer seed in the same folder turns it off.", qol_card)
+        qol_note.setObjectName("MutedLabel")
+        qol_row.addWidget(qol_note)
+        self.qol_btn = QPushButton("Install quality of life only", qol_card)
+        self.qol_btn.setObjectName("SecondaryButton")
+        self.qol_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.qol_btn.clicked.connect(self._handle_qol_click)
+        qol_row.addWidget(self.qol_btn)
+        q_lay.addLayout(qol_row)
+        lay.addWidget(qol_card)
+
+        # 3. Save card
+        save_card, s_lay = self._make_card(
+            body,
+            "Save",
+            "The tracker reads your progress.sav. It is found automatically; pick it by hand only if needed.",
+        )
+        self.auto_save_cb = QCheckBox("Follow the most recent save (every slot)", save_card)
+        self.auto_save_cb.toggled.connect(self.state.set_auto_save)
+        s_lay.addWidget(self.auto_save_cb)
+
+        sf_lbl = QLabel("SAVE FILE", save_card)
+        sf_lbl.setObjectName("FieldLabel")
+        sf_lbl.setContentsMargins(0, 6, 0, 0)
+        s_lay.addWidget(sf_lbl)
+
+        sf_row = QHBoxLayout()
+        sf_row.setSpacing(8)
+        self.save_edit = QLineEdit(save_card)
+        self.save_edit.editingFinished.connect(lambda: self.state.set_save_path(self.save_edit.text()))
+        sf_row.addWidget(self.save_edit, 1)
+
+        choose_save_btn = QPushButton("Choose…", save_card)
+        choose_save_btn.setObjectName("SecondaryButton")
+        choose_save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        choose_save_btn.clicked.connect(self._choose_save)
+        sf_row.addWidget(choose_save_btn)
+
+        detect_btn = QPushButton("Detect", save_card)
+        detect_btn.setObjectName("SecondaryButton")
+        detect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        detect_btn.clicked.connect(self.state.detect_save)
+        sf_row.addWidget(detect_btn)
+        s_lay.addLayout(sf_row)
+
+        prof_lbl = QLabel("PROFILE", save_card)
+        prof_lbl.setObjectName("FieldLabel")
+        prof_lbl.setContentsMargins(0, 6, 0, 0)
+        s_lay.addWidget(prof_lbl)
+
+        prof_row = QHBoxLayout()
+        prof_row.setSpacing(8)
+        self.slot_edit = QLineEdit(save_card)
+        self.slot_edit.setMaximumWidth(220)
+        self.slot_edit.editingFinished.connect(lambda: self.state.set_slot(self.slot_edit.text()))
+        prof_row.addWidget(self.slot_edit)
+
+        reload_btn = QPushButton("Reload the tracker", save_card)
+        reload_btn.setObjectName("SecondaryButton")
+        reload_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        reload_btn.clicked.connect(self._handle_reload_tracker)
+        prof_row.addWidget(reload_btn)
+        prof_row.addStretch(1)
+        s_lay.addLayout(prof_row)
+
+        self.conn_status_lbl = QLabel("", save_card)
+        self.conn_status_lbl.setObjectName("SmallLabel")
+        self.conn_status_lbl.setWordWrap(True)
+        s_lay.addWidget(self.conn_status_lbl)
+
+        self.turbo_status_lbl = QLabel("", save_card)
+        self.turbo_status_lbl.setObjectName("SmallLabel")
+        s_lay.addWidget(self.turbo_status_lbl)
+        lay.addWidget(save_card)
+
+        # 4. Application updates card
+        ver_note = f"Installed version: {__version__}" + (" (experimental)" if updater.is_prerelease(__version__) else "") + "."
+        upd_card, u_lay = self._make_card(body, "Application updates", ver_note)
+        self.exp_cb = QCheckBox("Use experimental versions (pre-releases)", upd_card)
+        self.exp_cb.toggled.connect(self.state.set_experimental_updates)
+        u_lay.addWidget(self.exp_cb)
+
+        upd_hint = QLabel(
+            "Experimental versions get new features first, but may contain bugs or break a seed in progress. "
+            "Untick to go back to the latest stable version: it is offered for download, then the application restarts.",
+            upd_card,
+        )
+        upd_hint.setObjectName("SmallLabel")
+        upd_hint.setWordWrap(True)
+        u_lay.addWidget(upd_hint)
+        lay.addWidget(upd_card)
+
+        lay.addStretch(1)
+        self.state.state_changed.connect(self.refresh)
+        self.refresh()
+
+    def _make_card(self, parent: QWidget, heading: str, subtitle: str):
+        card = QFrame(parent)
+        card.setObjectName("Card")
+        c_lay = QVBoxLayout(card)
+        c_lay.setContentsMargins(24, 20, 24, 22)
+        c_lay.setSpacing(8)
+        h = QLabel(heading, card)
+        h.setObjectName("CardHeading")
+        c_lay.addWidget(h)
+        if subtitle:
+            sub = QLabel(subtitle, card)
+            sub.setObjectName("MutedLabel")
+            sub.setWordWrap(True)
+            c_lay.addWidget(sub)
+        return card, c_lay
+
+    def _add_path_row(self, parent_lay: QVBoxLayout, label: str, on_choose: Callable[[], None]) -> QLineEdit:
+        lbl = QLabel(label)
+        lbl.setObjectName("FieldLabel")
+        lbl.setContentsMargins(0, 4, 0, 0)
+        parent_lay.addWidget(lbl)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        edit = QLineEdit()
+        row.addWidget(edit, 1)
+        btn = QPushButton("Choose…")
+        btn.setObjectName("SecondaryButton")
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.clicked.connect(on_choose)
+        row.addWidget(btn)
+        parent_lay.addLayout(row)
+        return edit
+
+    def _choose_nup(self) -> None:
+        start = str(Path(self.state.nup).parent) if self.state.nup else ""
+        chosen = native_dialogs.ask_open_file(
+            title="Select OoT Remake game file (.nup)",
+            initialdir=start,
+            filetypes=[("Game file", "*.nup"), ("All files", "*.*")],
+            qt_parent=self,
+        )
+        if chosen:
+            self.state.set_nup(chosen)
+
+    def _choose_mods(self) -> None:
+        chosen = native_dialogs.ask_directory(
+            title="Select Mods folder",
+            initialdir=self.state.mods or "",
+            qt_parent=self,
+        )
+        if chosen:
+            self.state.set_mods(chosen)
+
+    def _choose_save(self) -> None:
+        start = str(Path(self.state.save_path).parent) if self.state.save_path else ""
+        chosen = native_dialogs.ask_open_file(
+            title="Select progress.sav",
+            initialdir=start,
+            filetypes=[("Save file", "*.sav"), ("All files", "*.*")],
+            qt_parent=self,
+        )
+        if chosen:
+            self.state.set_auto_save(False)
+            self.state.set_save_path(chosen)
+
+    def _handle_reload_tracker(self) -> None:
+        if self._on_reload_tracker is not None:
+            self._on_reload_tracker()
+
+    def _handle_qol_click(self) -> None:
+        if self._on_install_qol is not None:
+            self._on_install_qol(self.qol_intro_cb.isChecked(), self.qol_chests_cb.isChecked())
+        else:
+            QMessageBox.information(self, "Quality of life", "QoL installer worker will be wired with seed generation.")
+
+    def refresh(self) -> None:
+        st = self.state
+        if self.nup_edit.text() != st.nup:
+            self.nup_edit.setText(st.nup)
+        if self.mods_edit.text() != st.mods:
+            self.mods_edit.setText(st.mods)
+        if self.emu_edit.text() != st.extra_emulators:
+            self.emu_edit.setText(st.extra_emulators)
+        if self.save_edit.text() != st.save_path:
+            self.save_edit.setText(st.save_path)
+        if self.slot_edit.text() != st.slot:
+            self.slot_edit.setText(st.slot)
+        self.auto_save_cb.blockSignals(True)
+        self.auto_save_cb.setChecked(st.auto_save)
+        self.auto_save_cb.blockSignals(False)
+        self.exp_cb.blockSignals(True)
+        self.exp_cb.setChecked(st.experimental_updates)
+        self.exp_cb.blockSignals(False)
+        self.conn_status_lbl.setText(st.connection_status)
+        self.turbo_status_lbl.setText(st.turbo_status)

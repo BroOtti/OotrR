@@ -55,23 +55,39 @@ def save_roots(hookshot_root=None, mods=None):
     a seed in it), and of Eden in %APPDATA% (NAND user saves)."""
     roots = []
     appdata = os.environ.get('APPDATA')
+    data = linux_data_home()
     if hookshot_root:
         root = Path(hookshot_root)
         if root.name.lower() == 'mods':
             root = root.parent
         roots.append(root / 'user' / 'save')
+        roots.append(root / 'user' / 'save-work')
+        try:
+            from oot_rando import pc_port
+            layout = pc_port.longshot_layout_root(root)
+            if layout is not None:
+                layout_root = layout[0] if isinstance(layout, tuple) else layout
+                roots.append(Path(layout_root) / 'user_data' / 'save')
+                roots.append(Path(layout_root) / 'user_data' / 'save-work')
+        except Exception:
+            pass
         if appdata:
-            roots.extend(Path(appdata) / name / 'save' for name in port_appdata_names(root))
-        data = linux_data_home()
+            for name in port_appdata_names(root):
+                roots.append(Path(appdata) / name / 'save')
+                roots.append(Path(appdata) / name / 'save-work')
         if data:
             names = dict.fromkeys(name.lower() for name in port_appdata_names(root))
-            roots.extend(data / name / 'save' for name in names)
+            for name in names:
+                roots.append(data / name / 'save')
+                roots.append(data / name / 'save-work')
 
     portable = emulator_save_root(mods) if mods else None
     if portable:
         roots.append(portable)
     if appdata:
         roots.append(Path(appdata) / 'eden' / 'nand' / 'user' / 'save')
+    if data:
+        roots.append(data / 'eden' / 'nand' / 'user' / 'save')
     unique = []
     for root in roots:
         if root not in unique:
@@ -115,11 +131,14 @@ def default_port_save_roots():
     appdata = os.environ.get('APPDATA')
     names = port_appdata_names(Path("."))
     if appdata:
-        roots.extend(Path(appdata) / name / 'save' for name in names)
+        for name in names:
+            roots.append(Path(appdata) / name / 'save')
+            roots.append(Path(appdata) / name / 'save-work')
     data = linux_data_home()
     if data:
         for name in dict.fromkeys(n.lower() for n in names):
             roots.append(data / name / 'save')
+            roots.append(data / name / 'save-work')
     return roots
 
 def resolve_party_save_root(recorded_saves, mods=None, fallback_saves=None):
@@ -151,9 +170,36 @@ def resolve_party_save_root(recorded_saves, mods=None, fallback_saves=None):
             pass
     if fallback_saves:
         candidates.append(Path(fallback_saves))
-    for cand in candidates:
-        if cand.is_dir() and any(cand.rglob("progress.sav")):
-            return cand
+    def _newest_sav_mtime(folder):
+        best = -1.0
+        try:
+            for sav in folder.rglob("progress.sav"):
+                if sav.parent.name.startswith("slot_"):
+                    mt = sav.stat().st_mtime
+                    if mt > best:
+                        best = mt
+        except OSError:
+            pass
+        return best
+
+    populated = []
+    seen_res = set()
+    for idx, cand in enumerate(candidates):
+        if not cand.is_dir():
+            continue
+        try:
+            key = str(cand.resolve())
+        except OSError:
+            key = str(cand)
+        if key in seen_res:
+            continue
+        seen_res.add(key)
+        mt = _newest_sav_mtime(cand)
+        if mt >= 0:
+            populated.append((mt, -idx, cand))
+    if populated:
+        populated.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return populated[0][2]
     for cand in candidates:
         if cand.is_dir():
             return cand

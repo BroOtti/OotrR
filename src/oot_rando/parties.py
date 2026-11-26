@@ -422,6 +422,28 @@ class PartyLibrary:
         return migrated
 
     @_operation
+    def migrate_saves_directory(self, mods_hint=None):
+        """Heal parties whose recorded save account folder is missing/empty when a live save-work/save account exists."""
+        from oot_rando.tracker.auto_tracker import resolve_party_save_root
+        healed = []
+        for party in self.list():
+            rec = Path(str(party.get("saves") or ""))
+            has_live = rec.is_dir() and any(rec.glob("slot_*/progress.sav"))
+            if has_live:
+                continue
+            cand = resolve_party_save_root(str(rec), party.get("mods") or mods_hint, None)
+            if cand and cand.is_dir() and any(cand.glob("slot_*/progress.sav")):
+                try:
+                    valid = validate_save_root(cand)
+                except Exception:
+                    continue
+                if str(valid) != str(rec):
+                    updated = dict(party, saves=str(valid))
+                    _write(self.folder(party["id"]) / "party.json", updated)
+                    healed.append(party["name"])
+        return healed
+
+    @_operation
     def delete(self, ident):
         if ident == self.active_id:
             raise ValueError('Activate another party before deleting this one.')
