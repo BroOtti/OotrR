@@ -284,7 +284,8 @@ def generate_for_party(
 
     with tempfile.TemporaryDirectory(prefix="g-", dir=fs_path(staging)) as temporary:
         temp_path = Path(temporary)
-        staging_mods = temp_path / "mods"
+        from oot_rando.patching.randomize_kokiri import TITLE
+        staging_mods = temp_path / TITLE
         installed = generate_isolated(nup, staging_mods, settings, temp_path / "archive", progress)
         installed_dir = installed[0] if isinstance(installed, tuple) else installed
         manifest, _ = read_artifact(installed_dir)

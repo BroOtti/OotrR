@@ -141,6 +141,48 @@ def default_port_save_roots():
             roots.append(data / name / 'save-work')
     return roots
 
+def default_party_save_account(mods=None, save_path=None):
+    """Find the canonical save/<account> folder for party creation without inferring from save mtimes."""
+    from oot_rando.parties import normalize_save_account_path
+    if save_path:
+        sp = Path(save_path)
+        acct = sp.parent.parent if sp.parent.name.startswith("slot_") else sp
+        acct = normalize_save_account_path(acct)
+        if acct.name and acct.name.lower() not in {"save", "saves", "save-work", "nand", "mods", "load", "user"}:
+            return acct
+
+    mods_p = Path(mods) if mods else None
+    hookshot_root = (mods_p.parent if (mods_p and mods_p.name.lower() == "mods") else mods_p)
+    search_roots = list(save_roots(hookshot_root, mods_p))
+    for r in default_port_save_roots():
+        if r not in search_roots:
+            search_roots.append(r)
+
+    for root in search_roots:
+        if root.name.lower() == "save-work" or not root.is_dir():
+            continue
+        try:
+            for child in sorted(root.iterdir()):
+                if child.is_dir() and not child.name.startswith("slot_") and not child.name.startswith("."):
+                    return normalize_save_account_path(child)
+        except OSError:
+            pass
+
+    for root in search_roots:
+        if root.name.lower() != "save-work" or not root.is_dir():
+            continue
+        save_sibling = root.parent / "save"
+        try:
+            for child in sorted(root.iterdir()):
+                if child.is_dir() and not child.name.startswith("slot_") and not child.name.startswith("."):
+                    return save_sibling / child.name
+                if child.is_file() and child.name.endswith(".lock") and len(child.stem) >= 8:
+                    return save_sibling / child.stem
+        except OSError:
+            pass
+    return None
+
+
 def resolve_party_save_root(recorded_saves, mods=None, fallback_saves=None):
     """Resolve a party save folder across PCs, usernames, and moved/extracted builds."""
     candidates = []

@@ -190,6 +190,147 @@ class PartiesPageQt(QWidget):
     def stage_root(self) -> Path:
         return midna_stage_root(self._midna_window())
 
+    def _prompt_save_account_dir(self, mods_p: Path, parent: QWidget) -> Optional[Path]:
+        from oot_rando.parties import validate_save_root
+        from oot_rando.tracker.auto_tracker import default_port_save_roots, save_roots
+        initial = None
+        if self.state.save_path:
+            sp = Path(self.state.save_path)
+            cand_init = sp.parent.parent if sp.parent.name.startswith("slot_") else sp
+            if cand_init.is_dir():
+                initial = cand_init
+        if initial is None:
+            hookshot_root = mods_p.parent if mods_p.name.lower() == "mods" else mods_p
+            for cand in list(save_roots(hookshot_root, mods_p)) + list(default_port_save_roots()):
+                if cand.name.lower() != "save-work" and cand.is_dir():
+                    initial = cand
+                    break
+        chosen = native_dialogs.ask_directory(
+            title="Save account folder: the one directly containing slot_00, slot_01…",
+            initialdir=str(initial) if initial else str(mods_p.parent),
+            qt_parent=parent,
+        )
+        if not chosen:
+            return None
+        try:
+            return validate_save_root(chosen)
+        except Exception as exc:
+            QMessageBox.warning(parent, "Invalid save account folder", str(exc))
+            return None
+
+    def resolve_save_destination(
+        self,
+        mods_p: Path,
+        *,
+        parent: Optional[QWidget] = None,
+        capture: bool = False,
+        target_saves: Optional[Path] = None,
+    ) -> Optional[Path]:
+        """Bind the exact save account folder for party generation, import, capture, or activation."""
+        import shutil
+        from oot_rando.parties import _clear_sibling_save_work_slots, _copy, normalize_save_account_path, validate_save_root
+        from oot_rando.paths import data_dir
+        from oot_rando.tracker.auto_tracker import default_party_save_account
+
+        ui_parent = parent or self
+        lib = self.party_library
+        if lib is None:
+            return None
+
+        mods_resolved = mods_p.resolve()
+
+        if not capture and target_saves is None and lib.active_id:
+            active = lib.get(lib.active_id)
+            if Path(active["mods"]).resolve() == mods_resolved:
+                return validate_save_root(normalize_save_account_path(active["saves"]))
+
+        cand: Optional[Path] = None
+        if target_saves is not None:
+            cand = normalize_save_account_path(target_saves)
+        elif capture:
+            cand = default_party_save_account(mods_p, self.state.save_path)
+            if cand is not None:
+                cand = normalize_save_account_path(cand)
+        else:
+            matching = []
+            for p in lib.list():
+                try:
+                    if Path(p["mods"]).resolve() == mods_resolved and p.get("saves"):
+                        matching.append((str(p.get("updated") or ""), normalize_save_account_path(p["saves"])))
+                except OSError:
+                    continue
+            if matching:
+                matching.sort(key=lambda item: item[0], reverse=True)
+                cand = matching[0][1]
+            if cand is None:
+                cand = default_party_save_account(mods_p, self.state.save_path)
+
+        if cand is not None:
+            try:
+                saves = validate_save_root(cand)
+            except Exception:
+                saves = None
+        else:
+            saves = None
+
+        if saves is None:
+            saves = self._prompt_save_account_dir(mods_p, ui_parent)
+            if saves is None:
+                return None
+
+        if not capture and not lib.active_id:
+            has_unmanaged_seed = mods_p.is_dir() and any(
+                p.is_dir() and is_randomizer_seed(p) for p in mods_p.iterdir()
+            )
+            if has_unmanaged_seed:
+                QMessageBox.information(
+                    ui_parent,
+                    "Keep your installed party first",
+                    "An unmanaged randomizer seed is currently installed in your Mods folder."
+                    + chr(10) + chr(10)
+                    + "Open My Games and click Keep installed to preserve its seed and save first.",
+                )
+                return None
+
+            if saves.is_dir() and any(saves.iterdir()):
+                box = QMessageBox(ui_parent)
+                box.setIcon(QMessageBox.Icon.Question)
+                box.setWindowTitle("Existing saves in destination")
+                box.setText(
+                    "Save files were found in:"
+                    + chr(10) + str(saves)
+                    + chr(10) + chr(10)
+                    + "No active adventure or installed seed currently owns them. "
+                    + "Back up these files and clear the folder so your adventure can use it?"
+                )
+                backup_btn = box.addButton("Back Up && Continue", QMessageBox.ButtonRole.AcceptRole)
+                choose_btn = (
+                    box.addButton("Choose Empty Folder…", QMessageBox.ButtonRole.ActionRole)
+                    if target_saves is None
+                    else None
+                )
+                box.addButton(QMessageBox.StandardButton.Cancel)
+                box.setDefaultButton(backup_btn)
+                box.exec()
+                clicked = box.clickedButton()
+                if clicked == backup_btn:
+                    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+                    backup_dest = data_dir() / "saves-backups" / (stamp + "_" + saves.name)
+                    backup_dest.parent.mkdir(parents=True, exist_ok=True)
+                    _copy(saves, backup_dest)
+                    shutil.rmtree(saves)
+                    _clear_sibling_save_work_slots(saves)
+                    self.state.status_changed.emit("Backed up unattached saves to: " + str(backup_dest))
+                elif choose_btn is not None and clicked == choose_btn:
+                    chosen_alt = self._prompt_save_account_dir(mods_p, ui_parent)
+                    if chosen_alt is None:
+                        return None
+                    return chosen_alt
+                else:
+                    return None
+
+        return saves
+
     def _open_library(self) -> None:
         try:
             root = discover_parties_root(str(self.state.app_state.get("parties_root") or ""))
@@ -488,6 +629,16 @@ class PartiesPageQt(QWidget):
             self.party_activated.emit(party, seed_dir)
             return
 
+        target_pre = self.party_library.get(ident)
+        if not self.party_library.active_id:
+            resolved_act_saves = self.resolve_save_destination(
+                Path(target_pre["mods"]),
+                parent=self,
+                target_saves=Path(target_pre["saves"]),
+            )
+            if resolved_act_saves is None:
+                return
+
         if self._on_pause_services is not None:
             try:
                 self._on_pause_services()
@@ -658,7 +809,9 @@ class PartiesPageQt(QWidget):
         if not self.state.mods or not Path(self.state.mods).is_dir():
             QMessageBox.warning(self, "Setup needed", "Choose your Mods folder in Setup first.")
             return
-        saves_root = resolve_party_save_root(None, self.state.mods, None)
+        saves_root = self.resolve_save_destination(Path(self.state.mods), parent=self)
+        if saves_root is None:
+            return
 
         def job():
             return self.party_library.create(name.strip(), seed_path, Path(self.state.mods), saves_root)
@@ -694,7 +847,9 @@ class PartiesPageQt(QWidget):
         name, ok = QInputDialog.getText(self, "Keep installed party", "Party name:", text="Current Adventure")
         if not ok or not name.strip():
             return
-        saves_root = resolve_party_save_root(None, self.state.mods, None)
+        saves_root = self.resolve_save_destination(mods_p, parent=self, capture=True)
+        if saves_root is None:
+            return
         ap_addr = self.state.ap_address
 
         def job():

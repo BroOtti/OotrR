@@ -402,18 +402,19 @@ class MultiworldPageQt(QWidget):
         if pp is not None and getattr(pp, "_parties_enabled", False) and getattr(pp, "party_library", None) is not None:
             from PySide6.QtWidgets import QInputDialog
             from oot_rando.gui_qt.midna_bridge import generate_for_party
-            from oot_rando.tracker.auto_tracker import resolve_party_save_root
 
             party_name, ok = QInputDialog.getText(self, "New Archipelago party", "Party name:", text=settings.seed)
             if not ok or not party_name.strip():
                 return
             party_name = party_name.strip()
+            saves_root = pp.resolve_save_destination(mods, parent=self)
+            if saves_root is None:
+                return
             if self._on_pause_services is not None:
                 try:
                     self._on_pause_services()
                 except Exception:
                     pass
-            saves_root = resolve_party_save_root(None, self.state.mods, None)
             lib = pp.party_library
             ap_addr = self.state.ap_address
             out_addr = ap_addr if self.state.party_context else None

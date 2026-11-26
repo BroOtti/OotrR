@@ -67,9 +67,33 @@ def _hashes(directory):
             for p in Path(directory).rglob('*') if p.is_file()}
 
 
+def normalize_save_account_path(path):
+    """Map Longshot transient save-work/<account> folder to save/<account>."""
+    p = Path(path)
+    if p.name and not p.name.startswith("slot_") and p.parent.name.lower() == "save-work":
+        return p.parent.parent / "save" / p.name
+    return p
+
+
+def _clear_sibling_save_work_slots(saves_path):
+    """Remove stale slot_* caches inside sibling save-work/<account> after parking/switching."""
+    p = Path(saves_path)
+    if not p.name or p.parent.name.lower() != "save":
+        return
+    work_account = p.parent.parent / "save-work" / p.name
+    if not work_account.is_dir():
+        return
+    try:
+        for child in list(work_account.iterdir()):
+            if child.is_dir() and child.name.startswith("slot_"):
+                shutil.rmtree(child, ignore_errors=True)
+    except OSError:
+        pass
+
+
 def validate_save_root(path):
     """The directory directly containing slot_* (one account, one title)."""
-    path = Path(path).absolute()
+    path = normalize_save_account_path(path).absolute()
     _plain_tree(path)
     path = path.resolve()
     if path.exists():
@@ -455,15 +479,34 @@ class PartyLibrary:
 
     @_operation
     def migrate_saves_directory(self, mods_hint=None):
-        """Heal parties whose recorded save account folder is missing/empty when a live save-work/save account exists."""
+        """Normalize save-work paths and heal missing cross-machine save roots without touching parked local parties."""
         from oot_rando.tracker.auto_tracker import resolve_party_save_root
         healed = []
         for party in self.list():
-            rec = Path(str(party.get("saves") or ""))
+            raw_rec = str(party.get("saves") or "")
+            if not raw_rec:
+                continue
+            rec = Path(raw_rec)
+            norm = normalize_save_account_path(rec)
+            if str(norm) != str(rec):
+                try:
+                    valid_norm = validate_save_root(norm)
+                except Exception:
+                    valid_norm = norm
+                updated = dict(party, saves=str(valid_norm))
+                _write(self.folder(party["id"]) / "party.json", updated)
+                healed.append(party["name"])
+                rec = Path(str(valid_norm))
+
             has_live = rec.is_dir() and any(rec.glob("slot_*/progress.sav"))
             if has_live:
                 continue
+            is_active = (party["id"] == self.active_id)
+            if not is_active and rec.parent.is_dir():
+                continue
             cand = resolve_party_save_root(str(rec), party.get("mods") or mods_hint, None)
+            if cand:
+                cand = normalize_save_account_path(cand)
             if cand and cand.is_dir() and any(cand.glob("slot_*/progress.sav")):
                 try:
                     valid = validate_save_root(cand)
@@ -472,7 +515,8 @@ class PartyLibrary:
                 if str(valid) != str(rec):
                     updated = dict(party, saves=str(valid))
                     _write(self.folder(party["id"]) / "party.json", updated)
-                    healed.append(party["name"])
+                    if party["name"] not in healed:
+                        healed.append(party["name"])
         return healed
 
     @_operation
@@ -503,6 +547,7 @@ class PartyLibrary:
             self._install(replacements, None)
         else:
             _write(self.index_path, {'version': 1, 'active': None, 'transaction': uuid.uuid4().hex})
+        _clear_sibling_save_work_slots(out_saves)
         return outgoing
 
     @_operation
@@ -576,6 +621,9 @@ class PartyLibrary:
         if (mods / target['mod_name']).exists() and mods / target['mod_name'] != owned_mod:
             raise ValueError('The target mod folder already exists and is not managed by this party.')
         self._install(replacements, ident)
+        if outgoing and Path(outgoing['saves']) != saves:
+            _clear_sibling_save_work_slots(outgoing['saves'])
+        _clear_sibling_save_work_slots(saves)
         return target
 
     def _install(self, replacements, ident):

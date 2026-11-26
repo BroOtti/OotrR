@@ -1,0 +1,95 @@
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+_SRC = Path(__file__).resolve().parents[1] / "src"
+if str(_SRC) not in sys.path:
+    sys.path.insert(0, str(_SRC))
+
+from oot_rando.gui.party_save_card import _SONG_ICON_TOKENS
+from oot_rando.parties import PartyLibrary, normalize_save_account_path, validate_save_root
+from oot_rando.patching.randomize_kokiri import BUILD, TITLE
+from oot_rando.paths import resource
+from oot_rando.randomizer.randomizer_core import Settings, settings_identity
+SEED_KIND = "oot_randomizer_seed"
+from oot_rando.tracker.auto_tracker import default_party_save_account
+
+
+from test_preflight_paths_and_onboarding import _make_fake_seed
+
+
+class PartySavesAndSongIconsTests(unittest.TestCase):
+    def test_all_13_song_icons_exist_including_scarecrow(self):
+        icons_dir = resource("gui", "icons")
+        self.assertFalse((icons_dir / "Song_Scarecrow_Empty.png").exists())
+        tokens = set(_SONG_ICON_TOKENS.values())
+        self.assertEqual(len(tokens), 13)
+        for tok in sorted(tokens):
+            icon_path = icons_dir / (tok + ".png")
+            self.assertTrue(icon_path.is_file(), f"Missing song icon: {icon_path}")
+            self.assertGreater(icon_path.stat().st_size, 1000)
+
+    def test_save_work_normalizes_to_save_account(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            work_acct = base / "longshot" / "save-work" / "5a3c9e1f0b7d24680000000000000001"
+            expected = (base / "longshot" / "save" / "5a3c9e1f0b7d24680000000000000001").resolve()
+            self.assertEqual(normalize_save_account_path(work_acct).resolve(), expected)
+            self.assertEqual(validate_save_root(work_acct), expected)
+
+    @mock.patch("oot_rando.parties.running_game", return_value=None)
+    def test_active_and_parked_preflight_ignore_save_work_mirror(self, _mock_game):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            lib = PartyLibrary(base / "Parties")
+            mods = base / "Longshot" / "mods"
+            mods.mkdir(parents=True)
+            (base / "Longshot" / "romfs").mkdir(parents=True)
+            (base / "Longshot" / "image.bin").write_bytes(b"port")
+            save_acct = base / "xdg" / "longshot" / "save" / "5a3c9e1f0b7d24680000000000000001"
+            work_acct = base / "xdg" / "longshot" / "save-work" / "5a3c9e1f0b7d24680000000000000001"
+            (work_acct / "slot_00").mkdir(parents=True)
+            (work_acct / "slot_00" / "progress.sav").write_bytes(b"work-sav")
+            (work_acct.parent / "5a3c9e1f0b7d24680000000000000001.lock").write_bytes(b"")
+
+            s1 = Settings("seed-alpha")
+            seed1 = _make_fake_seed(base / "staged1", s1)
+            p1 = lib.create("Alpha", seed1, mods, save_acct)
+            lib.activate(p1["id"])
+            (save_acct / "slot_00").mkdir(parents=True, exist_ok=True)
+            (save_acct / "slot_00" / "progress.sav").write_bytes(b"live-sav")
+
+            s2 = Settings("seed-beta")
+            active = lib.get(lib.active_id)
+            lib.preflight_generation("Beta", mods, Path(active["saves"]), s2)
+
+            lib.deactivate()
+            self.assertFalse(save_acct.exists())
+            self.assertFalse((work_acct / "slot_00").exists())
+
+            other_work = base / "Longshot" / "user_data" / "save-work" / "5a3c9e1f0b7d24680000000000000001"
+            (other_work / "slot_00").mkdir(parents=True)
+            (other_work / "slot_00" / "progress.sav").write_bytes(b"stale")
+            healed = lib.migrate_saves_directory(mods)
+            self.assertEqual(healed, [])
+            self.assertEqual(Path(lib.get(p1["id"])["saves"]), save_acct.resolve())
+
+            old_xdg = os.environ.get("XDG_DATA_HOME")
+            try:
+                os.environ["XDG_DATA_HOME"] = str(base / "xdg")
+                inferred = default_party_save_account(mods)
+                self.assertEqual(inferred.resolve(), save_acct.resolve())
+            finally:
+                if old_xdg is None:
+                    os.environ.pop("XDG_DATA_HOME", None)
+                else:
+                    os.environ["XDG_DATA_HOME"] = old_xdg
+            lib.preflight_generation("Gamma", mods, save_acct, Settings("seed-gamma"))
+
+
+if __name__ == "__main__":
+    unittest.main()

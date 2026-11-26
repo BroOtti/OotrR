@@ -674,7 +674,7 @@ def render_party_save_card(parent, summary, colors, icon_dir=None):
         sy_ex = 164
         owned = bool(song.get("owned"))
         col = song["colour"] if owned else unowned_ink
-        ex_tok = "Song_Scarecrow" if owned else ("Song_Scarecrow_Empty" if _resolve_icon_file("Song_Scarecrow_Empty") else "Song_Scarecrow")
+        ex_tok = "Song_Scarecrow" 
         ex_img = get_icon(ex_tok, owned=owned, size=24)
         if ex_img is not None:
             canvas.create_image(sx, sy_ex, image=ex_img, anchor="center")

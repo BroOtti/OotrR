@@ -393,13 +393,6 @@ class PartySaveCardWidget(QFrame):
         lbl.setFixedSize(26, 26)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbl.setToolTip(name)
-        if not owned and token == "Song_Scarecrow":
-            empty_f = _find_icon_file("Song_Scarecrow_Empty", search_dirs)
-            if empty_f is not None:
-                pm = _load_qt_icon(empty_f, 22, True)
-                if not pm.isNull():
-                    lbl.setPixmap(pm)
-                    return lbl
         f = _find_icon_file(token, search_dirs) if token else None
         if f is not None:
             pm = _load_qt_icon(f, 22, owned)
