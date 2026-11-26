@@ -106,15 +106,22 @@ class PartySavesAndSongIconsTests(unittest.TestCase):
             slot_dir.mkdir(parents=True)
             sav = slot_dir / "progress.sav"
             sav.write_bytes(b"v1")
-            with mock.patch("oot_rando.gui.party_save_card.load_snapshot", return_value={"strings": {"0": "Zeldas Lullaby"}}):
+            with mock.patch("oot_rando.gui.party_save_card.load_snapshot", return_value={"strings": {"0": "Zeldas Lullaby"}}) as mock_load:
                 s1 = summarize_party_save(seed_dir, saves_dir)
                 self.assertTrue(s1["started"])
+                self.assertEqual(mock_load.call_count, 1)
                 sav.write_bytes(b"v2-longer")
+                st = sav.stat()
+                os.utime(sav, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
                 s2 = summarize_party_save(seed_dir, saves_dir)
                 self.assertNotEqual(s2["saved_mtime_ns"], s1["saved_mtime_ns"])
+                self.assertEqual(mock_load.call_count, 2)
+                summarize_party_save(seed_dir, saves_dir)
+                self.assertEqual(mock_load.call_count, 2)
                 clear_save_summary_cache()
                 s3 = summarize_party_save(seed_dir, saves_dir)
-                self.assertNotEqual(s3["saved_mtime_ns"], s1["saved_mtime_ns"])
+                self.assertEqual(s3["saved_mtime_ns"], s2["saved_mtime_ns"])
+                self.assertEqual(mock_load.call_count, 3)
 
 
 if __name__ == "__main__":
