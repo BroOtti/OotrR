@@ -71,7 +71,7 @@ class PartySavesAndSongIconsTests(unittest.TestCase):
             self.assertFalse(save_acct.exists())
             self.assertFalse((work_acct / "slot_00").exists())
 
-            other_work = base / "Longshot" / "user_data" / "save-work" / "5a3c9e1f0b7d24680000000000000001"
+            other_work = save_acct.parent.parent / "save-work" / save_acct.name
             (other_work / "slot_00").mkdir(parents=True)
             (other_work / "slot_00" / "progress.sav").write_bytes(b"stale")
             healed = lib.migrate_saves_directory(mods)
@@ -81,7 +81,9 @@ class PartySavesAndSongIconsTests(unittest.TestCase):
             old_xdg = os.environ.get("XDG_DATA_HOME")
             try:
                 os.environ["XDG_DATA_HOME"] = str(base / "xdg")
-                inferred = default_party_save_account(mods)
+                with mock.patch("oot_rando.tracker.auto_tracker.default_port_save_roots", return_value=[other_work.parent]),                      mock.patch("oot_rando.tracker.auto_tracker.save_roots", return_value=[other_work.parent]):
+                    inferred = default_party_save_account(mods)
+                self.assertIsNotNone(inferred)
                 self.assertEqual(inferred.resolve(), save_acct.resolve())
             finally:
                 if old_xdg is None:

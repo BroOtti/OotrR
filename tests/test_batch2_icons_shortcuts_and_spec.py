@@ -83,7 +83,7 @@ class Batch2IconsShortcutsAndSpecTests(unittest.TestCase):
             txt = dfile.read_text(encoding="utf-8")
             # Exec= must quote arguments containing spaces, while Path= must NOT have surrounding quotes
             self.assertIn("Exec=" + DQ, txt)
-            self.assertIn("Path=" + str(spaced_proj) + NL, txt)
+            self.assertIn("Path=" + spaced_proj.as_posix() + NL, txt)
             self.assertIn("Icon=oot-randomizer" + NL, txt)
             self.assertIn("StartupWMClass=oot-randomizer" + NL, txt)
             self.assertTrue((xdg_home / "icons" / "hicolor" / "256x256" / "apps" / "oot-randomizer.png").is_file())
@@ -124,7 +124,7 @@ class Batch2IconsShortcutsAndSpecTests(unittest.TestCase):
 
             self.assertTrue(Path(res["path"]).is_file())
             self.assertTrue((st_dir / "triforce.ico").is_file())
-            self.assertEqual(captured["env"]["OOTR_TARGET"], str(fake_exe))
+            self.assertEqual(Path(captured["env"]["OOTR_TARGET"]).resolve(), fake_exe.resolve())
             self.assertTrue(captured["env"]["OOTR_ICON"].endswith("triforce.ico,0"))
             # Ensure apostrophe path was never interpolated into PowerShell script text
             self.assertNotIn("Dan", captured["cmd"][-1])
