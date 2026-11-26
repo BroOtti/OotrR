@@ -108,8 +108,8 @@ class QtAppState(QObject):
         self.skulltulas_always_present: bool = self.app_state.get("skulltulas_always_present") is True
         self.ap_address: str = str(self.app_state.get("ap_address") or "archipelago.gg:38281")
 
-        self.qol_intro_skip: bool = True
-        self.qol_fast_chests: bool = True
+        self.qol_intro_skip: bool = self.app_state.get("qol_intro_skip", True) is not False
+        self.qol_fast_chests: bool = self.app_state.get("qol_fast_chests", True) is not False
 
         self.artifact: Optional[Path] = None
         self.seed_name: str = ""

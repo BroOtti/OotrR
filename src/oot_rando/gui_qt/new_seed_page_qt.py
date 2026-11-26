@@ -5,6 +5,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QPointF, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
+import json
+
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -15,6 +17,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
     QLabel,
     QLineEdit,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -24,13 +27,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from oot_rando import __version__
+from oot_rando import __version__, native_dialogs
 from oot_rando.gui_qt.starting_items_dialog_qt import StartingItemsDialog
 from oot_rando.gui_qt.state import ARCHIVE, QtAppState
 from oot_rando.gui_qt.theme_qt import COLORS
 from oot_rando.logic import rando_options
 from oot_rando.randomizer import randomizer_services, settings_string
 from oot_rando.randomizer.randomizer_core import GENERATOR_VERSION, Settings
+from oot_rando.seed_loadouts import (
+    SeedLoadoutStore,
+    apply_midna_preset_headless_or_live,
+    coerce_full_options,
+    list_available_midna_presets,
+)
 
 PRESET_CARDS = [
     ("prudent", "Chests only", "A gentle first run: chests are shuffled, keys and enemies stay as usual."),
@@ -260,6 +269,8 @@ class NewSeedPageQt(QWidget):
         self._on_pause_services = on_pause_services
         self._worker: Optional[_GenerateThread] = None
         self._updating = False
+        self._loadout_store = SeedLoadoutStore()
+        self._active_seed_loadout: str = self._loadout_store.active_name()
 
         self._full_values: Dict[str, Any] = dict(rando_options.preset("ap_defaults"))
         self._option_widgets: Dict[str, Tuple[str, Any]] = {}
@@ -283,6 +294,77 @@ class NewSeedPageQt(QWidget):
         self._lay.setContentsMargins(0, 0, 6, 16)
         self._lay.setSpacing(14)
         scroll.setWidget(body)
+
+        # 0. Seed Generation Loadouts & Optional Mod Loadout Pairing Bar
+        loadout_card = QFrame(body)
+        loadout_card.setObjectName("Card")
+        lo_outer = QVBoxLayout(loadout_card)
+        lo_outer.setContentsMargins(20, 14, 20, 14)
+        lo_outer.setSpacing(6)
+
+        lo_row = QHBoxLayout()
+        lo_row.setSpacing(8)
+
+        lo_hdr = QLabel("SEED LOADOUTS", loadout_card)
+        lo_hdr.setObjectName("FieldLabel")
+        lo_hdr.setToolTip(
+            "Save and reuse your favorite randomizer rule sets. Optionally pair a seed loadout with a Midna mod loadout."
+        )
+        lo_row.addWidget(lo_hdr)
+
+        self._seed_loadout_pills_host = QWidget(loadout_card)
+        self._seed_loadout_pills_lay = QHBoxLayout(self._seed_loadout_pills_host)
+        self._seed_loadout_pills_lay.setContentsMargins(0, 0, 0, 0)
+        self._seed_loadout_pills_lay.setSpacing(6)
+        lo_row.addWidget(self._seed_loadout_pills_host)
+
+        self.btn_save_seed_loadout = QPushButton("Save", loadout_card)
+        self.btn_save_seed_loadout.setObjectName("SecondaryButton")
+        self.btn_save_seed_loadout.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_save_seed_loadout.setToolTip("Update the active seed loadout with your current settings.")
+        self.btn_save_seed_loadout.clicked.connect(self._save_or_update_seed_loadout)
+        lo_row.addWidget(self.btn_save_seed_loadout)
+
+        self.btn_new_seed_loadout = QPushButton("+ New Loadout…", loadout_card)
+        self.btn_new_seed_loadout.setObjectName("SecondaryButton")
+        self.btn_new_seed_loadout.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_new_seed_loadout.setToolTip("Save your current randomizer settings (and starting items) as a named loadout.")
+        self.btn_new_seed_loadout.clicked.connect(self._prompt_new_seed_loadout)
+        lo_row.addWidget(self.btn_new_seed_loadout)
+
+        self.btn_manage_seed_loadouts = QPushButton("Manage ▾", loadout_card)
+        self.btn_manage_seed_loadouts.setObjectName("SecondaryButton")
+        self.btn_manage_seed_loadouts.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_manage_seed_loadouts.setToolTip(
+            "Apply, rename, duplicate, delete, or pair a seed loadout with a Midna mod loadout."
+        )
+        self.btn_manage_seed_loadouts.clicked.connect(self._open_seed_loadouts_menu)
+        lo_row.addWidget(self.btn_manage_seed_loadouts)
+
+        lo_row.addStretch(1)
+
+        self.btn_import_settings_file = QPushButton("Import file / YAML…", loadout_card)
+        self.btn_import_settings_file.setObjectName("SecondaryButton")
+        self.btn_import_settings_file.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_import_settings_file.setToolTip("Import randomizer settings from a .json file or an Archipelago .yaml/.yml file.")
+        self.btn_import_settings_file.clicked.connect(self._import_settings_or_yaml_file)
+        lo_row.addWidget(self.btn_import_settings_file)
+
+        self.btn_export_settings_file = QPushButton("Export file…", loadout_card)
+        self.btn_export_settings_file.setObjectName("SecondaryButton")
+        self.btn_export_settings_file.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_export_settings_file.setToolTip("Export your current randomizer settings to a .json file or Archipelago .yaml.")
+        self.btn_export_settings_file.clicked.connect(self._export_settings_or_yaml_file)
+        lo_row.addWidget(self.btn_export_settings_file)
+
+        lo_outer.addLayout(lo_row)
+
+        self.seed_loadout_pair_lbl = QLabel("", loadout_card)
+        self.seed_loadout_pair_lbl.setObjectName("SmallLabel")
+        self.seed_loadout_pair_lbl.setWordWrap(True)
+        self.seed_loadout_pair_lbl.hide()
+        lo_outer.addWidget(self.seed_loadout_pair_lbl)
+        self._lay.addWidget(loadout_card)
 
         # 1. Preset Cards (3-column row)
         presets_grid = QGridLayout()
@@ -390,7 +472,11 @@ class NewSeedPageQt(QWidget):
         self._lay.addWidget(gen_card)
         self._lay.addStretch(1)
 
-        self._apply_preset("ap_defaults")
+        if self._active_seed_loadout and self._loadout_store.get_loadout(self._active_seed_loadout):
+            self._apply_seed_loadout(self._active_seed_loadout, apply_paired_mod=False, silent_status=True)
+        else:
+            self._apply_preset("ap_defaults")
+        self._refresh_seed_loadout_pills()
 
     def _make_card(self, parent: QWidget, heading: str, subtitle: str):
         card = QFrame(parent)
@@ -611,7 +697,10 @@ class NewSeedPageQt(QWidget):
         self._update_preset_highlight()
 
     def _apply_preset(self, key: str) -> None:
+        self._active_seed_loadout = ""
+        self._loadout_store.set_active_name("")
         self._apply_full_dict(rando_options.preset(key))
+        self._refresh_seed_loadout_pills()
 
     def _apply_full_dict(self, values: Dict[str, Any]) -> None:
         self._updating = True
@@ -703,18 +792,348 @@ class NewSeedPageQt(QWidget):
                 )
                 if ans != QMessageBox.StandardButton.Yes:
                     return
-            self.seed_edit.setText(settings.seed)
-            if "open_forest" in self._game_cbs:
-                self._game_cbs["open_forest"].setChecked(bool(settings.open_forest))
-            if "skulltulas_always_present" in self._game_cbs:
-                self._game_cbs["skulltulas_always_present"].setChecked(bool(settings.skulltulas_always_present))
-            for key, cb in self._skip_cbs.items():
-                cb.setChecked(bool(getattr(settings, key, False)))
-            if settings.full is not None:
-                self._apply_full_dict(settings.full)
+            self.apply_settings(settings)
             self.state.status_changed.emit("Seed string imported: " + settings.seed)
         except Exception as exc:
             QMessageBox.warning(self, "Import seed string", str(exc))
+
+    def _midna_win(self) -> Any:
+        if self._get_midna_window is None:
+            return None
+        try:
+            return self._get_midna_window()
+        except Exception:
+            return None
+
+    def _refresh_seed_loadout_pills(self) -> None:
+        if not hasattr(self, "_seed_loadout_pills_lay"):
+            return
+        while self._seed_loadout_pills_lay.count():
+            child = self._seed_loadout_pills_lay.takeAt(0)
+            w = child.widget()
+            if w is not None:
+                w.deleteLater()
+
+        loadouts = self._loadout_store.list_loadouts()
+        if self._active_seed_loadout and self._active_seed_loadout not in loadouts:
+            self._active_seed_loadout = ""
+
+        names = sorted(loadouts.keys(), key=str.casefold)
+        for lname in names[:4]:
+            is_cur = (lname == self._active_seed_loadout)
+            pdata = loadouts.get(lname) or {}
+            mod_link = str(pdata.get("linked_mod_loadout") or "").strip()
+            lbl = ("★ " + lname) if is_cur else lname
+            btn = QPushButton(lbl, self._seed_loadout_pills_host)
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            tip = "Apply seed loadout: " + lname
+            if mod_link:
+                tip += " (Paired with Midna mod loadout: " + mod_link + ")"
+            btn.setToolTip(tip)
+            if is_cur:
+                btn.setStyleSheet(
+                    "QPushButton { background-color: " + COLORS["gold_soft"] + "; color: " + COLORS["gold_text"] + "; "
+                    "border: 1px solid " + COLORS["gold"] + "; border-radius: 11px; padding: 3px 11px; font-weight: 700; }"
+                )
+            else:
+                btn.setStyleSheet(
+                    "QPushButton { background-color: " + COLORS["field"] + "; color: " + COLORS["text"] + "; "
+                    "border: 1px solid " + COLORS["line_strong"] + "; border-radius: 11px; padding: 3px 11px; font-weight: 600; }"
+                    "QPushButton:hover { background-color: " + COLORS["field_hover"] + "; border-color: " + COLORS["green"] + "; }"
+                )
+            btn.clicked.connect(lambda _c=False, n=lname: self._apply_seed_loadout(n))
+            self._seed_loadout_pills_lay.addWidget(btn)
+
+        if not names:
+            empty_lbl = QLabel("(None saved yet)", self._seed_loadout_pills_host)
+            empty_lbl.setObjectName("SmallLabel")
+            self._seed_loadout_pills_lay.addWidget(empty_lbl)
+
+        self.btn_save_seed_loadout.setEnabled(bool(self._active_seed_loadout))
+        if self._active_seed_loadout:
+            short_n = self._active_seed_loadout[:14]
+            self.btn_save_seed_loadout.setText("Save " + chr(39) + short_n + chr(39))
+            cur_entry = loadouts.get(self._active_seed_loadout) or {}
+            linked_mod = str(cur_entry.get("linked_mod_loadout") or "").strip()
+            if linked_mod:
+                self.seed_loadout_pair_lbl.setText(
+                    "Paired with Midna Mod Loadout: " + linked_mod + " (applied automatically when this seed loadout is chosen)"
+                )
+                self.seed_loadout_pair_lbl.show()
+            else:
+                self.seed_loadout_pair_lbl.setText(
+                    "Active seed loadout: " + self._active_seed_loadout + " · Mod loadout kept independent (use Manage ▾ to pair)"
+                )
+                self.seed_loadout_pair_lbl.show()
+        else:
+            self.btn_save_seed_loadout.setText("Save")
+            self.seed_loadout_pair_lbl.hide()
+
+    def _capture_seed_loadout_kwargs(self) -> Dict[str, Any]:
+        coerced, _ = coerce_full_options(self._full_values)
+        return {
+            "open_forest": self._game_cbs["open_forest"].isChecked() if "open_forest" in self._game_cbs else True,
+            "skulltulas_always_present": self._game_cbs["skulltulas_always_present"].isChecked() if "skulltulas_always_present" in self._game_cbs else False,
+            "skip_locked_cutscenes": self._skip_cbs["skip_locked_cutscenes"].isChecked(),
+            "skip_auto_dialogues": self._skip_cbs["skip_auto_dialogues"].isChecked(),
+            "skip_chest_cutscenes": self._skip_cbs["skip_chest_cutscenes"].isChecked(),
+            "full_values": coerced,
+        }
+
+    def _save_or_update_seed_loadout(self) -> None:
+        if self._active_seed_loadout and self._loadout_store.get_loadout(self._active_seed_loadout):
+            try:
+                self._loadout_store.save_loadout(self._active_seed_loadout, **self._capture_seed_loadout_kwargs())
+                self._refresh_seed_loadout_pills()
+                self.state.status_changed.emit("Updated seed loadout: " + self._active_seed_loadout)
+            except Exception as exc:
+                QMessageBox.warning(self, "Save seed loadout", str(exc))
+        else:
+            self._prompt_new_seed_loadout()
+
+    def _prompt_new_seed_loadout(self) -> None:
+        name, ok = QInputDialog.getText(
+            self,
+            "New Seed Loadout",
+            "Seed loadout name (e.g. Fast Adult Keysanity, Chill Co-op):",
+        )
+        if not ok or not name.strip():
+            return
+        clean = name.strip()
+        try:
+            self._loadout_store.save_loadout(clean, **self._capture_seed_loadout_kwargs())
+            self._active_seed_loadout = clean
+            self._refresh_seed_loadout_pills()
+            self.state.status_changed.emit("Saved seed loadout: " + clean)
+        except Exception as exc:
+            QMessageBox.warning(self, "New seed loadout", str(exc))
+
+    def _apply_seed_loadout(
+        self,
+        name: str,
+        *,
+        apply_paired_mod: bool = True,
+        silent_status: bool = False,
+    ) -> bool:
+        resolved = self._loadout_store.resolve_loadout_payload(name)
+        if resolved is None:
+            return False
+        payload, notes = resolved
+        self._active_seed_loadout = name
+        self._loadout_store.set_active_name(name)
+
+        if "open_forest" in self._game_cbs:
+            self._game_cbs["open_forest"].setChecked(bool(payload["open_forest"]))
+        if "skulltulas_always_present" in self._game_cbs:
+            self._game_cbs["skulltulas_always_present"].setChecked(bool(payload["skulltulas_always_present"]))
+        for k in ("skip_locked_cutscenes", "skip_auto_dialogues", "skip_chest_cutscenes"):
+            if k in self._skip_cbs:
+                self._skip_cbs[k].setChecked(bool(payload[k]))
+        self._apply_full_dict(payload["full"])
+
+        paired_mod = str(payload.get("linked_mod_loadout") or "").strip()
+        mod_applied = False
+        if apply_paired_mod and paired_mod:
+            mod_applied = apply_midna_preset_headless_or_live(paired_mod, self._midna_win())
+
+        self._refresh_seed_loadout_pills()
+        if not silent_status:
+            msg = "Applied seed loadout: " + name
+            if mod_applied:
+                msg += " + Mod Loadout: " + paired_mod
+            elif notes:
+                msg += " (" + str(len(notes)) + " legacy option(s) updated)"
+            self.state.status_changed.emit(msg)
+        return True
+
+    def _open_seed_loadouts_menu(self) -> None:
+        menu = QMenu(self)
+        act_new = menu.addAction("+ Save Current Settings as New Loadout…")
+        act_new.triggered.connect(self._prompt_new_seed_loadout)
+
+        loadouts = self._loadout_store.list_loadouts()
+        if loadouts:
+            menu.addSeparator()
+            apply_m = menu.addMenu("Apply Seed Loadout")
+            ren_m = menu.addMenu("Rename Seed Loadout")
+            dup_m = menu.addMenu("Duplicate Seed Loadout")
+            del_m = menu.addMenu("Delete Seed Loadout")
+
+            for lname in sorted(loadouts.keys(), key=str.casefold):
+                pdata = loadouts.get(lname) or {}
+                linked_mod = str(pdata.get("linked_mod_loadout") or "").strip()
+                disp = (lname + "  ·  Mods: " + linked_mod) if linked_mod else lname
+                a = apply_m.addAction(disp)
+                a.triggered.connect(lambda _c=False, n=lname: self._apply_seed_loadout(n))
+
+                r = ren_m.addAction(lname + "…")
+                def _do_ren(_c=False, n=lname):
+                    nn, ok = QInputDialog.getText(self, "Rename Seed Loadout", "New name:", text=n)
+                    if ok and nn.strip():
+                        try:
+                            self._loadout_store.rename_loadout(n, nn.strip())
+                            if self._active_seed_loadout == n:
+                                self._active_seed_loadout = nn.strip()
+                            self._refresh_seed_loadout_pills()
+                        except Exception as exc:
+                            QMessageBox.warning(self, "Rename seed loadout", str(exc))
+                r.triggered.connect(_do_ren)
+
+                dup = dup_m.addAction(lname + "…")
+                def _do_dup(_c=False, n=lname):
+                    nn, ok = QInputDialog.getText(self, "Duplicate Seed Loadout", "Copy name:", text=n + " (Copy)")
+                    if ok and nn.strip():
+                        try:
+                            self._loadout_store.duplicate_loadout(n, nn.strip())
+                            self._active_seed_loadout = nn.strip()
+                            self._refresh_seed_loadout_pills()
+                        except Exception as exc:
+                            QMessageBox.warning(self, "Duplicate seed loadout", str(exc))
+                dup.triggered.connect(_do_dup)
+
+                d = del_m.addAction(lname)
+                def _do_del(_c=False, n=lname):
+                    self._loadout_store.delete_loadout(n)
+                    if self._active_seed_loadout == n:
+                        self._active_seed_loadout = ""
+                    self._refresh_seed_loadout_pills()
+                    self.state.status_changed.emit("Deleted seed loadout: " + n)
+                d.triggered.connect(_do_del)
+
+            if self._active_seed_loadout and self._active_seed_loadout in loadouts:
+                menu.addSeparator()
+                pair_m = menu.addMenu("Pair " + chr(39) + self._active_seed_loadout[:18] + chr(39) + " with Midna Mod Loadout")
+                cur_link = str((loadouts.get(self._active_seed_loadout) or {}).get("linked_mod_loadout") or "").strip()
+                act_indep = pair_m.addAction(("✓ " if not cur_link else "") + "(None — Keep Mod Loadout Independent)")
+                def _clear_pair(_c=False):
+                    self._loadout_store.set_linked_mod_loadout(self._active_seed_loadout, "")
+                    self._refresh_seed_loadout_pills()
+                    self.state.status_changed.emit("Unpaired mod loadout from " + self._active_seed_loadout)
+                act_indep.triggered.connect(_clear_pair)
+
+                mod_names = list_available_midna_presets(self._midna_win())
+                if mod_names:
+                    pair_m.addSeparator()
+                    for mname in mod_names:
+                        ma = pair_m.addAction(("✓ " if cur_link == mname else "") + mname)
+                        def _set_pair(_c=False, target_m=mname):
+                            self._loadout_store.set_linked_mod_loadout(self._active_seed_loadout, target_m)
+                            self._refresh_seed_loadout_pills()
+                            self.state.status_changed.emit(
+                                "Paired seed loadout " + chr(39) + self._active_seed_loadout + chr(39) + " with mod loadout " + chr(39) + target_m + chr(39)
+                            )
+                        ma.triggered.connect(_set_pair)
+                else:
+                    no_m = pair_m.addAction("(Save a Mod Loadout in Midna" + chr(39) + "s Devotion first)")
+                    no_m.setEnabled(False)
+        else:
+            empty_act = menu.addAction("(No saved seed loadouts yet)")
+            empty_act.setEnabled(False)
+
+        menu.exec(self.btn_manage_seed_loadouts.mapToGlobal(self.btn_manage_seed_loadouts.rect().bottomLeft()))
+
+    def _import_settings_or_yaml_file(self) -> None:
+        chosen = native_dialogs.ask_open_file(
+            title="Import settings (.json) or Archipelago YAML (.yaml / .yml)",
+            initialdir="",
+            filetypes=[
+                ("Settings or YAML", "*.json *.yaml *.yml"),
+                ("JSON settings", "*.json"),
+                ("Archipelago YAML", "*.yaml *.yml"),
+                ("All files", "*.*"),
+            ],
+            qt_parent=self,
+        )
+        if not chosen:
+            return
+        p = Path(chosen)
+        try:
+            text = p.read_text(encoding="utf-8")
+            if p.suffix.lower() in (".yaml", ".yml"):
+                vals, ignored = rando_options.from_ap_yaml(text)
+                coerced, c_notes = coerce_full_options(vals)
+                self._active_seed_loadout = ""
+                self._apply_full_dict(coerced)
+                self._refresh_seed_loadout_pills()
+                all_notes = list(ignored) + list(c_notes)
+                if all_notes:
+                    preview = chr(10).join("• " + n for n in all_notes[:10])
+                    QMessageBox.information(
+                        self,
+                        "YAML imported with notes",
+                        "Imported YAML settings." + chr(10) + chr(10) + preview,
+                    )
+                self.state.status_changed.emit("Imported Archipelago YAML: " + p.name)
+            else:
+                raw = json.loads(text)
+                if not isinstance(raw, dict):
+                    raise ValueError("Invalid JSON settings file.")
+                s_dict = raw.get("settings") if isinstance(raw.get("settings"), dict) else raw
+                if "full" in s_dict and isinstance(s_dict.get("full"), dict):
+                    coerced, _ = coerce_full_options(s_dict["full"])
+                    s_copy = dict(s_dict)
+                    s_copy["full"] = coerced
+                    settings = Settings.from_dict(s_copy)
+                    self._active_seed_loadout = ""
+                    self.apply_settings(settings)
+                else:
+                    coerced, _ = coerce_full_options(s_dict)
+                    self._active_seed_loadout = ""
+                    self._apply_full_dict(coerced)
+                self._refresh_seed_loadout_pills()
+                self.state.status_changed.emit("Imported settings file: " + p.name)
+        except Exception as exc:
+            QMessageBox.warning(self, "Import settings", str(exc))
+
+    def _export_settings_or_yaml_file(self) -> None:
+        chosen = native_dialogs.ask_save_file(
+            title="Export settings (.json) or Archipelago YAML (.yaml)",
+            initialdir="",
+            initialfile="oot_rando_settings.json",
+            defaultextension=".json",
+            filetypes=[
+                ("JSON settings", "*.json"),
+                ("Archipelago YAML", "*.yaml"),
+            ],
+            qt_parent=self,
+        )
+        if not chosen:
+            return
+        p = Path(chosen)
+        try:
+            settings = self.build_settings()
+            if p.suffix.lower() in (".yaml", ".yml"):
+                yaml_txt = rando_options.to_ap_yaml(
+                    settings.full or rando_options.defaults(),
+                    name=self.state.slot or "Player",
+                    open_forest=settings.open_forest,
+                )
+                p.write_text(yaml_txt, encoding="utf-8")
+                self.state.status_changed.emit("Exported Archipelago YAML: " + str(p))
+            else:
+                p.write_text(json.dumps(settings.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+                self.state.status_changed.emit("Exported settings JSON: " + str(p))
+        except Exception as exc:
+            QMessageBox.warning(self, "Export settings", str(exc))
+
+    def apply_settings(self, settings: Settings) -> None:
+        self.seed_edit.setText(settings.seed)
+        if "open_forest" in self._game_cbs:
+            self._game_cbs["open_forest"].setChecked(bool(settings.open_forest))
+        if "skulltulas_always_present" in self._game_cbs:
+            self._game_cbs["skulltulas_always_present"].setChecked(bool(settings.skulltulas_always_present))
+        for key, cb in self._skip_cbs.items():
+            cb.setChecked(bool(getattr(settings, key, False)))
+        if settings.full is not None:
+            self._apply_full_dict(settings.full)
+
+    def start_regeneration(self, settings: Settings, suggested_party_name: str = "") -> None:
+        self.apply_settings(settings)
+        self._suggested_party_name = suggested_party_name.strip()
+        try:
+            self._start_generate()
+        finally:
+            self._suggested_party_name = ""
 
     def _start_generate(self) -> None:
         if self._worker is not None and self._worker.isRunning():
@@ -739,7 +1158,8 @@ class NewSeedPageQt(QWidget):
             from oot_rando.gui_qt.midna_bridge import generate_for_party
             from oot_rando.tracker.auto_tracker import resolve_party_save_root
 
-            party_name, ok = QInputDialog.getText(self, "New party", "Party name:", text=settings.seed)
+            default_party = getattr(self, "_suggested_party_name", "") or settings.seed
+            party_name, ok = QInputDialog.getText(self, "New party", "Party name:", text=default_party)
             if not ok or not party_name.strip():
                 return
             party_name = party_name.strip()

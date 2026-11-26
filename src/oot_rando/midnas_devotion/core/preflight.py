@@ -13,8 +13,11 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import zipfile
+
+import zstandard as zstd
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
@@ -38,8 +41,41 @@ from oot_rando.midnas_devotion.core.formats import (
 
 _LOG = logging.getLogger(__name__)
 
-SUPPORTED_ARCHIVE_EXTS = (".zip", ".7z", ".rar")
+TAR_COMPOUND_EXTS = (".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst")
+TAR_SINGLE_EXTS = (".tar", ".tgz", ".txz", ".tbz2", ".tzst")
+SUPPORTED_ARCHIVE_EXTS = (
+    ".zip",
+    ".7z",
+    ".rar",
+    ".tar",
+    ".tgz",
+    ".txz",
+    ".tbz2",
+    ".tzst",
+    ".tar.gz",
+    ".tar.xz",
+    ".tar.bz2",
+    ".tar.zst",
+)
+MOD_ARCHIVE_QT_FILTER = (
+    "Mod Archives (*.zip *.7z *.rar *.tar *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.tbz2 *.tar.zst *.tzst);;"
+    "ZIP (*.zip);;7-Zip (*.7z);;RAR (*.rar);;"
+    "TAR / Compressed TAR (*.tar *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.tbz2 *.tar.zst *.tzst)"
+)
 SARC_EXTS = (".pack.zs", ".sarc.zs", ".blarc.zs", ".pack", ".sarc", ".blarc")
+
+
+def detect_archive_ext(archive_path: str) -> str:
+    low = str(archive_path or "").strip().lower()
+    for comp in TAR_COMPOUND_EXTS:
+        if low.endswith(comp):
+            return comp
+    ext = os.path.splitext(low)[1]
+    return ext if ext in SUPPORTED_ARCHIVE_EXTS else ""
+
+
+def is_supported_archive_path(archive_path: str) -> bool:
+    return bool(archive_path and os.path.isfile(archive_path) and detect_archive_ext(archive_path))
 
 
 def _remove_path(path: str) -> None:
@@ -118,7 +154,7 @@ class ArchiveHandle:
 
     def __init__(self, archive_path: str) -> None:
         self.path = archive_path
-        self.ext = os.path.splitext(archive_path)[1].lower()
+        self.ext = detect_archive_ext(archive_path) or os.path.splitext(archive_path)[1].lower()
         self._zf: Optional[zipfile.ZipFile] = None
         self._tmpdir: Optional[str] = None
         self._zip_map: Dict[str, str] = {}
@@ -136,6 +172,20 @@ class ArchiveHandle:
                     self._zip_map[norm] = info.filename
             return
 
+        if self.ext in TAR_COMPOUND_EXTS or self.ext in TAR_SINGLE_EXTS:
+            self._tmpdir = tempfile.mkdtemp(prefix="midna_tar_")
+            try:
+                self._extract_tar_safe(self._tmpdir)
+            except Exception:
+                self.close()
+                raise
+            for root, _, files in os.walk(self._tmpdir):
+                for fn in files:
+                    full = os.path.join(root, fn)
+                    rel = os.path.relpath(full, self._tmpdir).replace(chr(92), "/")
+                    self._disk_map[rel] = full
+            return
+
         if self.ext in (".7z", ".rar"):
             self._tmpdir = tempfile.mkdtemp(prefix="midna_arc_")
             try:
@@ -146,11 +196,44 @@ class ArchiveHandle:
             for root, _, files in os.walk(self._tmpdir):
                 for fn in files:
                     full = os.path.join(root, fn)
-                    rel = os.path.relpath(full, self._tmpdir).replace("\\", "/")
+                    rel = os.path.relpath(full, self._tmpdir).replace(chr(92), "/")
                     self._disk_map[rel] = full
             return
 
-        raise RuntimeError(f"Unsupported archive format: {self.ext} (supported: .zip, .7z, .rar)")
+        raise RuntimeError(
+            f"Unsupported archive format: {self.ext} (supported: .zip, .7z, .rar, .tar, .tar.gz, .tar.xz, .tar.bz2, .tar.zst)"
+        )
+
+    def _extract_tar_safe(self, dst_dir: str) -> None:
+        from oot_rando.path_safety import fs_path
+
+        def _extract_members(tf: tarfile.TarFile) -> None:
+            for member in tf:
+                if not member.isfile():
+                    continue
+                raw_name = member.name.replace(chr(92), "/").lstrip("/")
+                parts = [p for p in raw_name.split("/") if p]
+                if not parts or any(p in (".", "..") or ":" in p for p in parts):
+                    continue
+                out_path = os.path.abspath(os.path.join(dst_dir, *parts))
+                if not _is_within_dir(dst_dir, out_path):
+                    continue
+                src_f = tf.extractfile(member)
+                if src_f is None:
+                    continue
+                os.makedirs(fs_path(os.path.dirname(out_path)), exist_ok=True)
+                with src_f, open(fs_path(out_path), "wb") as out_f:
+                    shutil.copyfileobj(src_f, out_f)
+
+        if self.ext in (".tar.zst", ".tzst"):
+            dctx = zstd.ZstdDecompressor()
+            with open(self.path, "rb") as raw_fh:
+                with dctx.stream_reader(raw_fh) as zreader:
+                    with tarfile.open(fileobj=zreader, mode="r|") as tf:
+                        _extract_members(tf)
+        else:
+            with tarfile.open(self.path, mode="r:*") as tf:
+                _extract_members(tf)
 
     def _extract_external(self, dst_dir: str) -> None:
         clean_env = clean_subprocess_env()
@@ -691,14 +774,20 @@ def install_archive_to_dir(
     """
     from oot_rando.path_safety import MOD_ROMFS_HEADROOM, fs_path, validate_file_path, validate_path_headroom
     safe_name = sanitize_mod_name(mod_name)
-    validate_path_headroom(parent_dir, max_relative_len=MOD_ROMFS_HEADROOM, label="Mod destination folder", enforce_win_classic=False)
+    parent_base = os.path.basename(os.path.normpath(parent_dir)).lower()
+    enforce_classic = parent_base == "mods"
+    validate_path_headroom(
+        parent_dir,
+        max_relative_len=MOD_ROMFS_HEADROOM,
+        label="Mod destination folder",
+        enforce_win_classic=enforce_classic,
+    )
     dst_root = os.path.abspath(os.path.join(parent_dir, safe_name))
-    _remove_path(dst_root)
-    os.makedirs(fs_path(os.path.join(dst_root, "romfs")), exist_ok=True)
 
     prefix_with_slash = f"{variant_prefix}/" if variant_prefix else ""
     prefix_low = prefix_with_slash.lower()
 
+    planned_writes: List[Tuple[str, str]] = []
     for norm in archive.list_files():
         if prefix_low and not norm.lower().startswith(prefix_low):
             continue
@@ -718,7 +807,12 @@ def install_archive_to_dir(
         target = os.path.abspath(os.path.join(dst_root, *parts))
         if not _is_within_dir(dst_root, target):
             continue
-        validate_file_path(target, label="Extracted mod file")
+        validate_file_path(target, label="Extracted mod file", enforce_win_classic=enforce_classic)
+        planned_writes.append((norm, target))
+
+    _remove_path(dst_root)
+    os.makedirs(fs_path(os.path.join(dst_root, "romfs")), exist_ok=True)
+    for norm, target in planned_writes:
         os.makedirs(fs_path(os.path.dirname(target)), exist_ok=True)
         with open(fs_path(target), "wb") as f_out:
             f_out.write(archive.read_bytes(norm))

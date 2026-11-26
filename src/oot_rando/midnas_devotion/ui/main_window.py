@@ -64,9 +64,11 @@ from oot_rando.midnas_devotion.core.config import (
 from oot_rando.paths import open_in_file_manager
 from oot_rando.midnas_devotion.core.merger import BuildOptions, run_build
 from oot_rando.midnas_devotion.core.preflight import (
+    MOD_ARCHIVE_QT_FILTER,
     SUPPORTED_ARCHIVE_EXTS,
     ArchiveHandle,
     install_archive_to_dir,
+    is_supported_archive_path,
     list_archive_variants,
     sanitize_mod_name,
 )
@@ -151,7 +153,7 @@ def _extract_archive_paths(mime_data) -> List[str]:
     for url in mime_data.urls():
         if url.isLocalFile():
             p = url.toLocalFile()
-            if os.path.isfile(p) and os.path.splitext(p)[1].lower() in SUPPORTED_ARCHIVE_EXTS:
+            if is_supported_archive_path(p):
                 paths.append(p)
     return paths
 
@@ -197,7 +199,7 @@ class DropZoneFrame(QFrame):
         self.title_lbl.setFont(t_font)
         self.title_lbl.setStyleSheet("border: none; color: #e3f2fd;")
 
-        self.sub_lbl = QLabel("Supports .zip, .7z, and .rar (UI, textures, models, BGM, etc.)")
+        self.sub_lbl = QLabel("Supports .zip, .7z, .rar, .tar.gz, .tar.xz, and .tar.zst (UI, models, BGM, etc.)")
         self.sub_lbl.setStyleSheet("border: none; color: #90a4ae; font-size: 11px;")
 
         text_col.addWidget(self.title_lbl)
@@ -424,6 +426,9 @@ class MainWindow(QMainWindow):
         self._mod_order: List[str] = []
         self._context_mod_name: Optional[str] = None
         self._active_preset_name: str = str(self.cfg.saved_state.get("active_preset_name") or "")
+        self._active_out_preset_name: str = str(self.cfg.saved_state.get("active_out_preset_name") or "")
+        self._relocation_prompted_keys: set[str] = set()
+        self._missing_folders_checked_sig: Optional[tuple] = None
         self._last_merged_sig: Optional[tuple] = None
 
         central = BackdropWidget(_find_asset("backdrop.png"))
@@ -461,7 +466,8 @@ class MainWindow(QMainWindow):
         row1.setContentsMargins(0, 0, 0, 0)
         row1.setSpacing(6)
 
-        self._loadouts_hdr_lbl = QLabel("LOADOUTS:")
+        self._loadouts_hdr_lbl = QLabel("MOD LOADOUTS:")
+        self._loadouts_hdr_lbl.setToolTip("Quick-switch saved combinations of Playable Character, enabled mods, and priority order.")
         self._section_labels.append(self._loadouts_hdr_lbl)
         row1.addWidget(self._loadouts_hdr_lbl)
 
@@ -498,9 +504,15 @@ class MainWindow(QMainWindow):
         self._btn_add_mod_unified.clicked.connect(self._open_unified_add_menu)
         row1.addWidget(self._btn_add_mod_unified)
 
+        self.out_folders_btn = QPushButton("Out Folders ▾")
+        self.out_folders_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.out_folders_btn.setToolTip("Switch output targets (Live Game, Sandbox, or Custom Output Folder) and save/apply Out Folder Loadouts.")
+        self.out_folders_btn.clicked.connect(self._open_out_folders_menu)
+        row1.addWidget(self.out_folders_btn)
+
         self.folders_btn = QPushButton("Folders ▾")
         self.folders_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.folders_btn.setToolTip("Quick-open UserModLibrary, staged mods, Merged_Zelda_Rando, or live mods/.")
+        self.folders_btn.setToolTip("Open UserModLibrary, ArchivedSeeds, staged_for_generation, Merged_Zelda_Rando, or active output folder.")
         self.folders_btn.clicked.connect(self._open_quick_folders_menu)
         row1.addWidget(self.folders_btn)
 
@@ -527,7 +539,8 @@ class MainWindow(QMainWindow):
         row2.setContentsMargins(0, 0, 0, 0)
         row2.setSpacing(6)
 
-        char_lbl = QLabel("Character:")
+        char_lbl = QLabel("1. Character:")
+        char_lbl.setToolTip("Step 1: Choose Vanilla Link or a Playable Character mod to weave as your base model layer.")
         self._section_labels.append(char_lbl)
         row2.addWidget(char_lbl)
 
@@ -555,7 +568,8 @@ class MainWindow(QMainWindow):
 
         row2.addSpacing(8)
 
-        seed_lbl = QLabel("Active Seed:")
+        seed_lbl = QLabel("2. Active Seed:")
+        seed_lbl.setToolTip("Step 2: Choose the Randomizer seed (or Party run) to protect and weave with your mods.")
         self._section_labels.append(seed_lbl)
         row2.addWidget(seed_lbl)
 
@@ -573,6 +587,13 @@ class MainWindow(QMainWindow):
         self.btn_add_seed.setToolTip("Select a Randomizer seed folder from disk.")
         self.btn_add_seed.clicked.connect(self._browse_seed_folder)
         row2.addWidget(self.btn_add_seed)
+
+        self.btn_manage_seeds = QPushButton("Seeds ▾")
+        self.btn_manage_seeds.setMinimumHeight(28)
+        self.btn_manage_seeds.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_manage_seeds.setToolTip("Open, unlink, archive, or clean up loose non-party randomizer seeds safely.")
+        self.btn_manage_seeds.clicked.connect(self._open_seed_manage_menu)
+        row2.addWidget(self.btn_manage_seeds)
 
         row2.addSpacing(8)
 
@@ -656,11 +677,12 @@ class MainWindow(QMainWindow):
 
         ap_hdr = QHBoxLayout()
         ap_hdr.setSpacing(6)
-        self._active_hdr_lbl = QLabel("ACTIVE IN THIS BUILD")
+        self._active_hdr_lbl = QLabel("3. ACTIVE IN THIS BUILD")
+        self._active_hdr_lbl.setToolTip("Step 3: Mods enabled for your next merge. Lower items override higher items when two mods touch the same non-mergeable file.")
         self._section_labels.append(self._active_hdr_lbl)
         ap_hdr.addWidget(self._active_hdr_lbl)
 
-        self._active_sub_lbl = QLabel("Top → bottom priority (lower wins overlaps)")
+        self._active_sub_lbl = QLabel("Top → bottom load order (lower wins shared files · UI/Mals/RESTBL/BARS auto-merged)")
         ap_hdr.addWidget(self._active_sub_lbl)
         ap_hdr.addStretch(1)
 
@@ -729,7 +751,7 @@ class MainWindow(QMainWindow):
         self._section_labels.append(self._lib_hdr_lbl)
         lp_hdr.addWidget(self._lib_hdr_lbl)
 
-        self._lib_sub_lbl = QLabel("Click [+ Enable] or drop a .zip/.7z/.rar archive anywhere")
+        self._lib_sub_lbl = QLabel("Click [+ Enable] or drop a .zip / .7z / .rar / .tar.* archive anywhere")
         lp_hdr.addWidget(self._lib_sub_lbl)
         lp_hdr.addStretch(1)
 
@@ -738,9 +760,15 @@ class MainWindow(QMainWindow):
         self.btn_add_lib_vis.clicked.connect(self._add_selected_library_visuals)
         lp_hdr.addWidget(self.btn_add_lib_vis)
 
+        self.btn_preflight_arc = QPushButton("Check Archive…")
+        self.btn_preflight_arc.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_preflight_arc.setToolTip("Inspect a .zip, .7z, .rar, or .tar.* archive for compatibility, RESTBL sizes, and overlaps before installing.")
+        self.btn_preflight_arc.clicked.connect(self._browse_and_preflight)
+        lp_hdr.addWidget(self.btn_preflight_arc)
+
         self.btn_import_vis_arc = QPushButton("+ Import Archive…")
         self.btn_import_vis_arc.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_import_vis_arc.setToolTip("Extract a .zip, .7z, or .rar mod and enable it.")
+        self.btn_import_vis_arc.setToolTip("Extract a .zip, .7z, .rar, or .tar.* mod archive and enable it directly.")
         self.btn_import_vis_arc.clicked.connect(self._import_visual_archive_to_list)
         lp_hdr.addWidget(self.btn_import_vis_arc)
 
@@ -789,18 +817,24 @@ class MainWindow(QMainWindow):
         f_lay.setContentsMargins(10, 7, 10, 7)
         f_lay.setSpacing(8)
 
-        # Segmented [Live Mode | Sandbox] buttons
+        # Segmented [Live Mode | Sandbox | Custom Out] buttons + visible Output Target path
         self._live_mode_btn = QPushButton("● Live Mode")
         self._live_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._live_mode_btn.setToolTip("Apply merged mods directly into your Longshot mods/ folder.")
-        self._live_mode_btn.clicked.connect(lambda: self._set_sandbox_mode(False))
+        self._live_mode_btn.setToolTip("Write merged build directly into your active Longshot mods/ folder.")
+        self._live_mode_btn.clicked.connect(self._activate_standard_live_mode)
         f_lay.addWidget(self._live_mode_btn)
 
         self._sandbox_mode_btn = QPushButton("🧪 Sandbox")
         self._sandbox_mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._sandbox_mode_btn.setToolTip("Test-merge safely into a preview folder without touching your live game.")
+        self._sandbox_mode_btn.setToolTip("Test-merge safely into a preview workspace folder without touching your live game.")
         self._sandbox_mode_btn.clicked.connect(lambda: self._set_sandbox_mode(True))
         f_lay.addWidget(self._sandbox_mode_btn)
+
+        self._custom_out_btn = QPushButton("📁 Custom Out")
+        self._custom_out_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._custom_out_btn.setToolTip("Build into a custom output folder or saved Out Folder Loadout without modifying your main live mods/ folder.")
+        self._custom_out_btn.clicked.connect(self._open_out_folders_menu)
+        f_lay.addWidget(self._custom_out_btn)
 
         # Hidden compatibility labels/buttons referenced by legacy helpers
         self.mode_badge = QLabel()
@@ -808,15 +842,23 @@ class MainWindow(QMainWindow):
         self.mode_btn = QPushButton()
         self.mode_btn.setVisible(False)
         self.mode_btn.clicked.connect(self._toggle_mode)
-        self.path_label = QLabel()
-        self.path_label.setVisible(False)
         self.summary_label = QLabel()
         self.summary_label.setVisible(False)
 
+        status_col = QVBoxLayout()
+        status_col.setContentsMargins(2, 0, 2, 0)
+        status_col.setSpacing(1)
         self.status_lbl = QLabel("Ready — choose your mods above, then click MERGE NOW.")
         self.status_lbl.setMinimumWidth(0)
         self.status_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        f_lay.addWidget(self.status_lbl, 1)
+        status_col.addWidget(self.status_lbl)
+
+        self.path_label = QLabel("Output: (not set)")
+        self.path_label.setMinimumWidth(0)
+        self.path_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.path_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        status_col.addWidget(self.path_label)
+        f_lay.addLayout(status_col, 1)
 
         self.log_toggle_btn = QPushButton("Log ▾")
         self.log_toggle_btn.setCheckable(True)
@@ -831,9 +873,9 @@ class MainWindow(QMainWindow):
         self.settings_btn.clicked.connect(self._open_settings)
         f_lay.addWidget(self.settings_btn)
 
-        self._open_dir_btn = QPushButton("Mods Folder")
+        self._open_dir_btn = QPushButton("Out Folder")
         self._open_dir_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._open_dir_btn.setToolTip("Open target mods output directory.")
+        self._open_dir_btn.setToolTip("Open the currently active output folder (Live, Sandbox, or Custom Out) in your file manager.")
         self._open_dir_btn.clicked.connect(self._open_target_dir)
         f_lay.addWidget(self._open_dir_btn)
 
@@ -1121,6 +1163,8 @@ class MainWindow(QMainWindow):
         self.launch_btn.setText("▶ Play" if compact else "▶ Play Longshot")
         if self.cfg.sandbox_mode:
             self.build_btn.setText("● MERGE (SANDBOX)" if not compact else "MERGE (TEST)")
+        elif getattr(self.cfg, "custom_out_dir", ""):
+            self.build_btn.setText("● MERGE (CUSTOM OUT)" if not compact else "MERGE (OUT)")
         else:
             self.build_btn.setText("● MERGE NOW")
         mod = self._selected_standalone_mod()
@@ -1133,14 +1177,14 @@ class MainWindow(QMainWindow):
         notices = list(getattr(self.cfg, "migration_notices", []) or [])
         if not notices:
             return
-        self.cfg.migration_notices.clear()
+        self.cfg.acknowledge_migration_notices()
         body = (
             "Midna's Devotion updated its folder naming to be clearer and automatically "
             "migrated your existing folders and saved links:\n\n• "
             + "\n• ".join(notices)
             + "\n\nNo action is required — all of your mods and settings are preserved."
         )
-        QMessageBox.information(self, "Midna's Devotion Folder Structure Updated", body)
+        QMessageBox.information(self._modal_parent(), "Midna's Devotion Folder Structure Updated", body)
 
     def _sync_popup_palettes(self, plain: bool) -> None:
         """Force opaque light/dark palettes on QToolTip and QComboBox popups across Linux & Windows."""
@@ -1251,6 +1295,8 @@ class MainWindow(QMainWindow):
         for sub in (getattr(self, "_active_sub_lbl", None), getattr(self, "_lib_sub_lbl", None)):
             if sub is not None:
                 sub.setStyleSheet("border: none; background: transparent; font-size: 11px; color: " + sub_fg + ";")
+        if hasattr(self, "path_label"):
+            self.path_label.setStyleSheet("border: none; background: transparent; font-size: 10.5px; color: " + sub_fg + ";")
 
         if hasattr(self, "_btn_add_mod_unified"):
             self._btn_add_mod_unified.setStyleSheet(
@@ -1325,18 +1371,35 @@ class MainWindow(QMainWindow):
             if getattr(self.cfg, "migration_notices", None) and not getattr(self, "_migration_notice_shown", False):
                 self._migration_notice_shown = True
                 self._show_migration_notice()
-                self.cfg.migration_notices.clear()
+                self.cfg.acknowledge_migration_notices()
 
-            if getattr(self.cfg, "longshot_relocation_info", None) and not getattr(self, "_relocation_prompted", False):
+            reloc_info = getattr(self.cfg, "longshot_relocation_info", None)
+            reloc_key = str(reloc_info.get("key") or "") if isinstance(reloc_info, dict) else ""
+            prompted_keys = getattr(self, "_relocation_prompted_keys", set())
+            if reloc_info and (not getattr(self, "_relocation_prompted", False) or (reloc_key and reloc_key not in prompted_keys)):
                 self._relocation_prompted = True
+                if reloc_key:
+                    prompted_keys.add(reloc_key)
+                    self._relocation_prompted_keys = prompted_keys
                 self._prompt_longshot_relocation_if_needed()
 
             if not self.cfg.is_configured and not getattr(self, "_initial_setup_prompted", False):
                 self._initial_setup_prompted = True
                 self._prompt_initial_setup()
 
-            if (self.cfg.is_configured or self.cfg.romfs_dir or self.cfg.live_mods_dir) and not getattr(self, "_missing_folders_prompted", False):
-                self._prompt_missing_folders_if_needed()
+            cur_paths_sig = (
+                self.cfg.romfs_dir,
+                self.cfg.live_mods_dir,
+                self.cfg.backup_dir,
+                self.cfg.uninstalled_seeds_dir,
+                self.cfg.workspace_dir,
+            )
+            if (self.cfg.is_configured or self.cfg.romfs_dir or self.cfg.live_mods_dir):
+                if not getattr(self, "_missing_folders_prompted", False) or getattr(self, "_missing_folders_checked_sig", None) != cur_paths_sig:
+                    if getattr(self, "_missing_folders_checked_sig", None) is not None and getattr(self, "_missing_folders_checked_sig", None) != cur_paths_sig:
+                        self._missing_folders_prompted = False
+                    self._missing_folders_checked_sig = cur_paths_sig
+                    self._prompt_missing_folders_if_needed()
         finally:
             self._onboarding_running = False
 
@@ -1395,21 +1458,13 @@ class MainWindow(QMainWindow):
                     copied_count += 1
             except OSError as exc:
                 QMessageBox.warning(self._modal_parent(), "Could Not Copy All Mods", str(exc))
-            self.cfg.longshot_relocation_info = None
-            try:
-                self.cfg.save_settings({"handled_longshot_relocations": handled})
-            except OSError:
-                pass
+            self.cfg.acknowledge_relocation_notice(reloc_key)
             self.refresh_all()
             if copied_count:
                 self._set_status_style("ok")
                 self.status_lbl.setText(f"✓  Carried over {copied_count} item(s) into updated Longshot folder.")
         else:
-            self.cfg.longshot_relocation_info = None
-            try:
-                self.cfg.save_settings({"handled_longshot_relocations": handled})
-            except OSError:
-                pass
+            self.cfg.acknowledge_relocation_notice(reloc_key)
 
     def _prompt_first_launch(self, *, _chain: bool = True) -> None:
         if getattr(self, "_first_launch_done", False):
@@ -1464,20 +1519,20 @@ class MainWindow(QMainWindow):
 
     def _open_instructions(self) -> None:
         """Display the workflow instructions dialog using the currently active UI theme."""
-        MidnaInstructionsDialog(None, plain=self._is_plain_ui()).exec()
+        MidnaInstructionsDialog(self._modal_parent(), plain=self._is_plain_ui()).exec()
 
     def _open_ui_style_picker(self) -> None:
         dlg = UiExperienceDialog(
             current_theme=self.cfg.effective_ui_theme,
             first_launch=False,
-            parent=None,
+            parent=self._modal_parent(),
         )
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_theme:
             self.apply_ui_theme(dlg.selected_theme, persist=True)
 
     def _prompt_initial_setup(self) -> None:
         ans = QMessageBox.information(
-            self,
+            self._modal_parent(),
             "Welcome to Midna's Devotion",
             "Before you begin, tell Midna's Devotion where your Longshot folders are located.\n\n"
             "You can auto-fill everything in one click by selecting your Longshot folder.\n\n"
@@ -1539,7 +1594,7 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             return
         menu = QMenu(self)
-        act_arc = menu.addAction("Import Character Mod from Archive (.zip / .7z / .rar)…")
+        act_arc = menu.addAction("Import Character Mod from Archive (.zip / .7z / .rar / .tar.*)…")
         act_dir = menu.addAction("Link Existing Character Mod Folder…")
         chosen = menu.exec(self.btn_add_char.mapToGlobal(QPoint(0, self.btn_add_char.height())))
         if chosen == act_arc:
@@ -1598,12 +1653,109 @@ class MainWindow(QMainWindow):
         self.refresh_all()
         self._select_combo_by_path(self.seed_combo, seed_path)
 
+    def _open_seed_manage_menu(self) -> None:
+        if self.worker and self.worker.isRunning():
+            return
+        from pathlib import Path
+        import shutil
+        from oot_rando.path_safety import safe_archive_target
+
+        seed_data = self.seed_combo.currentData()
+        seed_path = str(seed_data or "").strip()
+        menu = QMenu(self)
+
+        act_browse = menu.addAction("Link External Seed Folder…")
+        act_browse.triggered.connect(self._browse_seed_folder)
+
+        if not seed_path or not os.path.isdir(seed_path):
+            menu.addSeparator()
+            none_act = menu.addAction("(Select an Active Seed first to open, archive, or clean it up)")
+            none_act.setEnabled(False)
+            menu.exec(self.btn_manage_seeds.mapToGlobal(self.btn_manage_seeds.rect().bottomLeft()))
+            return
+
+        party_title = self._party_title_for_seed(seed_path)
+        custom_list = [str(p) for p in (self.cfg.saved_state.get("custom_seed_paths") or [])]
+        is_custom = any(_norm_path_key(p) == _norm_path_key(seed_path) for p in custom_list)
+        in_live = bool(
+            self.cfg.live_mods_dir
+            and _norm_path_key(os.path.dirname(seed_path)) == _norm_path_key(self.cfg.live_mods_dir)
+        )
+        in_archived = bool(
+            self.cfg.uninstalled_seeds_dir
+            and _norm_path_key(os.path.dirname(seed_path)) == _norm_path_key(self.cfg.uninstalled_seeds_dir)
+        )
+
+        menu.addSeparator()
+        act_open = menu.addAction("Open Selected Seed Folder")
+        act_open.triggered.connect(lambda: open_in_file_manager(seed_path, env=clean_subprocess_env()))
+
+        if party_title:
+            note_act = menu.addAction("Managed by My Games (" + party_title + ") — Park or Delete in My Games")
+            note_act.setEnabled(False)
+        else:
+            if in_live and self.cfg.uninstalled_seeds_dir:
+                act_arch = menu.addAction("Park Live Seed into ArchivedSeeds")
+                def _park_live_seed(_c=False):
+                    try:
+                        arch_root = Path(self.cfg.uninstalled_seeds_dir)
+                        arch_root.mkdir(parents=True, exist_ok=True)
+                        dst = safe_archive_target(arch_root, os.path.basename(seed_path))
+                        shutil.move(seed_path, str(dst))
+                        self.refresh_all()
+                        self._select_combo_by_path(self.seed_combo, str(dst))
+                        self._set_status_style("ok")
+                        self.status_lbl.setText("✓ Parked loose seed in ArchivedSeeds: " + dst.name)
+                    except Exception as exc:
+                        QMessageBox.warning(self, "Could Not Archive Seed", str(exc))
+                act_arch.triggered.connect(_park_live_seed)
+
+            if is_custom:
+                act_unlink = menu.addAction("Unlink Custom Seed from List (Keep Files)")
+                def _unlink_seed(_c=False):
+                    kept = [p for p in custom_list if _norm_path_key(p) != _norm_path_key(seed_path)]
+                    self.cfg.save_settings({"custom_seed_paths": kept})
+                    self.refresh_all()
+                    self.status_lbl.setText("Unlinked custom seed folder: " + os.path.basename(seed_path))
+                act_unlink.triggered.connect(_unlink_seed)
+
+            if in_archived or in_live:
+                act_trash = menu.addAction("Remove Loose Seed (Move to .deleted_seeds Backup)…")
+                def _trash_seed(_c=False):
+                    ans = QMessageBox.question(
+                        self,
+                        "Remove Loose Seed?",
+                        "Move " + chr(39) + os.path.basename(seed_path) + chr(39) + " out of active use into .deleted_seeds?"
+                        + chr(10) + chr(10)
+                        + "Your party saves are untouched, and the folder can still be recovered from .deleted_seeds if needed.",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        QMessageBox.StandardButton.No,
+                    )
+                    if ans != QMessageBox.StandardButton.Yes:
+                        return
+                    try:
+                        trash_base = Path(self.cfg.uninstalled_seeds_dir or os.path.dirname(seed_path)) / ".deleted_seeds"
+                        trash_base.mkdir(parents=True, exist_ok=True)
+                        dst = safe_archive_target(trash_base, os.path.basename(seed_path))
+                        shutil.move(seed_path, str(dst))
+                        if is_custom:
+                            kept = [p for p in custom_list if _norm_path_key(p) != _norm_path_key(seed_path)]
+                            self.cfg.save_settings({"custom_seed_paths": kept})
+                        self.refresh_all()
+                        self._set_status_style("ok")
+                        self.status_lbl.setText("Moved loose seed to backup trash: " + os.path.basename(seed_path))
+                    except Exception as exc:
+                        QMessageBox.warning(self, "Remove Seed Failed", str(exc))
+                act_trash.triggered.connect(_trash_seed)
+
+        menu.exec(self.btn_manage_seeds.mapToGlobal(self.btn_manage_seeds.rect().bottomLeft()))
+
     def _open_unified_add_menu(self) -> None:
         if self.worker and self.worker.isRunning():
             return
         menu = QMenu(self)
-        act_pre = menu.addAction("Check & Install Mod Archive (.zip / .7z / .rar)…")
-        act_arc = menu.addAction("Quick-Import Mod Archive (.zip / .7z / .rar)…")
+        act_pre = menu.addAction("Check & Install Mod Archive (.zip / .7z / .rar / .tar.*)…")
+        act_arc = menu.addAction("Quick-Import Mod Archive (.zip / .7z / .rar / .tar.*)…")
         act_dir = menu.addAction("Link Existing Mod Folder…")
         menu.addSeparator()
         act_c_arc = menu.addAction("Import Playable Character Archive…")
@@ -1656,6 +1808,8 @@ class MainWindow(QMainWindow):
         busy = bool(self.worker and self.worker.isRunning())
         sel = self.visual_lib_list.selectedItems()
         self.btn_add_lib_vis.setEnabled((not busy) and bool(sel) and any(bool(it.data(Qt.ItemDataRole.UserRole)) for it in sel))
+        if hasattr(self, "btn_preflight_arc"):
+            self.btn_preflight_arc.setEnabled(not busy)
         self.btn_import_vis_arc.setEnabled(not busy)
         self.btn_link_vis_dir.setEnabled(not busy)
 
@@ -1732,7 +1886,7 @@ class MainWindow(QMainWindow):
         path = ask_open_file(
             "Select Mod Archive",
             start_dir,
-            qt_filter="Mod Archives (*.zip *.7z *.rar);;ZIP (*.zip);;7-Zip (*.7z);;RAR (*.rar)",
+            qt_filter=MOD_ARCHIVE_QT_FILTER,
             qt_parent=self,
         )
         if not path:
@@ -2152,12 +2306,15 @@ class MainWindow(QMainWindow):
         seed_path = self.seed_combo.currentData()
         if seed_path:
             party_name = self._party_title_for_seed(str(seed_path))
+        existing = self.cfg.get_preset(self._active_preset_name) if self._active_preset_name else None
+        linked_out = str((existing or {}).get("linked_out_preset") or "")
         return {
             "party_name": party_name,
             "selected_char_path": self.char_combo.currentData(),
             "prefer_rando_logo": bool(self.cb_prefer_rando_logo.isChecked()),
             "enabled_standalone": enabled_names,
             "mod_order": list(self._mod_order),
+            "linked_out_preset": linked_out,
         }
 
     def _refresh_loadout_pills(self) -> None:
@@ -2251,9 +2408,14 @@ class MainWindow(QMainWindow):
         self.cb_prefer_rando_logo.blockSignals(True)
         self.cb_prefer_rando_logo.setChecked(updates["prefer_rando_logo"])
         self.cb_prefer_rando_logo.blockSignals(False)
+        linked_out = str(preset.get("linked_out_preset") or "").strip()
+        if linked_out and self.cfg.get_out_folder_preset(linked_out):
+            self.cfg.apply_out_folder_preset(linked_out)
+            self._active_out_preset_name = linked_out
         self.refresh_all()
         self._set_status_style("ok")
-        self.status_lbl.setText("★ Applied loadout: " + name)
+        suffix = ("  [Out: " + linked_out + "]") if linked_out and self._active_out_preset_name == linked_out else ""
+        self.status_lbl.setText("★ Applied loadout: " + name + suffix)
 
     def _open_presets_menu(self) -> None:
         menu = QMenu(self)
@@ -2263,13 +2425,33 @@ class MainWindow(QMainWindow):
         if presets:
             menu.addSeparator()
             apply_menu = menu.addMenu("Apply Loadout")
+            ren_menu = menu.addMenu("Rename Loadout")
             del_menu = menu.addMenu("Delete Loadout")
             for pname in sorted(presets.keys(), key=str.casefold):
                 pdata = presets.get(pname) or {}
                 linked_party = str(pdata.get("party_name") or "").strip()
-                lbl = (pname + "  ·  Party: " + linked_party) if linked_party else pname
+                linked_out = str(pdata.get("linked_out_preset") or "").strip()
+                tags = []
+                if linked_party:
+                    tags.append("Party: " + linked_party)
+                if linked_out:
+                    tags.append("Out: " + linked_out)
+                lbl = (pname + "  ·  " + " · ".join(tags)) if tags else pname
                 a = apply_menu.addAction(lbl)
                 a.triggered.connect(lambda _c=False, n=pname: self._apply_loadout_preset(n))
+                r = ren_menu.addAction(pname + "…")
+                def _do_ren(_c=False, n=pname):
+                    new_n, ok = self._prompt_text_input("Rename Mod Loadout", "New name for loadout:", n)
+                    if ok and new_n.strip():
+                        try:
+                            self.cfg.rename_preset(n, new_n.strip())
+                            if self._active_preset_name == n:
+                                self._active_preset_name = new_n.strip()
+                            self._refresh_loadout_pills()
+                            self.status_lbl.setText("✓ Renamed loadout to: " + new_n.strip())
+                        except Exception as exc:
+                            QMessageBox.warning(self, "Rename Loadout", str(exc))
+                r.triggered.connect(_do_ren)
                 d = del_menu.addAction(pname)
                 def _do_del(_c=False, n=pname):
                     self.cfg.delete_preset(n)
@@ -2278,10 +2460,180 @@ class MainWindow(QMainWindow):
                     self._refresh_loadout_pills()
                     self.status_lbl.setText("Deleted loadout: " + n)
                 d.triggered.connect(_do_del)
+            out_presets = self.cfg.list_out_folder_presets()
+            if self._active_preset_name and self._active_preset_name in presets and out_presets:
+                menu.addSeparator()
+                pair_menu = menu.addMenu("Link '" + self._active_preset_name[:18] + "' to Out Folder Loadout")
+                cur_link = str((presets.get(self._active_preset_name) or {}).get("linked_out_preset") or "")
+                act_none = pair_menu.addAction(("✓ " if not cur_link else "") + "(None — Keep Independent)")
+                def _unlink_out(_c=False):
+                    d_cur = dict(presets.get(self._active_preset_name) or {})
+                    d_cur["linked_out_preset"] = ""
+                    self.cfg.save_preset(self._active_preset_name, d_cur)
+                    self.status_lbl.setText("Unlinked Out Folder Loadout from " + self._active_preset_name)
+                act_none.triggered.connect(_unlink_out)
+                pair_menu.addSeparator()
+                for oname in sorted(out_presets.keys(), key=str.casefold):
+                    oa = pair_menu.addAction(("✓ " if cur_link == oname else "") + oname)
+                    def _link_out(_c=False, target_out=oname):
+                        d_cur = dict(presets.get(self._active_preset_name) or {})
+                        d_cur["linked_out_preset"] = target_out
+                        self.cfg.save_preset(self._active_preset_name, d_cur)
+                        self._set_status_style("ok")
+                        self.status_lbl.setText("✓ Linked loadout '" + self._active_preset_name + "' to Out Folder '" + target_out + "'")
+                    oa.triggered.connect(_link_out)
         else:
             empty_act = menu.addAction("(No saved loadouts yet)")
             empty_act.setEnabled(False)
         menu.exec(self.btn_presets.mapToGlobal(self.btn_presets.rect().bottomLeft()))
+
+    def _activate_standard_live_mode(self) -> None:
+        if getattr(self.cfg, "custom_out_dir", ""):
+            self.cfg.custom_out_dir = ""
+            self._active_out_preset_name = ""
+            try:
+                self.cfg.save_settings({"active_out_preset_name": ""})
+            except OSError:
+                pass
+        if self.cfg.sandbox_mode:
+            self._toggle_mode()
+            return
+        self._update_mode_ui()
+        self._rebuild_mod_lists()
+        self._update_setup_summary()
+
+    def _choose_custom_out_folder(self) -> None:
+        if self.worker and self.worker.isRunning():
+            return
+        start = self.cfg.custom_out_dir or self.cfg.live_mods_dir or os.path.expanduser("~")
+        if start and not os.path.isdir(start):
+            parent = os.path.dirname(start)
+            start = parent if os.path.isdir(parent) else os.path.expanduser("~")
+        chosen = ask_directory("Select Custom Output Mods Folder", start, qt_parent=self)
+        if not chosen:
+            return
+        from oot_rando.path_safety import SEED_ROMFS_HEADROOM, validate_path_headroom
+        try:
+            validate_path_headroom(chosen, max_relative_len=SEED_ROMFS_HEADROOM, label="Custom output mods folder", enforce_win_classic=True)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Output Path Too Long", str(exc))
+            return
+        self.cfg.custom_out_dir = os.path.abspath(os.path.expanduser(chosen))
+        self.cfg.sandbox_mode = False
+        self._active_out_preset_name = ""
+        try:
+            self.cfg.save_settings({"active_out_preset_name": ""})
+        except OSError:
+            pass
+        self._update_mode_ui()
+        self._rebuild_mod_lists()
+        self._update_setup_summary()
+        self._set_status_style("ok")
+        self.status_lbl.setText("✓ Custom output folder set: " + self.cfg.custom_out_dir)
+
+    def _prompt_new_out_folder_loadout(self) -> None:
+        name, ok = self._prompt_text_input(
+            "New Out Folder Loadout",
+            "Save your current output target (" + (self.cfg.target_mods_dir or "unconfigured") + ") as a reusable Out Folder Loadout:",
+        )
+        if not ok or not name.strip():
+            return
+        clean = name.strip()
+        try:
+            self.cfg.save_out_folder_preset(clean)
+            self._active_out_preset_name = clean
+            self._update_mode_ui()
+            self._set_status_style("ok")
+            self.status_lbl.setText("✓ Saved Out Folder Loadout: " + clean)
+        except Exception as exc:
+            QMessageBox.warning(self, "Could Not Save Out Loadout", str(exc))
+
+    def _apply_out_folder_loadout(self, name: str) -> None:
+        preset = self.cfg.apply_out_folder_preset(name)
+        if not preset:
+            return
+        self._active_out_preset_name = name
+        self.refresh_all()
+        self._set_status_style("ok")
+        self.status_lbl.setText("★ Applied Out Folder Loadout: " + name + "  →  " + (self.cfg.target_mods_dir or ""))
+
+    def _open_out_folders_menu(self) -> None:
+        menu = QMenu(self)
+        cur_target = self.cfg.target_mods_dir or "(not configured)"
+        hdr_act = menu.addAction("Active Output: " + cur_target)
+        hdr_act.setEnabled(False)
+        menu.addSeparator()
+
+        mode = self.cfg.active_out_mode
+        live_lbl = ("✓ " if mode == "live" else "") + "Live Game Mods Folder" + (" (" + self.cfg.live_mods_dir + ")" if self.cfg.live_mods_dir else "")
+        act_live = menu.addAction(live_lbl)
+        act_live.triggered.connect(self._activate_standard_live_mode)
+
+        sb_lbl = ("✓ " if mode == "sandbox" else "") + "Sandbox Preview Folder (" + self.cfg.sandbox_mods_dir + ")"
+        act_sb = menu.addAction(sb_lbl)
+        act_sb.triggered.connect(lambda: self._set_sandbox_mode(True))
+
+        cust_lbl = ("✓ " if mode == "custom" else "") + "Choose Custom Output Folder…"
+        if self.cfg.custom_out_dir:
+            cust_lbl += " (" + os.path.basename(os.path.normpath(self.cfg.custom_out_dir)) + ")"
+        act_cust = menu.addAction(cust_lbl)
+        act_cust.triggered.connect(self._choose_custom_out_folder)
+
+        menu.addSeparator()
+        act_save_new = menu.addAction("+ Save Current Output as Out Folder Loadout…")
+        act_save_new.triggered.connect(self._prompt_new_out_folder_loadout)
+
+        out_presets = self.cfg.list_out_folder_presets()
+        if self._active_out_preset_name and self._active_out_preset_name in out_presets:
+            act_upd = menu.addAction("Update '" + self._active_out_preset_name[:20] + "' with Current Output")
+            def _do_upd(_c=False):
+                self.cfg.save_out_folder_preset(self._active_out_preset_name)
+                self._update_mode_ui()
+                self._set_status_style("ok")
+                self.status_lbl.setText("✓ Updated Out Folder Loadout: " + self._active_out_preset_name)
+            act_upd.triggered.connect(_do_upd)
+
+        if out_presets:
+            menu.addSeparator()
+            for oname in sorted(out_presets.keys(), key=str.casefold):
+                pdata = out_presets[oname]
+                tgt = str(pdata.get("custom_out_dir") or pdata.get("target_mods_dir") or pdata.get("live_mods_dir") or "")
+                mark = "★ " if oname == self._active_out_preset_name else ""
+                a = menu.addAction(mark + oname + ("  →  " + tgt if tgt else ""))
+                a.triggered.connect(lambda _c=False, n=oname: self._apply_out_folder_loadout(n))
+            menu.addSeparator()
+            ren_m = menu.addMenu("Rename Out Folder Loadout")
+            del_m = menu.addMenu("Delete Out Folder Loadout")
+            for oname in sorted(out_presets.keys(), key=str.casefold):
+                ra = ren_m.addAction(oname + "…")
+                def _ren_out(_c=False, n=oname):
+                    nn, ok = self._prompt_text_input("Rename Out Folder Loadout", "New name:", n)
+                    if ok and nn.strip():
+                        try:
+                            self.cfg.rename_out_folder_preset(n, nn.strip())
+                            if self._active_out_preset_name == n:
+                                self._active_out_preset_name = nn.strip()
+                            self._update_mode_ui()
+                        except Exception as exc:
+                            QMessageBox.warning(self, "Rename Out Loadout", str(exc))
+                ra.triggered.connect(_ren_out)
+                da = del_m.addAction(oname)
+                def _del_out(_c=False, n=oname):
+                    self.cfg.delete_out_folder_preset(n)
+                    if self._active_out_preset_name == n:
+                        self._active_out_preset_name = ""
+                    self._update_mode_ui()
+                    self.status_lbl.setText("Deleted Out Folder Loadout: " + n)
+                da.triggered.connect(_del_out)
+
+        menu.addSeparator()
+        act_open_out = menu.addAction("Open Active Output Folder")
+        act_open_out.triggered.connect(self._open_target_dir)
+        act_cfg = menu.addAction("Configure All Paths (⚙ Paths)…")
+        act_cfg.triggered.connect(self._open_settings)
+
+        anchor_btn = self.sender() if isinstance(self.sender(), QPushButton) else getattr(self, "out_folders_btn", self.folders_btn)
+        menu.exec(anchor_btn.mapToGlobal(anchor_btn.rect().bottomLeft()))
 
     def _open_selected_mod_folder(self) -> None:
         """Open the selected mod's folder on disk using the OS file manager."""
@@ -2460,7 +2812,7 @@ class MainWindow(QMainWindow):
         path = ask_open_file(
             "Select Mod Archive",
             start_dir,
-            qt_filter="Mod Archives (*.zip *.7z *.rar);;ZIP (*.zip);;7-Zip (*.7z);;RAR (*.rar)",
+            qt_filter=MOD_ARCHIVE_QT_FILTER,
             qt_parent=self,
         )
         if path:
@@ -2483,39 +2835,56 @@ class MainWindow(QMainWindow):
             self.char_combo.setCurrentIndex(0)
 
     def _set_sandbox_mode(self, sandbox: bool) -> None:
-        if bool(sandbox) == bool(self.cfg.sandbox_mode):
+        if sandbox:
+            if not self.cfg.sandbox_mode:
+                self.cfg.sandbox_mode = True
+                self._active_out_preset_name = ""
+                self._update_mode_ui()
+                self._rebuild_mod_lists()
+                self._update_setup_summary()
             return
-        self._toggle_mode()
+        self._activate_standard_live_mode()
 
     def _style_mode_segment_buttons(self) -> None:
         if not hasattr(self, "_live_mode_btn"):
             return
         plain = self._is_plain_ui()
-        is_sb = bool(self.cfg.sandbox_mode)
-        if not is_sb:
+        mode = self.cfg.active_out_mode
+        inactive_qss = (
+            "QPushButton { background: transparent; color: " + ("#6c766d" if plain else "#94a3b8") + "; "
+            "border: 1px solid " + ("#cfc5ad" if plain else "#334155") + "; "
+            "border-radius: 5px; padding: 5px 10px; font-weight: 600; }"
+        )
+        if mode == "live":
             self._live_mode_btn.setStyleSheet(
                 "QPushButton { background: " + ("#dcebe0" if plain else "rgba(22, 101, 52, 200)") + "; "
                 "color: " + ("#1b5e3c" if plain else "#86efac") + "; "
                 "border: 1px solid " + ("#2f7a55" if plain else "#22c55e") + "; "
                 "border-radius: 5px; padding: 5px 11px; font-weight: 800; }"
             )
-            self._sandbox_mode_btn.setStyleSheet(
-                "QPushButton { background: transparent; color: " + ("#6c766d" if plain else "#94a3b8") + "; "
-                "border: 1px solid " + ("#cfc5ad" if plain else "#334155") + "; "
-                "border-radius: 5px; padding: 5px 10px; font-weight: 600; }"
-            )
-        else:
-            self._live_mode_btn.setStyleSheet(
-                "QPushButton { background: transparent; color: " + ("#6c766d" if plain else "#94a3b8") + "; "
-                "border: 1px solid " + ("#cfc5ad" if plain else "#334155") + "; "
-                "border-radius: 5px; padding: 5px 11px; font-weight: 600; }"
-            )
+            self._sandbox_mode_btn.setStyleSheet(inactive_qss)
+            if hasattr(self, "_custom_out_btn"):
+                self._custom_out_btn.setStyleSheet(inactive_qss)
+        elif mode == "sandbox":
+            self._live_mode_btn.setStyleSheet(inactive_qss)
             self._sandbox_mode_btn.setStyleSheet(
                 "QPushButton { background: " + ("#faecc8" if plain else "rgba(146, 64, 14, 200)") + "; "
                 "color: " + ("#7a4d0e" if plain else "#fcd34d") + "; "
                 "border: 1px solid " + ("#d5a62b" if plain else "#f59e0b") + "; "
                 "border-radius: 5px; padding: 5px 10px; font-weight: 800; }"
             )
+            if hasattr(self, "_custom_out_btn"):
+                self._custom_out_btn.setStyleSheet(inactive_qss)
+        else:
+            self._live_mode_btn.setStyleSheet(inactive_qss)
+            self._sandbox_mode_btn.setStyleSheet(inactive_qss)
+            if hasattr(self, "_custom_out_btn"):
+                self._custom_out_btn.setStyleSheet(
+                    "QPushButton { background: " + ("#ddebf7" if plain else "rgba(3, 105, 161, 205)") + "; "
+                    "color: " + ("#1d4f7a" if plain else "#bae6fd") + "; "
+                    "border: 1px solid " + ("#2f5f8f" if plain else "#38bdf8") + "; "
+                    "border-radius: 5px; padding: 5px 10px; font-weight: 800; }"
+                )
 
     def _update_mode_ui(self) -> None:
         configured = self.cfg.is_configured
@@ -2531,10 +2900,28 @@ class MainWindow(QMainWindow):
         else:
             self.settings_btn.setStyleSheet("")
         self._style_mode_segment_buttons()
+        out_presets = self.cfg.list_out_folder_presets()
+        if self._active_out_preset_name and self._active_out_preset_name not in out_presets:
+            self._active_out_preset_name = ""
+        if hasattr(self, "out_folders_btn"):
+            if self._active_out_preset_name:
+                self.out_folders_btn.setText("Out Folders: " + self._active_out_preset_name[:14] + " ▾")
+            elif self.cfg.custom_out_dir:
+                self.out_folders_btn.setText("Out Folders: Custom ▾")
+            else:
+                self.out_folders_btn.setText("Out Folders ▾")
+        target_str = self.cfg.target_mods_dir or "(not set)"
+        mode_prefix = "Sandbox" if self.cfg.sandbox_mode else ("Custom Out" if self.cfg.custom_out_dir else "Live")
+        if self._active_out_preset_name:
+            mode_prefix = mode_prefix + " · " + self._active_out_preset_name
+        self.path_label.setText("Output [" + mode_prefix + "]: " + target_str)
+        self.path_label.setToolTip("Active merge destination: " + target_str)
         self.build_btn.setEnabled(configured and not busy)
         if hasattr(self, "_live_mode_btn"):
             self._live_mode_btn.setEnabled(not busy)
             self._sandbox_mode_btn.setEnabled(not busy)
+        if hasattr(self, "_custom_out_btn"):
+            self._custom_out_btn.setEnabled(not busy)
         self._update_mod_action_buttons()
         self._update_visual_picker_buttons()
         self._refresh_responsive_labels()
@@ -2576,6 +2963,7 @@ class MainWindow(QMainWindow):
             bool(self.cb_prefer_rando_logo.isChecked()),
             tuple(m.name for m in self._enabled_standalone_mods()),
             bool(self.cfg.sandbox_mode),
+            _norm_path_key(str(self.cfg.target_mods_dir or "")),
         )
 
     def refresh_all(self) -> None:
@@ -2950,7 +3338,7 @@ class MainWindow(QMainWindow):
 
         self.mod_list.blockSignals(False)
         total_active = len(enabled) + (1 if char_path else 0)
-        self._active_hdr_lbl.setText("ACTIVE IN THIS BUILD (" + str(total_active) + ")")
+        self._active_hdr_lbl.setText("3. ACTIVE IN THIS BUILD (" + str(total_active) + ")")
 
         # Populate Tier B: LIBRARY — NOT IN EFFECT (disabled standalone mods + unlinked UserModLibrary mods)
         by_name = {m.name: m for m in self.standalone_mods}

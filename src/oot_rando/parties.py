@@ -476,6 +476,36 @@ class PartyLibrary:
         return healed
 
     @_operation
+    def deactivate(self, ap_address=None):
+        """Snapshot the active party saves and remove its live seed/saves from the game folder."""
+        self._closed()
+        ident = self.active_id
+        if not ident:
+            return None
+        outgoing = self.get(ident)
+        out_mods = Path(outgoing['mods'])
+        out_seed = out_mods / outgoing['mod_name']
+        out_saves = Path(outgoing['saves'])
+        if out_mods.exists() and out_seed.is_dir():
+            outgoing = self.refresh(ap_address)
+        else:
+            if ap_address is not None:
+                outgoing['ap_address'] = ap_address
+            snap_seed = self.bundle(outgoing) / 'seed'
+            if snap_seed.is_dir():
+                outgoing = self._snapshot(outgoing, snap_seed, out_saves if out_saves.is_dir() else None)
+        replacements = {}
+        if out_mods.exists() and (out_mods / outgoing['mod_name']).exists():
+            replacements[out_mods / outgoing['mod_name']] = None
+        if out_saves.exists():
+            replacements[out_saves] = None
+        if replacements:
+            self._install(replacements, None)
+        else:
+            _write(self.index_path, {'version': 1, 'active': None, 'transaction': uuid.uuid4().hex})
+        return outgoing
+
+    @_operation
     def delete(self, ident):
         if ident == self.active_id:
             raise ValueError('Activate another party before deleting this one.')

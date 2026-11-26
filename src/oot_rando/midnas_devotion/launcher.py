@@ -28,17 +28,30 @@ def main(argv: list[str] | None = None) -> int:
         raise RuntimeError(
             "PySide6 is required to launch Midna's Devotion (install PySide6 or use the prebuilt release)."
         ) from exc
+    import os
+    from oot_rando.gui_qt.app_icon import (
+        apply_qt_app_branding,
+        build_triforce_qicon,
+        configure_qt_highdpi_before_app,
+    )
     from oot_rando.midnas_devotion.core.config import AppConfig
     from oot_rando.midnas_devotion.ui.main_window import MainWindow
 
+    if sys.platform.startswith("linux") and not os.environ.get("QT_QPA_PLATFORM"):
+        os.environ["QT_QPA_PLATFORM"] = "wayland;xcb"
+    configure_qt_highdpi_before_app()
     args = list(sys.argv[:1] if argv is None else [sys.argv[0], *argv])
     app = QApplication.instance() or QApplication(args)
     app.setStyle("Fusion")
+    apply_qt_app_branding(app)
     app.setApplicationName(
         "Midna's Devotion — Ocarina of Time Mod Manager & Merger (for Longshot + Mozencaz's Randomizer)"
     )
     cfg = AppConfig()
     win = MainWindow(cfg)
+    ico = build_triforce_qicon()
+    if not ico.isNull():
+        win.setWindowIcon(ico)
     win.show()
     return int(app.exec())
 

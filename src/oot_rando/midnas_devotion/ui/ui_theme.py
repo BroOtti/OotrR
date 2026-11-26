@@ -664,20 +664,20 @@ class UiExperienceDialog(QDialog):
 
 MIDNA_INSTRUCTIONS_STEPS = [
     (
-        "1. Generate the Seed First",
-        "Go to New seed in the randomizer, pick your settings, and generate/install your seed so the generated seed folder is ready in your mods directory.",
+        "1. Generate Your Seed First, Then Select Character & Seed",
+        "Generate your adventure in New seed (or My Games), then pick your Playable Character and Active Seed in Row 2. Base seed logic, checks, and item placements are always protected.",
     ),
     (
-        "2. Run Midna's Devotion Before Playing",
-        "After generating a seed, open Midna's Devotion (Mod Manager) to pick your character, add/order mods, and apply them BEFORE launching the game or creating a new save file.",
+        "2. Enable & Order Mods (Lower Wins Shared Files)",
+        "Enable mods from the Library below or drag-and-drop .zip/.7z/.rar archives anywhere. Use ▲ / ▼ to set priority—lower items win shared files, while UI, Mals dialogue, RESTBL, and BARS audio auto-merge.",
     ),
     (
-        "3. Launch Game & Start a New Save",
-        "Once Midna's Devotion finishes applying your mods, launch the game and start a new save file (saving after the intro) so everything loads cleanly from the start.",
+        "3. Save Mod Loadouts & Out Folders Loadouts",
+        "Use MOD LOADOUTS at top-left to save favorite mod combinations, and use Out Folders ▾ (or Live Mode / Sandbox / Custom Out at the bottom) to switch where merged builds are written without touching other installs.",
     ),
     (
-        "4. Avoid Mid-Run Save Swaps",
-        "Always apply mods before starting a fresh save file on a newly generated seed rather than swapping mod sets onto an existing save mid-run.",
+        "4. Check Archives, Click MERGE NOW & Start a Fresh Save",
+        "Use Check Archive… to pre-inspect new mod archives and Inspect Overlaps… to review shared files. Click MERGE NOW before launching the game and starting a new save file (avoid swapping mods mid-run).",
     ),
 ]
 

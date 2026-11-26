@@ -82,10 +82,20 @@ class CodecBundle:
 
         zs_dic_path = os.path.join(romfs_dir, "Pack", "ZsDic.pack.zs")
         with open(zs_dic_path, "rb") as f:
-            dic_sarc = oead.Sarc(self.dctx_raw.decompress(f.read()))
+            raw_dic = f.read()
+        try:
+            sarc_bytes = self.dctx_raw.decompress(raw_dic)
+        except zstd.ZstdError:
+            with self.dctx_raw.stream_reader(io.BytesIO(raw_dic)) as reader:
+                sarc_bytes = reader.read()
+        dic_sarc = oead.Sarc(sarc_bytes)
 
-        pack_bytes = bytes(dic_sarc.get_file("pack.zsdic").data)
-        zs_bytes = bytes(dic_sarc.get_file("zs.zsdic").data)
+        pack_entry = dic_sarc.get_file("pack.zsdic")
+        zs_entry = dic_sarc.get_file("zs.zsdic")
+        if pack_entry is None or zs_entry is None:
+            raise ValueError("ZsDic.pack.zs is missing pack.zsdic or zs.zsdic")
+        pack_bytes = bytes(pack_entry.data)
+        zs_bytes = bytes(zs_entry.data)
 
         self.dctx_pack = _ThreadLocalDecompressor(pack_bytes)
         self.cctx_pack = _ThreadLocalCompressor(level=19, dict_bytes=pack_bytes)

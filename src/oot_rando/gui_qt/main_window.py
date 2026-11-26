@@ -2,22 +2,30 @@
 import os
 import sys
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
+    QPushButton,
+    QRadioButton,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from oot_rando import __version__, native_dialogs
+from oot_rando.gui_qt.app_icon import (
+    apply_qt_app_branding,
+    build_triforce_qicon,
+    configure_qt_highdpi_before_app,
+)
 from oot_rando.gui_qt.help_page_qt import HelpPageQt
 from oot_rando.gui_qt.home_page import HomePage
 from oot_rando.gui_qt.multiworld_page_qt import MultiworldPageQt
@@ -33,6 +41,40 @@ from oot_rando.paths import open_in_file_manager
 from oot_rando.randomizer.randomizer_services import read_artifact, regeneration_settings
 
 
+class _QolInstallThread(QThread):
+    progress = Signal(str)
+    finished_ok = Signal(object)
+    finished_err = Signal(str)
+
+    def __init__(
+        self,
+        nup: Path,
+        mods: Path,
+        intro_skip: bool,
+        fast_chests: bool,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        self._nup = nup
+        self._mods = mods
+        self._intro_skip = bool(intro_skip)
+        self._fast_chests = bool(fast_chests)
+
+    def run(self) -> None:
+        try:
+            from oot_rando.randomizer.qol_install import install_qol
+            res = install_qol(
+                self._nup,
+                self._mods,
+                intro_skip=self._intro_skip,
+                fast_chests=self._fast_chests,
+                progress=lambda msg: self.progress.emit(str(msg)),
+            )
+            self.finished_ok.emit(res)
+        except Exception as exc:
+            self.finished_err.emit(str(exc))
+
+
 class RandomizerWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -40,6 +82,9 @@ class RandomizerWindow(QMainWindow):
         self.state = QtAppState(self)
 
         self.setWindowTitle("OoT Randomizer " + __version__)
+        app_ico = build_triforce_qicon()
+        if not app_ico.isNull():
+            self.setWindowIcon(app_ico)
         self.resize(1320, 860)
         self.setMinimumSize(1020, 680)
 
@@ -122,6 +167,7 @@ class RandomizerWindow(QMainWindow):
         self._midna_window = None
         self._midna_theme_id = "mozencaz"
         self._turbo: Any = None
+        self._qol_worker: Optional[_QolInstallThread] = None
 
         self.state.mods_dir_changed.connect(self._on_mods_dir_changed)
         self.state.status_changed.connect(self._status_lbl.setText)
@@ -176,7 +222,7 @@ class RandomizerWindow(QMainWindow):
             on_navigate=self.show_page,
             on_open_seed=self._open_seed_folder_dialog,
             on_open_folder=self._open_current_folder,
-            on_regenerate=lambda: self.show_page("newseed"),
+            on_regenerate=self._handle_regenerate,
             parent=self.stack,
         )
         self._add_page("home", "Home", "Welcome", "Your adventure at a glance.", self.home_page)
@@ -189,6 +235,7 @@ class RandomizerWindow(QMainWindow):
             parent=self.stack,
         )
         self.parties_page.party_activated.connect(self._on_party_activated)
+        self.parties_page.party_deactivated.connect(self._on_party_deactivated)
         self._add_page("parties", "My Games", "My Games", "Find each adventure with its seed and its save.", self.parties_page)
 
         self.new_seed_page = NewSeedPageQt(
@@ -237,6 +284,8 @@ class RandomizerWindow(QMainWindow):
         self.setup_page = SetupPage(
             self.state,
             on_reload_tracker=lambda: self.tracker_page.load_tracker(),
+            on_install_qol=self._install_qol_only,
+            normalize_mods_dir=self._normalize_chosen_mods_dir,
             parent=self.stack,
         )
         self._add_page("setup", "Setup", "Setup", "Where your game lives. Set once.", self.setup_page)
@@ -253,20 +302,183 @@ class RandomizerWindow(QMainWindow):
         else:
             self._triforce_spinner.stop()
 
+    def _prompt_longshot_channel(self, channels: list, default_channel: Optional[str] = None) -> Optional[dict]:
+        if not channels:
+            return None
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Choose Longshot Channel")
+        dlg.setModal(True)
+        dlg.setMinimumWidth(480)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(22, 18, 22, 18)
+        lay.setSpacing(10)
+
+        hdr = QLabel("Multiple Longshot channels detected", dlg)
+        hdr.setObjectName("CardHeading")
+        lay.addWidget(hdr)
+
+        sub = QLabel(
+            "Choose which Longshot installation OoT Randomizer and Midna" + chr(39) + "s Devotion should use:",
+            dlg,
+        )
+        sub.setWordWrap(True)
+        sub.setObjectName("MutedLabel")
+        lay.addWidget(sub)
+
+        default_key = default_channel if any(c["channel"] == default_channel for c in channels) else channels[0]["channel"]
+        radios = []
+        for ch in channels:
+            rb = QRadioButton(str(ch["label"]) + "  —  " + str(ch["version_name"]), dlg)
+            rb.setChecked(ch["channel"] == default_key)
+            lay.addWidget(rb)
+            p_lbl = QLabel("    " + str(ch["mods_dir"]), dlg)
+            p_lbl.setObjectName("SmallLabel")
+            p_lbl.setWordWrap(True)
+            lay.addWidget(p_lbl)
+            radios.append((rb, ch))
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch(1)
+        cancel_btn = QPushButton("Cancel", dlg)
+        ok_btn = QPushButton("Use Selected Channel", dlg)
+        ok_btn.setDefault(True)
+        cancel_btn.clicked.connect(dlg.reject)
+        ok_btn.clicked.connect(dlg.accept)
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(ok_btn)
+        lay.addLayout(btn_row)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return None
+        for rb, ch in radios:
+            if rb.isChecked():
+                return ch
+        return channels[0]
+
+    def _normalize_chosen_mods_dir(self, raw_path: str) -> str:
+        from oot_rando import pc_port
+        from oot_rando.patching.randomize_kokiri import TITLE
+
+        norm = pc_port.normalize_port_mods_dir(raw_path)
+        if not norm:
+            return ""
+        p = Path(norm)
+        if p.name.upper() == TITLE or (p.name.lower() == "mods" and pc_port.is_port_folder(p.parent)):
+            return norm
+        info = pc_port.resolve_longshot_update(norm)
+        if info["status"] == "choose_channel":
+            chosen = self._prompt_longshot_channel(info["channels"], default_channel=info.get("current_channel"))
+            return str(chosen["mods_dir"]) if chosen is not None else ""
+        if info.get("recommended") is not None:
+            return str(info["recommended"]["mods_dir"])
+        return norm
+
+    def _reconcile_longshot_installation(self) -> str:
+        from oot_rando import pc_port
+
+        lib = self.parties_page.party_library
+        candidates = []
+        if self.state.mods:
+            candidates.append(self.state.mods)
+        if lib is not None and lib.active_id:
+            try:
+                active = lib.get(lib.active_id)
+                if active.get("mods") and active["mods"] not in candidates:
+                    candidates.append(str(active["mods"]))
+            except Exception:
+                pass
+
+        info = None
+        source_mods = ""
+        for cand in candidates:
+            probe = pc_port.resolve_longshot_update(cand)
+            if probe["status"] != "not_longshot":
+                info = probe
+                source_mods = cand
+                break
+        if info is None:
+            return ""
+
+        chosen = None
+        if info["status"] == "choose_channel":
+            chosen = self._prompt_longshot_channel(info["channels"], default_channel=info.get("current_channel"))
+            if chosen is None:
+                return ""
+        elif info["status"] == "upgraded":
+            chosen = info.get("recommended")
+        else:
+            if lib is not None and info.get("recommended") is not None:
+                try:
+                    migrated_idle = lib.migrate_mods_directory(str(info["recommended"]["mods_dir"]), root=info.get("root"))
+                    if migrated_idle:
+                        self.parties_page.render_parties()
+                except Exception:
+                    pass
+            return ""
+
+        if chosen is None:
+            return ""
+
+        new_mods = str(chosen["mods_dir"])
+        migrated = []
+        if lib is not None:
+            try:
+                migrated = lib.migrate_mods_directory(new_mods, old_mods=source_mods, root=info.get("root"))
+            except Exception:
+                migrated = []
+
+        self.state.set_mods(new_mods)
+        if self.state.nup and not Path(self.state.nup).is_file():
+            found_nup = pc_port.resolve_stale_nup_path(self.state.nup, new_mods, longshot_root=info.get("root"))
+            if found_nup is not None:
+                self.state.set_nup(str(found_nup))
+        if self.state.save_path and not Path(self.state.save_path).exists():
+            found_save = pc_port.resolve_stale_port_subpath(self.state.save_path, source_mods, new_mods)
+            if found_save is not None:
+                self.state.set_save_path(str(found_save))
+            elif self.state.auto_save:
+                self.state.set_save_path("")
+        try:
+            from oot_rando.midnas_devotion.core.config import AppConfig
+            AppConfig().sync_from_randomizer(new_mods, persist=True)
+        except Exception:
+            pass
+        if self._midna_window is not None:
+            try:
+                self._midna_window.cfg.sync_from_randomizer(new_mods, persist=True)
+                self._midna_window.refresh_all()
+            except Exception:
+                pass
+        if migrated:
+            self.parties_page.render_parties()
+
+        old_ver = Path(source_mods).parent.name if source_mods else ""
+        old_chan = str(info.get("current_channel") or "")
+        old_desc = (old_chan + "/" + old_ver).strip("/") if old_ver else source_mods
+        new_desc = str(chosen["channel"]) + "/" + str(chosen["version_name"])
+        noun = "party" if len(migrated) == 1 else "parties"
+        extra = (" (migrated " + str(len(migrated)) + " " + noun + ")") if migrated else ""
+        return "Longshot updated: " + old_desc + " → " + new_desc + extra + "."
+
     def _restore_last_artifact(self) -> None:
         # 1. Reconcile Longshot channel/version updates & party paths
+        reconcile_note = ""
+        try:
+            reconcile_note = self._reconcile_longshot_installation()
+        except Exception:
+            reconcile_note = ""
+
         lib = self.parties_page.party_library
         if lib is not None and self.state.mods:
             try:
-                from oot_rando import pc_port
-                info = pc_port.resolve_longshot_update(self.state.mods)
-                rec = info.get("recommended") if isinstance(info, dict) else None
-                if rec and rec.get("mods_dir"):
-                    lib.migrate_mods_directory(str(rec["mods_dir"]), root=info.get("root"))
                 lib.migrate_saves_directory(self.state.mods)
                 self.parties_page.render_parties()
             except Exception:
                 pass
+
+        def _finish_note() -> None:
+            if reconcile_note:
+                self._status_lbl.setText(reconcile_note)
 
         # 2. Restore active party if My Games is enabled
         if self.parties_page._parties_enabled and lib is not None and lib.active_id:
@@ -276,6 +488,7 @@ class RandomizerWindow(QMainWindow):
                 seed_dir = live_seed if live_seed.is_dir() else (lib.bundle(party) / "seed")
                 if seed_dir.is_dir():
                     self.use_artifact(seed_dir, party=party, silent=True)
+                    _finish_note()
                     return
             except Exception:
                 pass
@@ -285,6 +498,7 @@ class RandomizerWindow(QMainWindow):
         if last and (Path(last) / "manifest.json").is_file():
             try:
                 self.use_artifact(Path(last), silent=True)
+                _finish_note()
                 return
             except Exception:
                 pass
@@ -293,6 +507,7 @@ class RandomizerWindow(QMainWindow):
         installed = find_installed_seed_dir(self.state.mods)
         if installed is not None:
             self.use_artifact(installed, silent=True)
+        _finish_note()
 
     def use_artifact(self, directory: Path, *, party: Optional[dict] = None, silent: bool = False) -> None:
         try:
@@ -340,6 +555,7 @@ class RandomizerWindow(QMainWindow):
         if self.state.mods:
             cfg.sync_from_randomizer(self.state.mods, persist=True)
         win = MidnaMainWindow(cfg)
+        win._on_jump_to_setup = lambda: self.show_page("setup")
         win.setWindowFlags(Qt.WindowType.Widget)
         win.set_theme_change_callback(self._on_midna_theme_changed)
         self._midna_window = win
@@ -348,6 +564,156 @@ class RandomizerWindow(QMainWindow):
             win.select_seed_for_artifact(str(self.state.artifact))
         self._midna_host_lay.addWidget(win)
         win.show()
+
+    def _install_qol_only(self, intro_skip: bool, fast_chests: bool) -> None:
+        if self._qol_worker is not None and self._qol_worker.isRunning():
+            return
+        try:
+            if not self.state.nup or not Path(self.state.nup).is_file():
+                raise ValueError("Select your local .nup file in Setup first.")
+            from oot_rando.randomizer.randomizer_services import validate_mod_directory
+            mods = validate_mod_directory(self.state.mods)
+            if not (intro_skip or fast_chests):
+                raise ValueError("Tick at least one quality-of-life option.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Quality of life", str(exc))
+            return
+
+        self.setup_page.qol_btn.setEnabled(False)
+        self.state.busy_changed.emit(True)
+        self.state.status_changed.emit("Installing OoT_QoL…")
+        worker = _QolInstallThread(Path(self.state.nup), mods, intro_skip, fast_chests, self)
+        self._qol_worker = worker
+        worker.progress.connect(self.state.status_changed.emit)
+        worker.finished_ok.connect(self._on_qol_installed)
+        worker.finished_err.connect(self._on_qol_failed)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+
+    def _on_qol_installed(self, result: Any) -> None:
+        self._qol_worker = None
+        self.state.busy_changed.emit(False)
+        self.setup_page.qol_btn.setEnabled(True)
+        folder_str = str(result.folder)
+        self.state.status_changed.emit("Quality of life installed: " + folder_str)
+        extra_warns = ""
+        for w in (result.warnings or []):
+            extra_warns = extra_warns + chr(10) + chr(10) + str(w)
+        QMessageBox.information(self, "Quality of life installed", "Installed in:" + chr(10) + folder_str + extra_warns)
+
+    def _on_qol_failed(self, message: str) -> None:
+        self._qol_worker = None
+        self.state.busy_changed.emit(False)
+        self.setup_page.qol_btn.setEnabled(True)
+        self.state.status_changed.emit("Quality-of-life installation failed.")
+        QMessageBox.warning(self, "Quality of life", message)
+
+    def _handle_regenerate(self) -> None:
+        settings = self.state.regen_settings
+        if settings is None or self.state.artifact is None:
+            QMessageBox.information(self, "Regenerate seed", "This seed is already up to date.")
+            return
+        try:
+            settings.validate_supported()
+            if not self.state.nup or not Path(self.state.nup).is_file():
+                raise ValueError("Select the local .nup file in Setup first.")
+            from oot_rando.randomizer.randomizer_services import validate_mod_directory, validate_nup_file
+            validate_nup_file(Path(self.state.nup))
+            target_mods = self.state.party_context["mods"] if self.state.party_context else str(Path(self.state.artifact).parent)
+            validate_mod_directory(target_mods)
+        except Exception as exc:
+            QMessageBox.warning(self, "Regenerate seed", str(exc))
+            return
+
+        ans = QMessageBox.question(
+            self,
+            "Regenerate the seed",
+            "Seed " + " + str(settings.seed) + " + " was made by an older version of the randomizer. "
+            "Generate it again with version " + __version__ + ", with the same name and settings?"
+            + chr(10) + chr(10)
+            + "A named updated party keeps a copy of your progress; the original party is preserved. "
+            "The new version may place items differently: a new game may be needed.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+
+        suggested_party = ""
+        if self.state.party_context and self.state.party_context.get("name"):
+            suggested_party = str(self.state.party_context["name"]) + " (" + __version__ + ")"
+        self.show_page("newseed")
+        self.new_seed_page.start_regeneration(settings, suggested_party_name=suggested_party)
+
+    def _offer_save_migration(self, manifest: dict, previous: Optional[dict] = None) -> None:
+        from oot_rando.patching.randomize_kokiri import TITLE
+        from oot_rando.tracker import save_patch
+        from oot_rando.tracker.auto_tracker import find_save_slots, resolve_party_save_root
+
+        try:
+            party_saves = None
+            if self.state.party_context and self.state.party_context.get("saves"):
+                rec_saves = Path(self.state.party_context["saves"])
+                party_saves = (
+                    rec_saves
+                    if rec_saves.is_dir()
+                    else resolve_party_save_root(rec_saves, mods=self.state.party_context.get("mods"))
+                )
+            paths = (
+                list(party_saves.glob("slot_*/progress.sav"))
+                if party_saves is not None
+                else list(find_save_slots(self.state.hookshot_root(), TITLE, self.state.mods or None))
+            )
+            candidates = save_patch.migration_candidates(paths, manifest, previous)
+        except Exception as exc:
+            self._status_lbl.setText("Saves not checked: " + str(exc))
+            return
+        if not candidates:
+            return
+
+        names = sorted({name for _, changed in candidates for name in changed})
+        listing = chr(10).join("• " + str(path) for path, _ in candidates[:6])
+        if len(candidates) > 6:
+            listing = listing + chr(10) + "• … and " + str(len(candidates) - 6) + " more"
+        preview_names = ", ".join(names[:4]) + (", …" if len(names) > 4 else "")
+        prompt = (
+            str(len(candidates)) + " save(s) of this seed were started before some fixes of this version and miss "
+            + str(len(names)) + " start value(s) (" + preview_names + ")."
+            + chr(10) + chr(10) + listing + chr(10) + chr(10)
+            + "Update them now? Close the game first. Each save is backed up next to it (progress.sav"
+            + save_patch.BACKUP_SUFFIX + "<date>) and only flags it already holds are changed."
+        )
+        ans = QMessageBox.question(
+            self,
+            "Update the saves of this seed",
+            prompt,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+
+        markers = save_patch.migration_markers(manifest, previous)
+        values = save_patch.migration_values(manifest, previous)
+        done, failed = [], []
+        for path, _ in candidates:
+            try:
+                done.append(save_patch.patch_save(path, values, markers))
+            except save_patch.GameRunning as exc:
+                failed.append(str(exc))
+                break
+            except Exception as exc:
+                failed.append(str(path) + ": " + str(exc))
+        text = str(len(done)) + " save(s) updated."
+        backups = [str(r["backup"]) for r in done if r.get("backup")]
+        if backups:
+            text = text + chr(10) + "Backups:" + chr(10) + chr(10).join(backups)
+        if failed:
+            text = text + chr(10) + chr(10) + "Not updated:" + chr(10) + chr(10).join(failed)
+            QMessageBox.warning(self, "Saves of this seed", text)
+        else:
+            QMessageBox.information(self, "Saves of this seed", text)
+        self._status_lbl.setText(text.splitlines()[0])
 
     def _pause_party_services(self) -> None:
         try:
@@ -361,7 +727,18 @@ class RandomizerWindow(QMainWindow):
                 pass
 
     def _on_seed_generated(self, installed_dir: str) -> None:
+        prev_manifest = None
+        if self.state.artifact and (Path(self.state.artifact) / "manifest.json").is_file():
+            try:
+                prev_manifest, _ = read_artifact(self.state.artifact)
+            except Exception:
+                prev_manifest = None
         self.use_artifact(Path(installed_dir))
+        try:
+            new_manifest, _ = read_artifact(Path(installed_dir))
+            self._offer_save_migration(new_manifest, previous=prev_manifest)
+        except Exception:
+            pass
         if self._midna_window is not None and self.state.mods:
             try:
                 self._midna_window.cfg.sync_from_randomizer(self.state.mods, persist=True)
@@ -381,6 +758,31 @@ class RandomizerWindow(QMainWindow):
         if note:
             msg = msg + chr(10) + chr(10) + note
         QMessageBox.information(self, "Party ready", msg)
+
+    def _on_party_deactivated(self, _ident: str) -> None:
+        self.state.party_context = None
+        self.state.artifact = None
+        self.state.seed_name = ""
+        self.state.regen_settings = None
+        self.state.tracker = None
+        self.state.tracker_counts = {}
+        self.state.current_checks = []
+        self.state.check_states = {}
+        self.state.write_app_state(last_artifact="")
+        self.state.state_changed.emit()
+        installed = find_installed_seed_dir(self.state.mods)
+        if installed is not None:
+            try:
+                self.use_artifact(installed, silent=True)
+            except Exception:
+                pass
+        if self._midna_window is not None:
+            try:
+                if self.state.mods:
+                    self._midna_window.cfg.sync_from_randomizer(self.state.mods, persist=True)
+                self._midna_window.refresh_all()
+            except Exception:
+                pass
 
     def _on_party_activated(self, party: dict, seed_dir: str) -> None:
         self.use_artifact(Path(seed_dir), party=party)
@@ -473,12 +875,17 @@ class RandomizerWindow(QMainWindow):
             self._ensure_midna_mounted()
             if self._midna_window is not None and self.state.mods:
                 try:
-                    self._midna_window.cfg.sync_from_randomizer(self.state.mods, persist=True)
+                    if self._midna_window.cfg.sync_from_randomizer(self.state.mods, persist=True):
+                        self._midna_window.refresh_all()
+                    if self.state.artifact and hasattr(self._midna_window, "select_seed_for_artifact"):
+                        self._midna_window.select_seed_for_artifact(str(self.state.artifact))
                 except Exception:
                     pass
             self._mode_stack.setCurrentWidget(self._midna_host)
             self.sidebar.select(key)
             self.sidebar.set_midna_style(self._midna_theme_id == "araragi")
+            if self._midna_window is not None and hasattr(self._midna_window, "schedule_startup_onboarding"):
+                self._midna_window.schedule_startup_onboarding(delay_ms=120)
             return
 
         widget, title, subtitle = self._pages[key]
@@ -501,6 +908,23 @@ class RandomizerWindow(QMainWindow):
                 )
                 event.ignore()
                 return
+        if self._qol_worker is not None and self._qol_worker.isRunning():
+            QMessageBox.information(
+                self,
+                "Operation running",
+                "Wait for Quality of Life installation to finish before closing.",
+            )
+            event.ignore()
+            return
+        seed_worker = getattr(self.new_seed_page, "_worker", None)
+        if seed_worker is not None and seed_worker.isRunning():
+            QMessageBox.information(
+                self,
+                "Operation running",
+                "Wait for seed generation to finish before closing.",
+            )
+            event.ignore()
+            return
         if self._turbo is not None:
             if getattr(self._turbo, "remapped", False) and self._turbo.game_is_running():
                 ans = QMessageBox.question(
@@ -523,8 +947,10 @@ class RandomizerWindow(QMainWindow):
 def main(argv=None) -> int:
     if sys.platform.startswith("linux") and not os.environ.get("QT_QPA_PLATFORM"):
         os.environ["QT_QPA_PLATFORM"] = "wayland;xcb"
+    configure_qt_highdpi_before_app()
     qt_argv = [sys.argv[0], *list(argv)] if argv is not None else sys.argv
     app = QApplication(qt_argv)
+    apply_qt_app_branding(app)
     print("Qt platform:", app.platformName(), flush=True)
     win = RandomizerWindow()
     win.show()

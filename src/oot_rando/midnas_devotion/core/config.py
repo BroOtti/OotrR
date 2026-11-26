@@ -326,6 +326,7 @@ class AppConfig:
         self.backup_dir: str = ""
         self.uninstalled_seeds_dir: str = ""
         self.longshot_binary: str = ""
+        self.custom_out_dir: str = ""
         self.workspace_dir: str = default_workspace_dir()
 
         self.ui_theme: str = ""
@@ -362,8 +363,20 @@ class AppConfig:
         return os.path.join(self.core_mods_dir, slot)
 
     @property
+    def active_out_mode(self) -> str:
+        if self.sandbox_mode:
+            return "sandbox"
+        if self.custom_out_dir:
+            return "custom"
+        return "live"
+
+    @property
     def target_mods_dir(self) -> str:
-        return self.sandbox_mods_dir if self.sandbox_mode else self.live_mods_dir
+        if self.sandbox_mode:
+            return self.sandbox_mods_dir
+        if self.custom_out_dir:
+            return self.custom_out_dir
+        return self.live_mods_dir
 
     @property
     def launch_cwd(self) -> str:
@@ -396,7 +409,11 @@ class AppConfig:
         if not self.is_configured:
             return None
         if self._codec_cache[0] != self.romfs_dir or self._codec_cache[1] is None:
-            self._codec_cache = (self.romfs_dir, CodecBundle(self.romfs_dir))
+            try:
+                self._codec_cache = (self.romfs_dir, CodecBundle(self.romfs_dir))
+            except Exception:
+                _LOG.warning("Could not load ZsDic.pack.zs from %s", self.romfs_dir, exc_info=True)
+                return None
         return self._codec_cache[1]
 
     def validate_paths(self) -> Tuple[bool, List[str]]:
@@ -406,13 +423,15 @@ class AppConfig:
             issues.append("Base game romfs/ folder is not set or does not exist.")
         elif not os.path.isfile(os.path.join(self.romfs_dir, "Pack", "ZsDic.pack.zs")):
             issues.append("Selected romfs/ folder is missing Pack/ZsDic.pack.zs.")
-        if not self.sandbox_mode and not self.live_mods_dir:
+        if not self.sandbox_mode and not self.custom_out_dir and not self.live_mods_dir:
             issues.append("Live mods/ folder is not set.")
         if not self.workspace_dir:
             issues.append("Manager workspace folder is not set.")
         path_checks = []
         if self.sandbox_mode and self.workspace_dir:
             path_checks.append((self.sandbox_mods_dir, SEED_ROMFS_HEADROOM, "Test Mode mods folder", False))
+        elif not self.sandbox_mode and self.custom_out_dir:
+            path_checks.append((self.custom_out_dir, SEED_ROMFS_HEADROOM, "Custom output mods folder", True))
         elif not self.sandbox_mode and self.live_mods_dir:
             path_checks.append((self.live_mods_dir, SEED_ROMFS_HEADROOM, "Live mods folder", True))
         if self.workspace_dir:
@@ -441,10 +460,38 @@ class AppConfig:
             self.backup_dir = str(data.get("backup_dir", "") or "")
             self.uninstalled_seeds_dir = str(data.get("uninstalled_seeds_dir", "") or "")
             self.longshot_binary = str(data.get("longshot_binary", "") or "")
+            self.custom_out_dir = str(data.get("custom_out_dir", "") or "")
             ws = str(data.get("workspace_dir", "") or "")
             self.workspace_dir = ws if ws else default_workspace_dir()
             raw_theme = str(data.get("ui_theme", "") or "").strip().lower()
             self.ui_theme = raw_theme if raw_theme in ("mozencaz", "araragi") else ""
+            pend_mig = data.get("pending_migration_notices")
+            if isinstance(pend_mig, list):
+                for item in pend_mig:
+                    if isinstance(item, str) and item and item not in self.migration_notices:
+                        self.migration_notices.append(item)
+            pend_reloc = data.get("pending_longshot_relocation")
+            handled_relocs = set(data.get("handled_longshot_relocations") or []) if isinstance(data.get("handled_longshot_relocations"), list) else set()
+            if isinstance(pend_reloc, dict):
+                rkey = str(pend_reloc.get("key") or "")
+                old_mods_p = str(pend_reloc.get("old_mods") or "")
+                new_mods_p = str(pend_reloc.get("new_mods") or "")
+                rem_mods = [
+                    m for m in (pend_reloc.get("standalone_mods") or [])
+                    if isinstance(m, str)
+                    and old_mods_p
+                    and os.path.isdir(os.path.join(old_mods_p, m, "romfs"))
+                    and (not new_mods_p or not os.path.exists(os.path.join(new_mods_p, m)))
+                ]
+                old_lib_p = str(pend_reloc.get("old_library") or "")
+                new_lib_p = str(pend_reloc.get("new_library") or "")
+                keep_lib = bool(old_lib_p and os.path.isdir(old_lib_p) and (not new_lib_p or not os.path.exists(new_lib_p)))
+                if rkey and rkey not in handled_relocs and (rem_mods or keep_lib):
+                    restored = dict(pend_reloc)
+                    restored["standalone_mods"] = rem_mods
+                    restored["old_library"] = old_lib_p if keep_lib else ""
+                    restored["new_library"] = new_lib_p if keep_lib else ""
+                    self.longshot_relocation_info = restored
         except Exception:
             self.saved_state = {}
         self._migrate_legacy_folders()
@@ -630,6 +677,8 @@ class AppConfig:
                         "old_library": old_lib if has_old_lib else "",
                         "new_library": new_lib if has_old_lib else "",
                     }
+                    self.saved_state["pending_longshot_relocation"] = dict(self.longshot_relocation_info)
+                    changed = True
 
         if persist and changed:
             self.save_settings()
@@ -652,6 +701,23 @@ class AppConfig:
         presets[key] = dict(preset_data)
         self.save_settings({"mod_presets": presets})
 
+    def rename_preset(self, old_name: str, new_name: str) -> None:
+        old_k = str(old_name).strip()
+        new_k = str(new_name).strip()
+        if not new_k or len(new_k) > 80:
+            raise ValueError("Preset name must be 1–80 characters.")
+        presets = self.list_presets()
+        if old_k not in presets:
+            raise KeyError(f"Loadout '{old_k}' not found.")
+        if old_k == new_k:
+            return
+        payload = presets.pop(old_k)
+        presets[new_k] = payload
+        updates: Dict = {"mod_presets": presets}
+        if self.saved_state.get("active_preset_name") == old_k:
+            updates["active_preset_name"] = new_k
+        self.save_settings(updates)
+
     def delete_preset(self, name: str) -> bool:
         key = str(name).strip()
         presets = self.list_presets()
@@ -660,6 +726,117 @@ class AppConfig:
         del presets[key]
         self.save_settings({"mod_presets": presets})
         return True
+
+    def list_out_folder_presets(self) -> Dict[str, Dict]:
+        raw = self.saved_state.get("out_folder_presets")
+        if not isinstance(raw, dict):
+            return {}
+        return {str(k): dict(v) for k, v in raw.items() if isinstance(v, dict)}
+
+    def get_out_folder_preset(self, name: str) -> Optional[Dict]:
+        return self.list_out_folder_presets().get(str(name).strip())
+
+    def capture_out_folder_preset(self) -> Dict:
+        return {
+            "mode": self.active_out_mode,
+            "target_mods_dir": self.target_mods_dir,
+            "custom_out_dir": self.custom_out_dir,
+            "live_mods_dir": self.live_mods_dir,
+            "romfs_dir": self.romfs_dir,
+            "backup_dir": self.backup_dir,
+            "uninstalled_seeds_dir": self.uninstalled_seeds_dir,
+            "longshot_binary": self.longshot_binary,
+            "workspace_dir": self.workspace_dir,
+        }
+
+    def save_out_folder_preset(self, name: str, preset_data: Optional[Dict] = None) -> None:
+        key = str(name).strip()
+        if not key or len(key) > 80:
+            raise ValueError("Out Folder Loadout name must be 1–80 characters.")
+        presets = self.list_out_folder_presets()
+        presets[key] = dict(preset_data if preset_data is not None else self.capture_out_folder_preset())
+        self.save_settings({"out_folder_presets": presets, "active_out_preset_name": key})
+
+    def rename_out_folder_preset(self, old_name: str, new_name: str) -> None:
+        old_k = str(old_name).strip()
+        new_k = str(new_name).strip()
+        if not new_k or len(new_k) > 80:
+            raise ValueError("Out Folder Loadout name must be 1–80 characters.")
+        presets = self.list_out_folder_presets()
+        if old_k not in presets:
+            raise KeyError(f"Out Folder Loadout '{old_k}' not found.")
+        if old_k == new_k:
+            return
+        presets[new_k] = presets.pop(old_k)
+        updates: Dict = {"out_folder_presets": presets}
+        if self.saved_state.get("active_out_preset_name") == old_k:
+            updates["active_out_preset_name"] = new_k
+        self.save_settings(updates)
+
+    def delete_out_folder_preset(self, name: str) -> bool:
+        key = str(name).strip()
+        presets = self.list_out_folder_presets()
+        if key not in presets:
+            return False
+        del presets[key]
+        updates: Dict = {"out_folder_presets": presets}
+        if self.saved_state.get("active_out_preset_name") == key:
+            updates["active_out_preset_name"] = ""
+        self.save_settings(updates)
+        return True
+
+    def apply_out_folder_preset(self, name: str) -> Optional[Dict]:
+        key = str(name).strip()
+        preset = self.get_out_folder_preset(key)
+        if not preset:
+            return None
+        embedded = bool(getattr(self, "embedded_in_randomizer", False))
+        synced = set(getattr(self, "rando_synced_keys", set()))
+        mode = str(preset.get("mode") or "live").strip().lower()
+        if mode == "sandbox":
+            self.sandbox_mode = True
+            self.custom_out_dir = ""
+        elif mode == "custom":
+            self.sandbox_mode = False
+            cdir = str(preset.get("custom_out_dir") or preset.get("target_mods_dir") or "").strip()
+            self.custom_out_dir = os.path.abspath(os.path.expanduser(cdir)) if cdir else ""
+        else:
+            self.sandbox_mode = False
+            saved_live = str(preset.get("live_mods_dir") or preset.get("target_mods_dir") or "").strip()
+            if embedded and saved_live and self.live_mods_dir and _norm_path_key(saved_live) != _norm_path_key(self.live_mods_dir):
+                self.custom_out_dir = os.path.abspath(os.path.expanduser(saved_live))
+            else:
+                self.custom_out_dir = ""
+                if not embedded and saved_live:
+                    self.live_mods_dir = os.path.abspath(os.path.expanduser(saved_live))
+        for field_key in ("backup_dir", "uninstalled_seeds_dir", "workspace_dir", "romfs_dir", "longshot_binary"):
+            if embedded and field_key in synced:
+                continue
+            val = str(preset.get(field_key) or "").strip()
+            if val:
+                setattr(self, field_key, os.path.abspath(os.path.expanduser(val)))
+        self.save_settings({"active_out_preset_name": key})
+        return preset
+
+    def acknowledge_migration_notices(self) -> None:
+        self.migration_notices.clear()
+        if "pending_migration_notices" in self.saved_state:
+            self.saved_state.pop("pending_migration_notices", None)
+            try:
+                self.save_settings()
+            except OSError:
+                pass
+
+    def acknowledge_relocation_notice(self, reloc_key: str = "") -> None:
+        handled = list(self.saved_state.get("handled_longshot_relocations") or [])
+        if reloc_key and reloc_key not in handled:
+            handled.append(reloc_key)
+        self.longshot_relocation_info = None
+        self.saved_state.pop("pending_longshot_relocation", None)
+        try:
+            self.save_settings({"handled_longshot_relocations": handled})
+        except OSError:
+            pass
 
     @staticmethod
     def _classify_asset_kind(rel_path: str) -> str:
@@ -736,7 +913,10 @@ class AppConfig:
         self.saved_state["backup_dir"] = self.backup_dir
         self.saved_state["uninstalled_seeds_dir"] = self.uninstalled_seeds_dir
         self.saved_state["longshot_binary"] = self.longshot_binary
+        self.saved_state["custom_out_dir"] = self.custom_out_dir
         self.saved_state["workspace_dir"] = self.workspace_dir
+        if self.migration_notices:
+            self.saved_state["pending_migration_notices"] = list(self.migration_notices)
         if self.ui_theme in ("mozencaz", "araragi"):
             self.saved_state["ui_theme"] = self.ui_theme
         settings_dir = os.path.dirname(os.path.abspath(self.settings_path))
@@ -1217,7 +1397,8 @@ class AppConfig:
 
         real_conflicts: Dict[str, List[str]] = {}
         auto_merged: Dict[str, Tuple[List[str], List[str]]] = {}
-        codecs = self.get_codecs()
+        codecs: Optional[CodecBundle] = None
+        codecs_checked = False
 
         for rel, owners in sorted(file_owners.items()):
             if len(owners) < 2:
@@ -1233,10 +1414,14 @@ class AppConfig:
             if low.endswith(UI_MERGE_EXTS):
                 auto_merged[rel] = (owners, ["UI archive"])
                 continue
-            if rel.endswith(BARS_EXTS) and codecs is not None:
+            if rel.endswith(BARS_EXTS):
                 van_p = os.path.join(self.romfs_dir, rel)
                 sources = bars_sources_by_rel.get(rel, [])
                 if os.path.isfile(van_p) and len(sources) >= 2:
+                    if not codecs_checked:
+                        codecs = self.get_codecs()
+                        codecs_checked = True
+                if codecs is not None and os.path.isfile(van_p) and len(sources) >= 2:
                     try:
                         base_raw, _ = read_bars_raw(van_p, codecs)
                         blobs = [(name, read_bars_raw(p, codecs)[0]) for name, p in sources]

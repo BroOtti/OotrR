@@ -20,6 +20,7 @@ datas = [
     (str(ROOT / 'README.md'), '.'),
     (str(PKG / 'midnas_devotion' / 'assets'), 'oot_rando/midnas_devotion/assets'),
     (str(PKG / 'gui' / 'icons'), 'oot_rando/gui/icons'),
+    (str(PKG / 'gui_qt' / 'icons'), 'oot_rando/gui_qt/icons'),
     (str(PKG / 'gui_qt' / 'check_mark.svg'), 'oot_rando/gui_qt'),
     (str(PKG / 'gui_qt' / 'chevron_down.svg'), 'oot_rando/gui_qt'),
     (str(PKG / 'gui_qt' / 'radio_dot.svg'), 'oot_rando/gui_qt'),
@@ -59,6 +60,9 @@ a = Analysis(
     noarchive=False,
 )
 pyz = PYZ(a.pure)
+_triforce_ico = PKG / 'gui_qt' / 'icons' / 'triforce.ico'
+_win_manifest = ROOT / 'packaging' / 'oot_rando.manifest'
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -66,6 +70,8 @@ exe = EXE(
     a.datas,
     [],
     name='OoT-Randomizer',
+    icon=str(_triforce_ico) if _triforce_ico.is_file() else None,
+    manifest=str(_win_manifest) if (sys.platform == 'win32' and _win_manifest.is_file()) else None,
     console=False,          # graphical application; the CLI stays available from the sources
     upx=False,
     strip=False,

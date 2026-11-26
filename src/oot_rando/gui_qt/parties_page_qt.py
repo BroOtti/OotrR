@@ -26,7 +26,7 @@ from oot_rando.gui_qt.midna_bridge import midna_stage_root, party_seed_dir, run_
 from oot_rando.gui_qt.party_save_card_qt import PartySaveCardWidget
 from oot_rando.gui_qt.state import QtAppState, discover_parties_root
 from oot_rando.parties import PartyLibrary
-from oot_rando.party_health import check_party_health
+from oot_rando.party_health import check_party_health, format_party_health_plain
 from oot_rando.paths import open_in_file_manager
 from oot_rando.randomizer.randomizer_services import is_randomizer_seed, read_artifact
 from oot_rando.tracker.auto_tracker import resolve_party_save_root
@@ -52,6 +52,7 @@ class _PartyJobThread(QThread):
 
 class PartiesPageQt(QWidget):
     party_activated = Signal(dict, str)
+    party_deactivated = Signal(str)
 
     def __init__(
         self,
@@ -417,6 +418,16 @@ class PartiesPageQt(QWidget):
         act_btn.clicked.connect(lambda _=False, k=ident: self._activate_party(k))
         btn_row.addWidget(act_btn)
 
+        if active:
+            park_btn = QPushButton("Park", card)
+            park_btn.setObjectName("SecondaryButton")
+            park_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            park_btn.setToolTip(
+                "Save current progress into My Games and remove this seed from your live mods/ folder without deleting it."
+            )
+            park_btn.clicked.connect(lambda _=False, k=ident: self._deactivate_party(k))
+            btn_row.addWidget(park_btn)
+
         ren_btn = QPushButton("Rename", card)
         ren_btn.setObjectName("SecondaryButton")
         ren_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -440,7 +451,7 @@ class PartiesPageQt(QWidget):
         del_btn = QPushButton("Delete", card)
         del_btn.setObjectName("SecondaryButton")
         del_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        del_btn.setEnabled(not active)
+        del_btn.setToolTip("Remove this adventure (moves its seed and save snapshot to the reversible .deleted backup folder).")
         del_btn.clicked.connect(lambda _=False, k=ident: self._delete_party(k))
         btn_row.addWidget(del_btn)
 
@@ -525,39 +536,110 @@ class PartiesPageQt(QWidget):
             return
         open_in_file_manager(self.party_library.folder(ident))
 
+    def _deactivate_party(self, ident: str) -> None:
+        if self.party_library is None or self.party_library.active_id != ident:
+            return
+        if self._on_pause_services is not None:
+            try:
+                self._on_pause_services()
+            except Exception:
+                pass
+        outgoing = self.party_library.get(ident)
+        address = self.state.ap_address if self.state.party_context else None
+        midna_win = self._midna_window()
+
+        def job():
+            return run_with_midna_bridge(
+                self.party_library,
+                outgoing["mods"],
+                None,
+                lambda: self.party_library.deactivate(address),
+                outgoing=outgoing,
+                midna_window=midna_win,
+            )
+
+        def done(payload):
+            _parked, note = payload
+            self.last_switch_note = note
+            self.render_parties()
+            self.party_deactivated.emit(ident)
+            msg = "Parked adventure: " + str(outgoing.get("name", "")) + " (progress saved)."
+            self.state.status_changed.emit(msg)
+
+        self._run_job("Saving progress and parking active adventure…", job, done)
+
     def _health_check(self, ident: str) -> None:
         if self.party_library is None:
             return
         try:
             report = check_party_health(self.party_library, ident, stage_root=self.stage_root())
-            lines = []
-            for chk in report.get("checks", []):
-                level = str(chk.get("level") or "info").upper()
-                code = str(chk.get("code") or "")
-                msg = str(chk.get("message") or "")
-                lines.append("[" + level + "] " + code + ": " + msg)
-            title = "Party Health — Healthy" if report.get("ok") else "Party Health — Issues Found"
-            QMessageBox.information(self, title, chr(10).join(lines) if lines else "No diagnostics available.")
+            title, body = format_party_health_plain(report)
+            if report.get("ok"):
+                QMessageBox.information(self, title, body)
+            else:
+                QMessageBox.warning(self, title, body)
         except Exception as exc:
-            QMessageBox.warning(self, "Party Health", str(exc))
+            QMessageBox.warning(self, "Adventure Check", str(exc))
 
     def _delete_party(self, ident: str) -> None:
         if self.party_library is None:
             return
         party = self.party_library.get(ident)
+        pname = str(party.get("name", "this adventure"))
+        is_active = (self.party_library.active_id == ident)
+        prompt = (
+            "Park and delete " + pname + "?" + chr(10) + chr(10)
+            + "This adventure is currently active. Its installed seed and saves will be removed from your live game folder, "
+            "and a reversible backup copy will be kept in My Games (.deleted)."
+            if is_active
+            else "Delete " + pname + "?" + chr(10) + chr(10)
+            + "Its stored seed and save snapshot will be moved to the reversible .deleted backup folder."
+        )
         reply = QMessageBox.question(
             self,
-            "Delete party",
-            "Delete " + str(party.get("name", "this party")) + " and its stored save snapshot?",
+            "Delete adventure",
+            prompt,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
         )
         if reply != QMessageBox.StandardButton.Yes:
             return
-        try:
+
+        if not is_active:
+            try:
+                self.party_library.delete(ident)
+                self.render_parties()
+                self.state.status_changed.emit("Deleted adventure " + pname + " (backup kept in .deleted).")
+            except Exception as exc:
+                QMessageBox.warning(self, "Delete failed", str(exc))
+            return
+
+        if self._on_pause_services is not None:
+            try:
+                self._on_pause_services()
+            except Exception:
+                pass
+        address = self.state.ap_address if self.state.party_context else None
+        midna_win = self._midna_window()
+
+        def job():
+            run_with_midna_bridge(
+                self.party_library,
+                party["mods"],
+                None,
+                lambda: self.party_library.deactivate(address),
+                outgoing=party,
+                midna_window=midna_win,
+            )
             self.party_library.delete(ident)
+            return pname
+
+        def done(deleted_name):
             self.render_parties()
-            self.state.status_changed.emit("Deleted party " + str(party.get("name", "")) + ".")
-        except Exception as exc:
-            QMessageBox.warning(self, "Delete failed", str(exc))
+            self.party_deactivated.emit(ident)
+            self.state.status_changed.emit("Deleted active adventure " + str(deleted_name) + " (backup kept in .deleted).")
+
+        self._run_job("Parking and deleting active adventure…", job, done)
 
     def _import_party(self) -> None:
         if self.party_library is None:

@@ -16,7 +16,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from oot_rando import __version__, native_dialogs, updater
+import sys
+
+from oot_rando import __version__, desktop_shortcuts, native_dialogs, updater
 from oot_rando.gui_qt.state import QtAppState
 
 
@@ -27,12 +29,14 @@ class SetupPage(QWidget):
         *,
         on_reload_tracker: Optional[Callable[[], None]] = None,
         on_install_qol: Optional[Callable[[bool, bool], None]] = None,
+        normalize_mods_dir: Optional[Callable[[str], str]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.state = state
         self._on_reload_tracker = on_reload_tracker
         self._on_install_qol = on_install_qol
+        self._normalize_mods_dir = normalize_mods_dir
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -64,7 +68,7 @@ class SetupPage(QWidget):
             "MODS FOLDER — PC PORT (HOOKSHOT, LONGSHOT...) / MODS OR THE EMULATOR TITLE FOLDER",
             self._choose_mods,
         )
-        self.mods_edit.editingFinished.connect(lambda: self.state.set_mods(self.mods_edit.text()))
+        self.mods_edit.editingFinished.connect(self._commit_mods_edit)
 
         hint_pc = QLabel("PC port (Hookshot, Longshot...): choose the mods folder next to the game exe.", game_card)
         hint_pc.setObjectName("SmallLabel")
@@ -97,10 +101,12 @@ class SetupPage(QWidget):
         )
         self.qol_intro_cb = QCheckBox("Skip the introduction cutscene", qol_card)
         self.qol_intro_cb.setChecked(self.state.qol_intro_skip)
+        self.qol_intro_cb.toggled.connect(self._on_qol_toggled)
         q_lay.addWidget(self.qol_intro_cb)
 
         self.qol_chests_cb = QCheckBox("Chests (big and small) without cutscene", qol_card)
         self.qol_chests_cb.setChecked(self.state.qol_fast_chests)
+        self.qol_chests_cb.toggled.connect(self._on_qol_toggled)
         q_lay.addWidget(self.qol_chests_cb)
 
         qol_row = QHBoxLayout()
@@ -203,6 +209,42 @@ class SetupPage(QWidget):
         u_lay.addWidget(upd_hint)
         lay.addWidget(upd_card)
 
+        # 5. Start Menu & App Launcher shortcut card
+        sc_sub = (
+            "Add OoT Randomizer with its Triforce icon to your Windows Start Menu so you can launch it from anywhere."
+            if sys.platform == "win32"
+            else "Add OoT Randomizer with its Triforce icon to your Linux application menu and Wayland dock/taskbar."
+        )
+        sc_card, sc_lay = self._make_card(body, "Start Menu & app launcher", sc_sub)
+        self.shortcut_status_lbl = QLabel("", sc_card)
+        self.shortcut_status_lbl.setObjectName("SmallLabel")
+        self.shortcut_status_lbl.setWordWrap(True)
+        sc_lay.addWidget(self.shortcut_status_lbl)
+
+        sc_btn_row = QHBoxLayout()
+        sc_btn_row.setContentsMargins(0, 4, 0, 0)
+        sc_btn_row.setSpacing(8)
+
+        self.shortcut_install_btn = QPushButton("Create shortcut", sc_card)
+        self.shortcut_install_btn.setObjectName("SecondaryButton")
+        self.shortcut_install_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.shortcut_install_btn.setToolTip(
+            "Create or update the OoT Randomizer shortcut with the Triforce icon in your OS application menu."
+        )
+        self.shortcut_install_btn.clicked.connect(self._handle_install_shortcut)
+        sc_btn_row.addWidget(self.shortcut_install_btn)
+
+        self.shortcut_remove_btn = QPushButton("Remove shortcut", sc_card)
+        self.shortcut_remove_btn.setObjectName("SecondaryButton")
+        self.shortcut_remove_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.shortcut_remove_btn.setToolTip("Remove the OoT Randomizer Start Menu / application launcher shortcut.")
+        self.shortcut_remove_btn.clicked.connect(self._handle_remove_shortcut)
+        sc_btn_row.addWidget(self.shortcut_remove_btn)
+
+        sc_btn_row.addStretch(1)
+        sc_lay.addLayout(sc_btn_row)
+        lay.addWidget(sc_card)
+
         lay.addStretch(1)
         self.state.state_changed.connect(self.refresh)
         self.refresh()
@@ -251,6 +293,28 @@ class SetupPage(QWidget):
         if chosen:
             self.state.set_nup(chosen)
 
+    def _commit_mods_edit(self) -> None:
+        raw = self.mods_edit.text().strip()
+        if not raw:
+            self.state.set_mods("")
+            return
+        if self._normalize_mods_dir is not None:
+            resolved = self._normalize_mods_dir(raw)
+            if not resolved:
+                self.mods_edit.setText(self.state.mods)
+                return
+            self.state.set_mods(resolved)
+        else:
+            self.state.set_mods(raw)
+
+    def _on_qol_toggled(self) -> None:
+        self.state.qol_intro_skip = bool(self.qol_intro_cb.isChecked())
+        self.state.qol_fast_chests = bool(self.qol_chests_cb.isChecked())
+        self.state.write_app_state(
+            qol_intro_skip=self.state.qol_intro_skip,
+            qol_fast_chests=self.state.qol_fast_chests,
+        )
+
     def _choose_mods(self) -> None:
         chosen = native_dialogs.ask_directory(
             title="Select Mods folder",
@@ -258,7 +322,12 @@ class SetupPage(QWidget):
             qt_parent=self,
         )
         if chosen:
-            self.state.set_mods(chosen)
+            if self._normalize_mods_dir is not None:
+                resolved = self._normalize_mods_dir(chosen)
+                if resolved:
+                    self.state.set_mods(resolved)
+            else:
+                self.state.set_mods(chosen)
 
     def _choose_save(self) -> None:
         start = str(Path(self.state.save_path).parent) if self.state.save_path else ""
@@ -281,6 +350,52 @@ class SetupPage(QWidget):
             self._on_install_qol(self.qol_intro_cb.isChecked(), self.qol_chests_cb.isChecked())
         else:
             QMessageBox.information(self, "Quality of life", "QoL installer worker will be wired with seed generation.")
+
+    def _refresh_shortcut_card(self) -> None:
+        if not hasattr(self, "shortcut_status_lbl"):
+            return
+        st_info = desktop_shortcuts.shortcut_status()
+        supported = bool(st_info.get("supported"))
+        exists = bool(st_info.get("exists"))
+        kind = str(st_info.get("kind_label") or "Shortcut")
+        spath = str(st_info.get("path") or "")
+        if not supported:
+            self.shortcut_status_lbl.setText("Application menu shortcuts are only supported on Windows and Linux.")
+            self.shortcut_install_btn.setEnabled(False)
+            self.shortcut_remove_btn.setVisible(False)
+            return
+        if exists:
+            self.shortcut_status_lbl.setText(kind + " installed: " + spath)
+            self.shortcut_install_btn.setText("Update " + kind.lower())
+            self.shortcut_remove_btn.setVisible(True)
+            self.shortcut_remove_btn.setEnabled(True)
+        else:
+            self.shortcut_status_lbl.setText("Not installed yet (" + spath + ")")
+            self.shortcut_install_btn.setText("Create " + kind.lower())
+            self.shortcut_remove_btn.setVisible(False)
+        self.shortcut_install_btn.setEnabled(True)
+
+    def _handle_install_shortcut(self) -> None:
+        try:
+            res = desktop_shortcuts.install_start_menu_shortcut()
+            self._refresh_shortcut_card()
+            self.state.status_changed.emit("Shortcut ready: " + str(res.get("path", "")))
+            QMessageBox.information(
+                self,
+                "Shortcut created",
+                "OoT Randomizer was added to your application menu:" + chr(10) + str(res.get("path", "")),
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not create shortcut", str(exc))
+
+    def _handle_remove_shortcut(self) -> None:
+        try:
+            removed = desktop_shortcuts.remove_start_menu_shortcut()
+            self._refresh_shortcut_card()
+            if removed:
+                self.state.status_changed.emit("Application menu shortcut removed.")
+        except Exception as exc:
+            QMessageBox.warning(self, "Could not remove shortcut", str(exc))
 
     def refresh(self) -> None:
         st = self.state
@@ -306,3 +421,4 @@ class SetupPage(QWidget):
         self.turbo_cb.blockSignals(False)
         self.turbo_status_lbl.setText(st.turbo_status)
         self.turbo_status_lbl.setVisible(bool(st.turbo_status))
+        self._refresh_shortcut_card()

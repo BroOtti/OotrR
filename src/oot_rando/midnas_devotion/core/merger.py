@@ -78,13 +78,21 @@ def _sync_standalone_mods(
     """Mirror enabled pure-standalone mods into Sandbox or move them between Live/Staged/Disabled."""
     enabled_set = set(standalone_enabled_names)
     os.makedirs(cfg.target_mods_dir, exist_ok=True)
+    custom_target = (
+        (not cfg.sandbox_mode)
+        and bool(getattr(cfg, "custom_out_dir", ""))
+        and (not cfg.live_mods_dir or _norm_path_key(cfg.target_mods_dir) != _norm_path_key(cfg.live_mods_dir))
+    )
 
-    if cfg.sandbox_mode:
+    if cfg.sandbox_mode or custom_target:
+        out_root = cfg.sandbox_mods_dir if cfg.sandbox_mode else cfg.target_mods_dir
+        tag = "sandbox" if cfg.sandbox_mode else "custom-out"
         for mod in all_mods:
-            dst = os.path.join(cfg.sandbox_mods_dir, mod.name)
+            dst = os.path.join(out_root, mod.name)
             if mod.name in enabled_set and mod.name not in core_merged_names:
-                _remove_path(dst)
-                shutil.copytree(mod.source_path, dst)
+                if _norm_path_key(mod.source_path) != _norm_path_key(dst):
+                    _remove_path(dst)
+                    shutil.copytree(mod.source_path, dst)
                 bkp_dir = os.path.join(cfg.bars_originals_dir, mod.name)
                 if os.path.isdir(bkp_dir):
                     for root, _, files in os.walk(bkp_dir):
@@ -94,11 +102,11 @@ def _sync_standalone_mods(
                             dst_b = os.path.join(dst, "romfs", rel_b)
                             os.makedirs(os.path.dirname(dst_b), exist_ok=True)
                             shutil.copy2(src_b, dst_b)
-                log(f"   [sandbox] Enabled standalone mod: {mod.name}")
+                log(f"   [{tag}] Enabled standalone mod: {mod.name}")
             else:
                 if os.path.exists(dst) or os.path.islink(dst):
                     _remove_path(dst)
-                    log(f"   [sandbox] Removed duplicate/disabled folder: {mod.name}")
+                    log(f"   [{tag}] Removed duplicate/disabled folder: {mod.name}")
         return
 
     os.makedirs(cfg.disabled_mods_dir, exist_ok=True)
@@ -193,7 +201,12 @@ def _auto_merge_shared_bars(
                 continue
             if not os.path.isfile(src_p):
                 continue
-            if cfg.sandbox_mode:
+            custom_target = (
+                (not cfg.sandbox_mode)
+                and bool(getattr(cfg, "custom_out_dir", ""))
+                and (not cfg.live_mods_dir or _norm_path_key(cfg.target_mods_dir) != _norm_path_key(cfg.live_mods_dir))
+            )
+            if cfg.sandbox_mode or custom_target:
                 os.remove(src_p)
             else:
                 bkp_p = os.path.join(cfg.bars_originals_dir, mod_name, *rel_parts)
@@ -305,12 +318,17 @@ def run_build(
     if not ok:
         raise RuntimeError("Invalid folder configuration:\n• " + "\n• ".join(issues))
 
-    mode_tag = "SANDBOX" if cfg.sandbox_mode else "LIVE"
+    custom_target = (
+        (not cfg.sandbox_mode)
+        and bool(getattr(cfg, "custom_out_dir", ""))
+        and (not cfg.live_mods_dir or _norm_path_key(cfg.target_mods_dir) != _norm_path_key(cfg.live_mods_dir))
+    )
+    mode_tag = "SANDBOX" if cfg.sandbox_mode else ("CUSTOM OUT" if custom_target else "LIVE")
     log(f"=== Starting {mode_tag} build ===")
     log(f"Base romfs/  : {cfg.romfs_dir}")
     log(f"Target mods/ : {cfg.target_mods_dir}")
 
-    if not cfg.sandbox_mode:
+    if (not cfg.sandbox_mode) and (not custom_target):
         cfg.restore_bars_originals(log=log)
 
     char_src = opts.char_path
@@ -595,7 +613,7 @@ def run_build(
             f"Visual/Model mods: {visual_rstb_count}) + Mals/UI headroom"
         )
 
-        if (not cfg.sandbox_mode) and rando_src and cfg.live_mods_dir and cfg.backup_dir:
+        if (not cfg.sandbox_mode) and (not custom_target) and rando_src and cfg.live_mods_dir and cfg.backup_dir:
             from oot_rando.randomizer.randomizer_services import is_randomizer_seed
             os.makedirs(cfg.backup_dir, exist_ok=True)
             for entry_name in sorted(os.listdir(cfg.live_mods_dir)):

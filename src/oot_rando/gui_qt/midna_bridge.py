@@ -213,8 +213,14 @@ def run_with_midna_bridge(
             elif prev_backup.exists():
                 shutil.rmtree(prev_backup, ignore_errors=True)
 
+    is_active_target = (
+        isinstance(result, dict)
+        and bool(result.get("id"))
+        and result.get("id") == getattr(party_library, "active_id", None)
+        and bool(result.get("mods"))
+    )
     restored_target_merged = False
-    if isinstance(result, dict) and result.get("id") and result.get("mods"):
+    if is_active_target:
         try:
             restored_target_merged = restore_party_merged_mod(party_library, result)
         except Exception:
@@ -233,7 +239,9 @@ def run_with_midna_bridge(
 
     switch_note = ""
     if notes:
-        if restored_target_merged and not staged_moves:
+        if not is_active_target:
+            switch_note = "; ".join(notes) + "."
+        elif restored_target_merged and not staged_moves:
             switch_note = "; ".join(notes) + ". You can start the game."
         else:
             midna_label = "Midna" + chr(39) + "s Devotion"
