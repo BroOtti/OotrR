@@ -2036,31 +2036,44 @@ class MainWindow(QMainWindow):
         rstate = read_randomizer_state()
         parties_enabled = bool(rstate.get("parties_enabled", False))
         saved_root = str(rstate.get("parties_root") or "").strip()
-        roots: List[Path] = []
+        cand_roots: List[Path] = []
         try:
             from oot_rando.gui_qt.state import discover_parties_root
             disc = discover_parties_root(saved_root)
-            if disc and (Path(disc) / "library.json").is_file():
-                roots.append(Path(disc))
+            if disc:
+                cand_roots.append(Path(disc))
         except Exception:
             pass
-        if saved_root and (Path(saved_root) / "library.json").is_file() and Path(saved_root) not in roots:
-            roots.append(Path(saved_root))
+        if saved_root:
+            cand_roots.append(Path(saved_root))
         try:
             from oot_rando.paths import data_dir
-            dd_p = data_dir() / "Parties"
-            if (dd_p / "library.json").is_file() and dd_p not in roots:
-                roots.append(dd_p)
+            dd = Path(data_dir())
+            cand_roots.append(dd / "Parties")
+            cand_roots.append(dd / "parties")
         except Exception:
             pass
+        roots: List[Path] = []
+        seen_roots = set()
+        for cr in cand_roots:
+            try:
+                if cr.is_dir():
+                    rk = _norm_path_key(str(cr))
+                    if rk not in seen_roots:
+                        seen_roots.add(rk)
+                        roots.append(cr)
+            except Exception:
+                continue
         for r_idx, root in enumerate(roots):
             is_primary = (r_idx == 0)
             active_id = ""
-            try:
-                lib_data = json.loads((root / "library.json").read_text(encoding="utf-8"))
-                active_id = str(lib_data.get("active") or "") if parties_enabled and is_primary else ""
-            except Exception:
-                active_id = ""
+            lib_file = root / "library.json"
+            if lib_file.is_file():
+                try:
+                    lib_data = json.loads(lib_file.read_text(encoding="utf-8"))
+                    active_id = str(lib_data.get("active") or "") if (parties_enabled and is_primary) else ""
+                except Exception:
+                    active_id = ""
             for pjson in sorted(root.glob("*/party.json")):
                 try:
                     pdata = json.loads(pjson.read_text(encoding="utf-8"))
