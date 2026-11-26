@@ -52,6 +52,11 @@ class TestBottleSyncAndMultiMonitor(unittest.TestCase):
         self.assertEqual(resolve_bottle_count(snap_d, counts, Counter(), starting_bottles=3, collected_bottles=0), 4)
 
     def test_overlay_model_and_two_line_songs_keys_canvas(self):
+        import hashlib
+        from unittest import mock
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QColor, QPainter
+
         canvas = game_overlay_qt._HudCanvas()
         sample_keys = [
             ("Forest Temple", (0, 5), False),
@@ -61,21 +66,51 @@ class TestBottleSyncAndMultiMonitor(unittest.TestCase):
             ("Spirit Temple", (0, 5), False),
             ("Bottom of the Well", (0, 3), None),
             ("Gerudo Training Ground", (0, 9), None),
-            ("Ganon\x27s Castle", (0, 2), False),
+            ("Ganon's Castle", (0, 2), False),
         ]
-        renders = {}
+
+        # Probe whether the current Qt offscreen platform renders font glyphs.
+        probe = QImage(32, 32, QImage.Format.Format_ARGB32_Premultiplied)
+        probe.fill(0)
+        pp = QPainter(probe)
+        pp.setPen(QColor("#ffffff"))
+        pp.drawText(probe.rect(), Qt.AlignmentFlag.AlignCenter, "5")
+        pp.end()
+        offscreen_has_fonts = any(bytes(probe.constBits()))
+
+        drawn_texts = {}
+        render_digests = {}
         for n in (0, 1, 3, 4, 5):
             model = game_overlay.overlay_model({"Bottle": n} if n else {}, {"Bottle"}, {"Bottle"}, [], {}, sample_keys)
             self.assertEqual(model.get("bottle_count"), n)
+            bottle_cell = next(c for row in model["cells"] for c in row if c.get("item") == "Bottle")
+            self.assertEqual(bottle_cell.get("level"), n)
+            self.assertEqual(bottle_cell.get("levels"), 5)
+            self.assertEqual(bottle_cell.get("state"), "owned" if n else "missing")
+
             canvas.set_data(model, 1.2, canvas.search_dirs)
             img = QImage(canvas.size(), QImage.Format.Format_ARGB32_Premultiplied)
             img.fill(0)
-            canvas.render(img)
-            renders[n] = bytes(img.constBits())
-        self.assertNotEqual(renders[0], renders[1])
-        self.assertNotEqual(renders[1], renders[3])
-        self.assertNotEqual(renders[3], renders[4])
-        self.assertNotEqual(renders[4], renders[5])
+            captured = []
+
+            class _SpyPainter(QPainter):
+                def drawText(self, *args, **kwargs):
+                    if args and isinstance(args[-1], str):
+                        captured.append(args[-1])
+                    return super().drawText(*args, **kwargs)
+
+            with mock.patch.object(game_overlay_qt, "QPainter", _SpyPainter):
+                canvas.render(img)
+            drawn_texts[n] = captured
+            render_digests[n] = hashlib.sha256(bytes(img.constBits())).hexdigest()
+
+        self.assertNotEqual(render_digests[0], render_digests[1])
+        for n in (1, 3, 4, 5):
+            self.assertIn(str(n), drawn_texts[n])
+        if offscreen_has_fonts:
+            self.assertNotEqual(render_digests[1], render_digests[3])
+            self.assertNotEqual(render_digests[3], render_digests[4])
+            self.assertNotEqual(render_digests[4], render_digests[5])
 
     def test_multimonitor_clamping_and_single_monitor_button(self):
         hud = game_overlay_qt.QtGameHud(None, None)
