@@ -1,0 +1,92 @@
+name: Build Linux & Windows Executables
+
+on:
+  push:
+    branches:
+      - wayland-native-qt
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install fish shell
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fish
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies and PyInstaller
+        shell: fish
+        run: |
+          python -m pip install --upgrade pip
+          if test -f pyproject.toml
+              pip install .
+          else if test -f requirements.txt
+              pip install -r requirements.txt
+          end
+          pip install pyinstaller PySide6
+
+      - name: Build Linux executable
+        shell: fish
+        run: |
+          set -gx PYTHONPATH src
+          pyinstaller --noconfirm --clean --onefile --name OotrR-Wayland-Qt-linux --paths src src/oot_rando/__main__.py
+
+      - name: Upload Linux executable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OotrR-Wayland-Qt-linux
+          path: dist/OotrR-Wayland-Qt-linux
+
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install fish shell on Windows
+        shell: pwsh
+        run: |
+          winget install --id Fish.Fish -e --source winget --accept-package-agreements --accept-source-agreements
+          $fishBin = "C:\Program Filesishin"
+          if (Test-Path $fishBin) {
+            Add-Content -Path $env:GITHUB_PATH -Value $fishBin
+          }
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies and PyInstaller
+        shell: fish
+        run: |
+          python -m pip install --upgrade pip
+          if test -f pyproject.toml
+              pip install .
+          else if test -f requirements.txt
+              pip install -r requirements.txt
+          end
+          pip install pyinstaller PySide6
+
+      - name: Build Windows executable
+        shell: fish
+        run: |
+          set -gx PYTHONPATH src
+          pyinstaller --noconfirm --clean --onefile --windowed --name OotrR-Wayland-Qt-windows --paths src src/oot_rando/__main__.py
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OotrR-Wayland-Qt-windows-exe
+          path: dist/OotrR-Wayland-Qt-windows.exe
