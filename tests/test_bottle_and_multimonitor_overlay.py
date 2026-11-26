@@ -69,14 +69,18 @@ class TestBottleSyncAndMultiMonitor(unittest.TestCase):
             ("Ganon's Castle", (0, 2), False),
         ]
 
-        # Probe whether the current Qt offscreen platform renders font glyphs.
-        probe = QImage(32, 32, QImage.Format.Format_ARGB32_Premultiplied)
-        probe.fill(0)
-        pp = QPainter(probe)
-        pp.setPen(QColor("#ffffff"))
-        pp.drawText(probe.rect(), Qt.AlignmentFlag.AlignCenter, "5")
-        pp.end()
-        offscreen_has_fonts = any(bytes(probe.constBits()))
+        # Probe whether the current Qt offscreen platform renders distinct digit glyphs
+        # (Windows offscreen can emit identical fallback tofu boxes for every character).
+        def _probe_glyph(ch: str) -> bytes:
+            im = QImage(32, 32, QImage.Format.Format_ARGB32_Premultiplied)
+            im.fill(0)
+            pp = QPainter(im)
+            pp.setPen(QColor("#ffffff"))
+            pp.drawText(im.rect(), Qt.AlignmentFlag.AlignCenter, ch)
+            pp.end()
+            return bytes(im.constBits())
+
+        offscreen_has_fonts = _probe_glyph("1") != _probe_glyph("3")
 
         drawn_texts = {}
         render_digests = {}
