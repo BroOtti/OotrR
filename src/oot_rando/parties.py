@@ -349,18 +349,50 @@ class PartyLibrary:
 
     @_operation
     def refresh(self, ap_address=None):
-        """Store the active installation before switching. Old revisions remain recoverable."""
+        """Store the active installation before switching, quarantining foreign saves."""
         self._closed()
         if not self.active_id:
             return None
         party = self.get(self.active_id)
-        mods, saves = self._targets(party['mods'], party['saves'])
-        seed = mods / party['mod_name']
+        mods, saves = self._targets(party["mods"], party["saves"])
+        seed = mods / party["mod_name"]
         manifest, _ = read_artifact(seed)
-        if manifest['seed_id'] != party['seed_id']:
-            raise ValueError('The installed seed changed outside My Games. Restore it before switching.')
+        if manifest["seed_id"] != party["seed_id"]:
+            raise ValueError("The installed seed changed outside My Games. Restore it before switching.")
+        if saves.is_dir() and (seed / "tracking.json").is_file():
+            try:
+                from oot_rando.tracker.save_reader import load_snapshot
+                raw_t = json.loads((seed / "tracking.json").read_text(encoding="utf-8"))
+                t_meta = raw_t.get("tracker") if isinstance(raw_t.get("tracker"), dict) else raw_t
+                marker = int(t_meta["seed_marker"]) if t_meta.get("seed_marker") is not None else None
+            except Exception:
+                marker = None
+            if marker is not None:
+                q_root = None
+                for slot_dir in list(saves.glob("slot_*")):
+                    sav = slot_dir / "progress.sav"
+                    if not sav.is_file():
+                        continue
+                    try:
+                        matched = load_snapshot(sav).get("bool", {}).get(marker) is True
+                    except Exception:
+                        matched = True
+                    if not matched:
+                        if q_root is None:
+                            q_root = self.root / ".quarantined_saves" / (party["id"][:8] + "-" + uuid.uuid4().hex[:8])
+                            q_root.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(slot_dir), str(q_root / slot_dir.name))
+        addr_changed = ap_address is not None and ap_address != party.get("ap_address")
         if ap_address is not None:
-            party['ap_address'] = ap_address
+            party["ap_address"] = ap_address
+        cur_bundle = self.bundle(party)
+        cur_saves = cur_bundle / "save"
+        live_hashes = _hashes(saves) if saves.is_dir() else {}
+        snap_hashes = _hashes(cur_saves) if cur_saves.is_dir() else {}
+        if live_hashes == snap_hashes and (cur_bundle / "seed").is_dir():
+            if addr_changed:
+                _write(self.folder(party["id"]) / "party.json", party)
+            return party
         return self._snapshot(party, seed, saves)
 
     @_operation

@@ -173,6 +173,7 @@ def _select_party_save(saves_dir, seed_marker=None):
                     continue
                 if isinstance(snap, dict) and snap.get("bool", {}).get(marker_int) is True:
                     return sav, (mt_ns, sz), snap
+            return None, None, None
     mt_ns, sz, sav = candidates[0]
     return sav, (mt_ns, sz), None
 
@@ -358,6 +359,7 @@ def summarize_party_save(seed_dir, saves_dir):
 
     result = {
         "started": True,
+        "saved_mtime_ns": mt_ns,
         "slot": sav.parent.name,
         "hearts": hearts,
         "skulltulas": skulltulas,

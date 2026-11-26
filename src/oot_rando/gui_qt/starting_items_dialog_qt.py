@@ -1,7 +1,7 @@
 # Categorized Starting Items pop-out dialog for start_inventory_from_pool.
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -12,7 +12,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
-    QSpinBox,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -21,7 +20,12 @@ from PySide6.QtWidgets import (
 from oot_rando.gui_qt.theme_qt import COLORS, FontsQt, build_shell_stylesheet
 from oot_rando.logic import rando_options
 
-ITEM_CATEGORIES: List[Tuple[str, List[Tuple[str, int]]]] = [
+DISPLAY_LABELS: Dict[str, str] = {
+    "Stone of Agony": "Echo Gem",
+    "Lens of Truth": "Goggles of Truth",
+}
+
+ITEM_CATEGORIES: List[Tuple[str, List[Tuple[str, object]]]] = [
     ("Weapons & Gear", [
         ("Kokiri Sword", 1),
         ("Biggoron Sword", 1),
@@ -35,16 +39,19 @@ ITEM_CATEGORIES: List[Tuple[str, List[Tuple[str, int]]]] = [
         ("Zeldas Letter", 1),
     ]),
     ("Items & Magic", [
+        ("__HEADER__", "Progressive & Stackable"),
         ("Slingshot", 3),
         ("Bow", 3),
-        ("Boomerang", 1),
-        ("Progressive Hookshot", 2),
-        ("Megaton Hammer", 1),
-        ("Lens of Truth", 1),
         ("Bomb Bag", 3),
         ("Bombchus (10)", 5),
+        ("Progressive Hookshot", 2),
         ("Ocarina", 2),
         ("Magic Meter", 2),
+        ("__HEADER__", "Equipment"),
+        ("Boomerang", 1),
+        ("Megaton Hammer", 1),
+        ("Lens of Truth", 1),
+        ("__HEADER__", "Magic & Arrows"),
         ("Fire Arrows", 1),
         ("Ice Arrows", 1),
         ("Light Arrows", 1),
@@ -53,15 +60,17 @@ ITEM_CATEGORIES: List[Tuple[str, List[Tuple[str, int]]]] = [
         ("Nayrus Love", 1),
     ]),
     ("Upgrades & Bottles", [
+        ("__HEADER__", "Capacity & Upgrades"),
         ("Progressive Strength Upgrade", 3),
         ("Progressive Scale", 2),
         ("Progressive Wallet", 3),
         ("Deku Nut Capacity", 2),
         ("Deku Stick Capacity", 2),
-        ("Bottle", 4),
-        ("Bottle with Milk", 4),
+        ("__HEADER__", "Bottles"),
+        ("Bottle", 5),
+        ("__HEADER__", "Hearts & Tokens"),
         ("Heart Container", 17),
-        ("Piece of Heart", 36),
+        ("Piece of Heart", 8),
         ("Gold Skulltula Token", 100),
     ]),
     ("Stones & Medallions", [
@@ -78,12 +87,14 @@ ITEM_CATEGORIES: List[Tuple[str, List[Tuple[str, int]]]] = [
         ("Shadow Medallion", 1),
     ]),
     ("Songs", [
+        ("__HEADER__", "Standard Songs"),
         ("Zeldas Lullaby", 1),
         ("Eponas Song", 1),
         ("Sarias Song", 1),
         ("Suns Song", 1),
         ("Song of Time", 1),
         ("Song of Storms", 1),
+        ("__HEADER__", "Warp Songs"),
         ("Minuet of Forest", 1),
         ("Bolero of Fire", 1),
         ("Serenade of Water", 1),
@@ -94,12 +105,86 @@ ITEM_CATEGORIES: List[Tuple[str, List[Tuple[str, int]]]] = [
 ]
 
 
+class _CountStepper(QFrame):
+    valueChanged = Signal(int)
+
+    def __init__(self, max_val: int, initial: int = 0, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._max = max(1, int(max_val))
+        self._val = max(0, min(int(initial), self._max))
+        self.setFixedSize(92, 28)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.minus_btn = QPushButton("−", self)
+        self.minus_btn.setFixedSize(26, 26)
+        self.minus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.minus_btn.clicked.connect(self._dec)
+
+        self.val_lbl = QLabel(self)
+        self.val_lbl.setFixedSize(38, 26)
+        self.val_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        self.plus_btn = QPushButton("+", self)
+        self.plus_btn.setFixedSize(26, 26)
+        self.plus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.plus_btn.clicked.connect(self._inc)
+
+        lay.addWidget(self.minus_btn)
+        lay.addWidget(self.val_lbl)
+        lay.addWidget(self.plus_btn)
+        self._sync_ui()
+
+    def value(self) -> int:
+        return self._val
+
+    def setValue(self, val: int) -> None:
+        clamped = max(0, min(int(val), self._max))
+        if clamped == self._val:
+            return
+        self._val = clamped
+        self._sync_ui()
+        self.valueChanged.emit(self._val)
+
+    def _dec(self) -> None:
+        self.setValue(self._val - 1)
+
+    def _inc(self) -> None:
+        self.setValue(self._val + 1)
+
+    def _sync_ui(self) -> None:
+        active = self._val > 0
+        border = COLORS["green"] if active else COLORS["line_strong"]
+        bg = COLORS["green_soft"] if active else COLORS["field"]
+        fg = COLORS["text"] if active else COLORS["muted"]
+        self.setStyleSheet(
+            "QFrame { background-color: " + bg + "; border: 1px solid " + border + "; border-radius: 6px; }"
+        )
+        btn_style = (
+            "QPushButton { background: transparent; border: none; font-weight: 700; font-size: 11pt; color: " + COLORS["text"] + "; padding: 0px; }"
+            "QPushButton:hover { background-color: " + COLORS["field_hover"] + "; }"
+            "QPushButton:disabled { color: " + COLORS["line_strong"] + "; }"
+        )
+        self.minus_btn.setStyleSheet(btn_style)
+        self.plus_btn.setStyleSheet(btn_style)
+        self.val_lbl.setStyleSheet(
+            "border-left: 1px solid " + COLORS["line"] + "; border-right: 1px solid " + COLORS["line"] + "; "
+            "border-top: none; border-bottom: none; border-radius: 0px; "
+            "font-size: 9.5pt; font-weight: " + ("700" if active else "500") + "; color: " + fg + ";"
+        )
+        self.val_lbl.setText(str(self._val))
+        self.minus_btn.setEnabled(self._val > 0)
+        self.plus_btn.setEnabled(self._val < self._max)
+
+
 class StartingItemsDialog(QDialog):
     def __init__(self, initial: Optional[Dict[str, int]] = None, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Starting Inventory")
-        self.resize(740, 560)
-        self.setMinimumSize(620, 460)
+        self.resize(760, 580)
+        self.setMinimumSize(640, 480)
         self.setObjectName("ShellContent")
 
         fonts = FontsQt()
@@ -112,7 +197,8 @@ class StartingItemsDialog(QDialog):
         self.setStyleSheet(build_shell_stylesheet(fonts) + chr(10) + extra_qss)
 
         self._initial: Dict[str, int] = dict(initial or {})
-        self._controls: Dict[str, Tuple[str, QWidget, QWidget]] = {}
+        self._controls: Dict[str, Tuple[str, QWidget, QWidget, str]] = {}
+        self._section_headers: List[QLabel] = []
 
         root = QVBoxLayout(self)
         root.setContentsMargins(20, 18, 20, 16)
@@ -155,38 +241,52 @@ class StartingItemsDialog(QDialog):
             page = QWidget(scroll)
             page.setStyleSheet("background: " + COLORS["surface"] + ";")
             grid = QGridLayout(page)
-            grid.setContentsMargins(16, 14, 16, 14)
-            grid.setHorizontalSpacing(18)
-            grid.setVerticalSpacing(8)
+            grid.setContentsMargins(18, 14, 18, 14)
+            grid.setHorizontalSpacing(22)
+            grid.setVerticalSpacing(6)
             grid.setColumnStretch(0, 1)
             grid.setColumnStretch(1, 1)
 
             row_i = 0
             col_i = 0
             for item_name, max_cnt in entries:
+                if item_name == "__HEADER__":
+                    if col_i != 0:
+                        col_i = 0
+                        row_i += 1
+                    sec = QLabel(str(max_cnt).upper(), page)
+                    sec.setObjectName("FieldLabel")
+                    sec.setStyleSheet(
+                        "padding-top: " + ("10px" if row_i > 0 else "2px") + "; padding-bottom: 4px; "
+                        "border-bottom: 1px solid " + COLORS["line"] + "; color: " + COLORS["muted"] + ";"
+                    )
+                    grid.addWidget(sec, row_i, 0, 1, 2)
+                    self._section_headers.append(sec)
+                    row_i += 1
+                    continue
+
                 if item_name not in allowed:
                     continue
+                display_name = DISPLAY_LABELS.get(item_name, item_name)
                 val = int(self._initial.get(item_name, 0))
                 cell = QWidget(page)
                 c_lay = QHBoxLayout(cell)
-                c_lay.setContentsMargins(4, 2, 4, 2)
-                c_lay.setSpacing(8)
-                if max_cnt <= 1:
-                    cb = QCheckBox(item_name, cell)
+                c_lay.setContentsMargins(2, 3, 2, 3)
+                c_lay.setSpacing(10)
+                max_n = int(max_cnt)
+                if max_n <= 1:
+                    cb = QCheckBox(display_name, cell)
                     cb.setChecked(val > 0)
                     cb.toggled.connect(self._update_summary)
                     c_lay.addWidget(cb, 1)
-                    self._controls[item_name] = ("bool", cb, cell)
+                    self._controls[item_name] = ("bool", cb, cell, display_name)
                 else:
-                    lbl = QLabel(item_name, cell)
-                    spin = QSpinBox(cell)
-                    spin.setRange(0, min(max_cnt, rando_options.MAX_START_COUNT))
-                    spin.setValue(max(0, min(val, max_cnt)))
-                    spin.setFixedWidth(68)
-                    spin.valueChanged.connect(self._update_summary)
+                    lbl = QLabel(display_name, cell)
+                    stepper = _CountStepper(min(max_n, rando_options.MAX_START_COUNT), val, cell)
+                    stepper.valueChanged.connect(self._update_summary)
                     c_lay.addWidget(lbl, 1)
-                    c_lay.addWidget(spin)
-                    self._controls[item_name] = ("int", spin, cell)
+                    c_lay.addWidget(stepper)
+                    self._controls[item_name] = ("int", stepper, cell, display_name)
 
                 grid.addWidget(cell, row_i, col_i)
                 col_i += 1
@@ -196,7 +296,7 @@ class StartingItemsDialog(QDialog):
 
             grid.setRowStretch(row_i + 1, 1)
             scroll.setWidget(page)
-            self.tabs.addTab(scroll, cat_name.replace('&', '&&'))
+            self.tabs.addTab(scroll, cat_name.replace("&", "&&"))
 
         self.summary_lbl = QLabel("", self)
         self.summary_lbl.setObjectName("SmallLabel")
@@ -222,11 +322,14 @@ class StartingItemsDialog(QDialog):
 
     def _apply_filter(self, text: str) -> None:
         q = text.strip().casefold()
-        for item_name, (_kind, _ctrl, cell) in self._controls.items():
-            cell.setVisible(not q or q in item_name.casefold())
+        for sec in self._section_headers:
+            sec.setVisible(not q)
+        for item_name, (_kind, _ctrl, cell, display_name) in self._controls.items():
+            matched = not q or q in item_name.casefold() or q in display_name.casefold()
+            cell.setVisible(matched)
 
     def _clear_all(self) -> None:
-        for _item_name, (kind, ctrl, _cell) in self._controls.items():
+        for _item_name, (kind, ctrl, _cell, _disp) in self._controls.items():
             if kind == "bool":
                 ctrl.setChecked(False)
             else:
@@ -235,7 +338,7 @@ class StartingItemsDialog(QDialog):
 
     def selected_items(self) -> Dict[str, int]:
         out: Dict[str, int] = {}
-        for item_name, (kind, ctrl, _cell) in self._controls.items():
+        for item_name, (kind, ctrl, _cell, _disp) in self._controls.items():
             if kind == "bool":
                 if ctrl.isChecked():
                     out[item_name] = 1
@@ -250,4 +353,5 @@ class StartingItemsDialog(QDialog):
         if not items:
             self.summary_lbl.setText("Selected: None")
         else:
-            self.summary_lbl.setText("Selected (" + str(len(items)) + "): " + rando_options.format_items(items))
+            shown = {DISPLAY_LABELS.get(k, k): v for k, v in items.items()}
+            self.summary_lbl.setText("Selected (" + str(len(items)) + "): " + rando_options.format_items(shown))

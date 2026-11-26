@@ -193,16 +193,29 @@ class _PresetCard(QFrame):
 class _GenerateThread(QThread):
     progress = Signal(str)
     finished_ok = Signal(str)
+    finished_party = Signal(dict, str, str)
     finished_err = Signal(str)
 
-    def __init__(self, nup: Path, mods: Path, settings: Settings, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        nup: Path,
+        mods: Path,
+        settings: Settings,
+        party_job: Optional[Callable[[Callable[[str], None]], Any]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self._nup = nup
         self._mods = mods
         self._settings = settings
+        self._party_job = party_job
 
     def run(self) -> None:
         try:
+            if self._party_job is not None:
+                party, seed_dir, note = self._party_job(lambda msg: self.progress.emit(str(msg)))
+                self.finished_party.emit(party, str(seed_dir), str(note or ""))
+                return
             from oot_rando.gui.generation_worker import generate_isolated
             self.progress.emit("Running upfront preflight checks…")
             randomizer_services.preflight_plain_generation(
@@ -229,10 +242,22 @@ class _GenerateThread(QThread):
 
 class NewSeedPageQt(QWidget):
     seed_generated = Signal(str)
+    party_generated = Signal(dict, str, str)
 
-    def __init__(self, state: QtAppState, parent: Optional[QWidget] = None) -> None:
+    def __init__(
+        self,
+        state: QtAppState,
+        *,
+        parties_page: Any = None,
+        get_midna_window: Optional[Callable[[], Any]] = None,
+        on_pause_services: Optional[Callable[[], None]] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
         super().__init__(parent)
         self.state = state
+        self._parties_page = parties_page
+        self._get_midna_window = get_midna_window
+        self._on_pause_services = on_pause_services
         self._worker: Optional[_GenerateThread] = None
         self._updating = False
 
@@ -441,6 +466,12 @@ class NewSeedPageQt(QWidget):
             cb.setChecked(True)
             self._skip_cbs[key] = cb
             q_lay.addWidget(cb)
+        self.turbo_qol_cb = QCheckBox("Turbo A: hold A in a dialogue", qol_card)
+        self.turbo_qol_cb.setToolTip("While the app is open, holding A advances dialogue rapidly and pressing X skips cutscenes.")
+        self.turbo_qol_cb.setChecked(self.state.turbo_enabled)
+        self.turbo_qol_cb.toggled.connect(self.state.set_turbo_enabled)
+        self.state.state_changed.connect(self._sync_turbo_qol)
+        q_lay.addWidget(self.turbo_qol_cb)
         parent_lay.addWidget(qol_card)
 
     def _add_option_row(self, parent_lay: QVBoxLayout, card: QWidget, opt: Any) -> None:
@@ -701,15 +732,56 @@ class NewSeedPageQt(QWidget):
             QMessageBox.warning(self, "Invalid settings", str(exc))
             return
 
+        party_job = None
+        pp = self._parties_page
+        if pp is not None and getattr(pp, "_parties_enabled", False) and getattr(pp, "party_library", None) is not None:
+            from PySide6.QtWidgets import QInputDialog
+            from oot_rando.gui_qt.midna_bridge import generate_for_party
+            from oot_rando.tracker.auto_tracker import resolve_party_save_root
+
+            party_name, ok = QInputDialog.getText(self, "New party", "Party name:", text=settings.seed)
+            if not ok or not party_name.strip():
+                return
+            party_name = party_name.strip()
+            if self._on_pause_services is not None:
+                try:
+                    self._on_pause_services()
+                except Exception:
+                    pass
+            saves_root = resolve_party_save_root(None, self.state.mods, None)
+            lib = pp.party_library
+            ap_addr = self.state.ap_address
+            out_addr = ap_addr if self.state.party_context else None
+            midna_win = self._get_midna_window() if self._get_midna_window is not None else None
+            nup_p = Path(self.state.nup)
+            mods_p = Path(self.state.mods)
+
+            def _party_job(progress):
+                return generate_for_party(
+                    lib,
+                    party_name,
+                    nup_p,
+                    mods_p,
+                    saves_root,
+                    settings,
+                    progress,
+                    ap_address=ap_addr,
+                    outgoing_address=out_addr,
+                    midna_window=midna_win,
+                )
+
+            party_job = _party_job
+
         self.log_box.clear()
         self.log_box.show()
         self.gen_btn.setEnabled(False)
         self.state.busy_changed.emit(True)
         self.state.status_changed.emit("Generating seed " + settings.seed + "…")
 
-        self._worker = _GenerateThread(Path(self.state.nup), Path(self.state.mods), settings, self)
+        self._worker = _GenerateThread(Path(self.state.nup), Path(self.state.mods), settings, party_job=party_job, parent=self)
         self._worker.progress.connect(self._on_generate_progress)
         self._worker.finished_ok.connect(self._on_generate_ok)
+        self._worker.finished_party.connect(self._on_generate_party_ok)
         self._worker.finished_err.connect(self._on_generate_err)
         self._worker.start()
 
@@ -727,9 +799,21 @@ class NewSeedPageQt(QWidget):
         self.state.status_changed.emit("Seed generated and installed.")
         self.seed_generated.emit(installed_dir)
 
+    def _on_generate_party_ok(self, party: dict, seed_dir: str, note: str) -> None:
+        self.state.busy_changed.emit(False)
+        self.gen_btn.setEnabled(True)
+        self.log_box.appendPlainText("Done! Party ready: " + str(party.get("name", "")))
+        self.party_generated.emit(party, seed_dir, note)
+
     def _on_generate_err(self, message: str) -> None:
         self.state.busy_changed.emit(False)
         self.gen_btn.setEnabled(True)
         self.log_box.appendPlainText("Error: " + message)
         self.state.status_changed.emit("Generation failed.")
         QMessageBox.warning(self, "Generation failed", message)
+
+    def _sync_turbo_qol(self) -> None:
+        if hasattr(self, "turbo_qol_cb"):
+            self.turbo_qol_cb.blockSignals(True)
+            self.turbo_qol_cb.setChecked(self.state.turbo_enabled)
+            self.turbo_qol_cb.blockSignals(False)

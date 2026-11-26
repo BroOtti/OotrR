@@ -144,6 +144,8 @@ class TrackerPageQt(QWidget):
         self._last_signature: Any = None
         self._zone_open: Dict[str, bool] = {}
         self._popout: Optional[_TrackerPopoutDialog] = None
+        self._hud: Any = None
+        self._last_hud_sig: Any = None
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
@@ -165,7 +167,7 @@ class TrackerPageQt(QWidget):
         change_btn.clicked.connect(self._on_open_setup)
         bar.addWidget(change_btn)
 
-        hud_btn = QPushButton("In-game overlay", self)
+        self.hud_btn = hud_btn = QPushButton("In-game overlay", self)
         hud_btn.setObjectName("LinkButton")
         hud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         hud_btn.clicked.connect(self._toggle_hud)
@@ -361,6 +363,8 @@ class TrackerPageQt(QWidget):
             self.render_tracker()
             self.state.state_changed.emit()
             self.tracker_updated.emit()
+        if self._hud is not None and self._hud.enabled:
+            self._update_hud(states)
 
     def _save_expanded_zones(self) -> None:
         for i in range(self.tree.topLevelItemCount()):
@@ -524,11 +528,75 @@ class TrackerPageQt(QWidget):
             avail_count += 1
         self._popout.header_lbl.setText("Available locations (" + str(avail_count) + ")")
 
-    def _toggle_hud(self) -> None:
-        if not sys.platform.startswith("win"):
-            self.hud_status_lbl.setText(
-                "In-game Win32 HUD is Windows-only; use Pop-out window on Linux/Wayland."
-            )
-            self._toggle_popout()
+    def _update_hud(self, states: Optional[Dict[str, Dict[str, Any]]] = None) -> None:
+        if self._hud is None:
             return
-        self.hud_status_lbl.setText("Use Pop-out window for the Qt tracker overlay.")
+        from oot_rando.tracker import game_overlay
+        tracker = self.state.tracker
+        if tracker is None:
+            self._hud.update_model(game_overlay.overlay_model({}, set(), set(), [], {}), live_active=False)
+            return
+        if states is None:
+            states = self.state.check_states or {chk["id"]: tracker.check_state(chk["id"]) for chk in self.state.current_checks}
+        inv, readable, tracked = tracker.inventory()
+        keys = tracker.keys()
+        hud_sig = (tuple(sorted(inv.items())), tuple(str(k) for k in keys), len(states), sum(1 for v in states.values() if v.get("completed")))
+        live_ok = bool(getattr(tracker, "live_status", ""))
+        if hud_sig != self._last_hud_sig:
+            self._last_hud_sig = hud_sig
+            model = game_overlay.overlay_model(inv, readable, tracked, self.state.current_checks, states, keys)
+            self._hud.update_model(model, live_active=live_ok)
+        extra = []
+        if self._hud.icons and getattr(self._hud.icons, "status", ""):
+            extra.append(self._hud.icons.status)
+        if live_ok:
+            extra.append("real time: " + str(tracker.live_status))
+        self.hud_status_lbl.setText(" · ".join([self._hud.status] + extra))
+
+    def _on_hud_closed(self) -> None:
+        self.hud_btn.setText("In-game overlay")
+        self._poll_timer.setInterval(2000)
+        self.hud_status_lbl.setText("Overlay hidden")
+
+    def close_overlays(self) -> None:
+        if self._hud is not None:
+            if self._hud.enabled:
+                self._hud.toggle()
+            self._hud.close()
+        if self._popout is not None:
+            self._popout.close()
+
+    def _toggle_hud(self) -> None:
+        from oot_rando.gui_qt.game_overlay_qt import _HUD_PIXMAP_CACHE, QtGameHud
+        from oot_rando.paths import state_dir
+        from oot_rando.pc_port import is_port_folder
+        from oot_rando.tracker import game_overlay
+        if self._hud is None:
+            self._hud = QtGameHud(self.state, self.fonts)
+            self._hud.closed_hud.connect(self._on_hud_closed)
+            port = None
+            if self.state.mods:
+                mp = Path(self.state.mods)
+                cand = mp.parent if mp.name.lower() == "mods" else mp
+                if is_port_folder(cand):
+                    port = cand
+            romfs = (port / "romfs") if port else None
+            icons = game_overlay.IconCache(state_dir() / "icons", romfs, self.state.nup or None)
+            self._hud.icons = icons
+            done_flag = [False]
+            icons.ensure(done=lambda: done_flag.__setitem__(0, True))
+            def _check_icons():
+                if done_flag[0]:
+                    _HUD_PIXMAP_CACHE.clear()
+                    self._last_hud_sig = None
+                    self._update_hud()
+                elif getattr(icons, "_thread", None) and icons._thread.is_alive():
+                    QTimer.singleShot(350, _check_icons)
+            QTimer.singleShot(350, _check_icons)
+        active = self._hud.toggle()
+        self.hud_btn.setText("Hide overlay" if active else "In-game overlay")
+        self._poll_timer.setInterval(500 if active else 2000)
+        self._last_hud_sig = None
+        self._update_hud()
+        if not active:
+            self.hud_status_lbl.setText("Overlay hidden")

@@ -121,14 +121,21 @@ class RandomizerWindow(QMainWindow):
         self._pages: Dict[str, Tuple[QWidget, str, str]] = {}
         self._midna_window = None
         self._midna_theme_id = "mozencaz"
+        self._turbo: Any = None
 
         self.state.mods_dir_changed.connect(self._on_mods_dir_changed)
         self.state.status_changed.connect(self._status_lbl.setText)
         self.state.busy_changed.connect(self._on_busy_changed)
+        self.state.turbo_toggled.connect(self._on_turbo_toggled)
+        self._turbo_timer = QTimer(self)
+        self._turbo_timer.setInterval(1500)
+        self._turbo_timer.timeout.connect(self._sync_turbo_status)
+        self._turbo_timer.start()
 
         self._register_pages()
         self.show_page("home")
         QTimer.singleShot(80, self._restore_last_artifact)
+        QTimer.singleShot(140, self._start_turbo)
 
     def _add_page(self, key: str, nav: str, title: str, subtitle: str, widget: QWidget) -> None:
         self.stack.addWidget(widget)
@@ -138,11 +145,11 @@ class RandomizerWindow(QMainWindow):
     def _load_midna_icon(self) -> Optional[QPixmap]:
         try:
             from oot_rando.midnas_devotion.launcher import resolve_asset
-            icon_path = resolve_asset("midna_icon.png")
+            icon_path = resolve_asset("icon.png")
             if icon_path and Path(icon_path).is_file():
                 pm = QPixmap(str(icon_path))
                 if not pm.isNull():
-                    return pm.scaled(20, 20, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                    return pm.scaled(18, 18, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         except Exception:
             pass
         return None
@@ -177,13 +184,22 @@ class RandomizerWindow(QMainWindow):
         self.parties_page = PartiesPageQt(
             self.state,
             on_new_party=lambda: self.show_page("newseed"),
+            get_midna_window=lambda: self._midna_window,
+            on_pause_services=self._pause_party_services,
             parent=self.stack,
         )
         self.parties_page.party_activated.connect(self._on_party_activated)
         self._add_page("parties", "My Games", "My Games", "Find each adventure with its seed and its save.", self.parties_page)
 
-        self.new_seed_page = NewSeedPageQt(self.state, parent=self.stack)
+        self.new_seed_page = NewSeedPageQt(
+            self.state,
+            parties_page=self.parties_page,
+            get_midna_window=lambda: self._midna_window,
+            on_pause_services=self._pause_party_services,
+            parent=self.stack,
+        )
         self.new_seed_page.seed_generated.connect(self._on_seed_generated)
+        self.new_seed_page.party_generated.connect(self._on_party_generated)
         self._add_page("newseed", "New seed", "New seed", "Pick an adventure, then generate it.", self.new_seed_page)
 
         self.tracker_page = TrackerPageQt(
@@ -198,9 +214,13 @@ class RandomizerWindow(QMainWindow):
             self.state,
             get_full_values=lambda: dict(self.new_seed_page._full_values),
             get_open_forest=lambda: self.new_seed_page._game_cbs["open_forest"].isChecked() if "open_forest" in self.new_seed_page._game_cbs else True,
+            parties_page=self.parties_page,
+            get_midna_window=lambda: self._midna_window,
+            on_pause_services=self._pause_party_services,
             parent=self.stack,
         )
         self.multiworld_page.patch_installed.connect(self._on_seed_generated)
+        self.multiworld_page.party_generated.connect(self._on_party_generated)
         self.tracker_page.tracker_updated.connect(self.multiworld_page.push_tracker_progress)
         self._add_page("multiworld", "Multiworld", "Multiworld", "Play with friends through Archipelago. Three steps.", self.multiworld_page)
 
@@ -324,8 +344,21 @@ class RandomizerWindow(QMainWindow):
         win.set_theme_change_callback(self._on_midna_theme_changed)
         self._midna_window = win
         self._midna_theme_id = str(getattr(cfg, "effective_ui_theme", "mozencaz") or "mozencaz").strip().lower()
+        if self.state.artifact and hasattr(win, "select_seed_for_artifact"):
+            win.select_seed_for_artifact(str(self.state.artifact))
         self._midna_host_lay.addWidget(win)
         win.show()
+
+    def _pause_party_services(self) -> None:
+        try:
+            self.multiworld_page.stop_client()
+        except Exception:
+            pass
+        if self._turbo is not None:
+            try:
+                self._turbo.stop()
+            except Exception:
+                pass
 
     def _on_seed_generated(self, installed_dir: str) -> None:
         self.use_artifact(Path(installed_dir))
@@ -333,25 +366,98 @@ class RandomizerWindow(QMainWindow):
             try:
                 self._midna_window.cfg.sync_from_randomizer(self.state.mods, persist=True)
                 self._midna_window.refresh_all()
+                if self.state.artifact and hasattr(self._midna_window, "select_seed_for_artifact"):
+                    self._midna_window.select_seed_for_artifact(str(self.state.artifact))
             except Exception:
                 pass
         self.show_page("home")
 
+    def _on_party_generated(self, party: dict, seed_dir: str, note: str) -> None:
+        self.parties_page.last_switch_note = note
+        self.parties_page.render_parties()
+        self._on_party_activated(party, seed_dir)
+        self.show_page("parties")
+        msg = "Party installed: " + str(party.get("name", "")) + chr(10) + chr(10) + "Start a new save in the game."
+        if note:
+            msg = msg + chr(10) + chr(10) + note
+        QMessageBox.information(self, "Party ready", msg)
+
     def _on_party_activated(self, party: dict, seed_dir: str) -> None:
         self.use_artifact(Path(seed_dir), party=party)
-        self._status_lbl.setText("Active party: " + str(party.get("name", "")) + ". You can start the game.")
+        self._start_turbo()
+        note = getattr(self.parties_page, "last_switch_note", "") or ""
+        if note:
+            self._status_lbl.setText("Active party: " + str(party.get("name", "")) + ". " + note)
+        else:
+            self._status_lbl.setText("Active party: " + str(party.get("name", "")) + ". You can start the game.")
         if self._midna_window is not None and self.state.mods:
             try:
                 self._midna_window.cfg.sync_from_randomizer(self.state.mods, persist=True)
                 self._midna_window.refresh_all()
+                if self.state.artifact and hasattr(self._midna_window, "select_seed_for_artifact"):
+                    self._midna_window.select_seed_for_artifact(str(self.state.artifact))
+                if hasattr(self._midna_window, "set_party_banner"):
+                    self._midna_window.set_party_banner(
+                        note,
+                        show_remerge=("Apply & Build" in note),
+                        party_name=str(party.get("name", "")),
+                        stage_dir=str(self.parties_page.stage_root()),
+                    )
             except Exception:
                 pass
 
+    def _port_root_dir(self) -> Optional[Path]:
+        if not self.state.mods:
+            return None
+        from oot_rando.pc_port import is_port_folder
+        mp = Path(self.state.mods)
+        for cand in (mp.parent if mp.name.lower() == "mods" else mp, mp):
+            if is_port_folder(cand):
+                return cand
+        return mp.parent if mp.name.lower() == "mods" else None
+
+    def _start_turbo(self) -> None:
+        from oot_rando.tracker import turbo_a
+        if self._turbo is not None:
+            try:
+                self._turbo.stop()
+            except Exception:
+                pass
+        root = self._port_root_dir()
+        self._turbo = turbo_a.TurboA(root or "")
+        self._turbo.enabled = self.state.turbo_enabled
+        self._turbo.start()
+        self._sync_turbo_status()
+
+    def _on_turbo_toggled(self, enabled: bool) -> None:
+        if self._turbo is None:
+            self._start_turbo()
+            return
+        self._turbo.enabled = bool(enabled)
+        if self._turbo.running:
+            self._turbo.status = ("Turbo A on: hold A in a dialogue (events only)" if enabled else "Turbo A off") + "; press X to skip a cutscene"
+        else:
+            self._turbo.status = "Turbo A on" if enabled else "Turbo A off"
+        self._sync_turbo_status()
+
+    def _sync_turbo_status(self) -> None:
+        if self._turbo is None:
+            return
+        txt = str(self._turbo.status or "")
+        if getattr(self._turbo, "last_hold", ""):
+            txt = txt + " — last: " + str(self._turbo.last_hold)
+        if txt != self.state.turbo_status:
+            self.state.turbo_status = txt
+            self.state.state_changed.emit()
+
     def _on_mods_dir_changed(self, new_mods: str) -> None:
+        self._start_turbo()
         if self._midna_window is not None:
             try:
                 if self._midna_window.cfg.sync_from_randomizer(new_mods, persist=True):
                     self._midna_window.refresh_all()
+                if self.state.artifact and hasattr(self._midna_window, "select_seed_for_artifact"):
+                    self._midna_window.select_seed_for_artifact(str(self.state.artifact))
             except Exception:
                 pass
 
@@ -395,6 +501,21 @@ class RandomizerWindow(QMainWindow):
                 )
                 event.ignore()
                 return
+        if self._turbo is not None:
+            if getattr(self._turbo, "remapped", False) and self._turbo.game_is_running():
+                ans = QMessageBox.question(
+                    self,
+                    "Turbo A active",
+                    "The game is still running with Turbo A active. Closing now disables Turbo A until you restart the game. Close anyway?",
+                )
+                if ans != QMessageBox.StandardButton.Yes:
+                    event.ignore()
+                    return
+            try:
+                self._turbo.stop()
+            except Exception:
+                pass
+        self.tracker_page.close_overlays()
         self.multiworld_page.stop_client()
         super().closeEvent(event)
 

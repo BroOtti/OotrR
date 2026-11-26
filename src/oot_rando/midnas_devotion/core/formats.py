@@ -20,24 +20,77 @@ import zstandard as zstd
 BARS_EXTS = (".bars.zs", ".bars")
 
 
+import threading
+
+
+class _ThreadLocalDecompressor:
+    """Thread-safe wrapper giving each thread its own zstd.ZstdDecompressor C context."""
+
+    def __init__(self, dict_bytes: Optional[bytes] = None) -> None:
+        self._dict_bytes = dict_bytes
+        self._tls = threading.local()
+
+    def _instance(self) -> zstd.ZstdDecompressor:
+        inst = getattr(self._tls, "dctx", None)
+        if inst is None:
+            if self._dict_bytes is not None:
+                zdict = zstd.ZstdCompressionDict(self._dict_bytes)
+                self._tls.zdict = zdict
+                inst = zstd.ZstdDecompressor(dict_data=zdict)
+            else:
+                inst = zstd.ZstdDecompressor()
+            self._tls.dctx = inst
+        return inst
+
+    def decompress(self, data: bytes, *args, **kwargs) -> bytes:
+        return self._instance().decompress(data, *args, **kwargs)
+
+    def stream_reader(self, source, *args, **kwargs):
+        return self._instance().stream_reader(source, *args, **kwargs)
+
+
+class _ThreadLocalCompressor:
+    """Thread-safe wrapper giving each thread its own zstd.ZstdCompressor C context."""
+
+    def __init__(self, level: int = 19, dict_bytes: Optional[bytes] = None) -> None:
+        self._level = level
+        self._dict_bytes = dict_bytes
+        self._tls = threading.local()
+
+    def _instance(self) -> zstd.ZstdCompressor:
+        inst = getattr(self._tls, "cctx", None)
+        if inst is None:
+            if self._dict_bytes is not None:
+                zdict = zstd.ZstdCompressionDict(self._dict_bytes)
+                self._tls.zdict = zdict
+                inst = zstd.ZstdCompressor(level=self._level, dict_data=zdict)
+            else:
+                inst = zstd.ZstdCompressor(level=self._level)
+            self._tls.cctx = inst
+        return inst
+
+    def compress(self, data: bytes) -> bytes:
+        return self._instance().compress(data)
+
+
 class CodecBundle:
-    """Loads Longshot's ``ZsDic`` dictionaries once and provides raw, ``zs``, and ``pack`` Zstd codecs."""
+    """Loads Longshot ZsDic dictionaries once and provides thread-safe raw, zs, and pack Zstd codecs."""
 
     def __init__(self, romfs_dir: str) -> None:
-        self.dctx_raw = zstd.ZstdDecompressor()
-        self.cctx_raw = zstd.ZstdCompressor(level=19)
+        self.dctx_raw = _ThreadLocalDecompressor(None)
+        self.cctx_raw = _ThreadLocalCompressor(level=19, dict_bytes=None)
 
         zs_dic_path = os.path.join(romfs_dir, "Pack", "ZsDic.pack.zs")
         with open(zs_dic_path, "rb") as f:
             dic_sarc = oead.Sarc(self.dctx_raw.decompress(f.read()))
 
-        pack_dict = zstd.ZstdCompressionDict(bytes(dic_sarc.get_file("pack.zsdic").data))
-        zs_dict = zstd.ZstdCompressionDict(bytes(dic_sarc.get_file("zs.zsdic").data))
+        pack_bytes = bytes(dic_sarc.get_file("pack.zsdic").data)
+        zs_bytes = bytes(dic_sarc.get_file("zs.zsdic").data)
 
-        self.dctx_pack = zstd.ZstdDecompressor(dict_data=pack_dict)
-        self.cctx_pack = zstd.ZstdCompressor(level=19, dict_data=pack_dict)
-        self.dctx_zs = zstd.ZstdDecompressor(dict_data=zs_dict)
-        self.cctx_zs = zstd.ZstdCompressor(level=19, dict_data=zs_dict)
+        self.dctx_pack = _ThreadLocalDecompressor(pack_bytes)
+        self.cctx_pack = _ThreadLocalCompressor(level=19, dict_bytes=pack_bytes)
+        self.dctx_zs = _ThreadLocalDecompressor(zs_bytes)
+        self.cctx_zs = _ThreadLocalCompressor(level=19, dict_bytes=zs_bytes)
 
         self.codecs = [
             (self.dctx_raw, self.cctx_raw),

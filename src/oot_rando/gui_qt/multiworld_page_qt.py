@@ -43,6 +43,7 @@ class _ApTaskThread(QThread):
 class MultiworldPageQt(QWidget):
     ap_changed = Signal()
     patch_installed = Signal(str)
+    party_generated = Signal(dict, str, str)
 
     def __init__(
         self,
@@ -50,12 +51,18 @@ class MultiworldPageQt(QWidget):
         *,
         get_full_values: Callable[[], dict],
         get_open_forest: Callable[[], bool],
+        parties_page: Any = None,
+        get_midna_window: Optional[Callable[[], Any]] = None,
+        on_pause_services: Optional[Callable[[], None]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.state = state
         self._get_full_values = get_full_values
         self._get_open_forest = get_open_forest
+        self._parties_page = parties_page
+        self._get_midna_window = get_midna_window
+        self._on_pause_services = on_pause_services
         self._ap_manifest: Optional[dict] = None
         self._ap_client: Any = None
         self._ap_log_seen: int = 0
@@ -391,6 +398,48 @@ class MultiworldPageQt(QWidget):
 
         nup = Path(self.state.nup)
         mods = Path(self.state.mods)
+        pp = self._parties_page
+        if pp is not None and getattr(pp, "_parties_enabled", False) and getattr(pp, "party_library", None) is not None:
+            from PySide6.QtWidgets import QInputDialog
+            from oot_rando.gui_qt.midna_bridge import generate_for_party
+            from oot_rando.tracker.auto_tracker import resolve_party_save_root
+
+            party_name, ok = QInputDialog.getText(self, "New Archipelago party", "Party name:", text=settings.seed)
+            if not ok or not party_name.strip():
+                return
+            party_name = party_name.strip()
+            if self._on_pause_services is not None:
+                try:
+                    self._on_pause_services()
+                except Exception:
+                    pass
+            saves_root = resolve_party_save_root(None, self.state.mods, None)
+            lib = pp.party_library
+            ap_addr = self.state.ap_address
+            out_addr = ap_addr if self.state.party_context else None
+            midna_win = self._get_midna_window() if self._get_midna_window is not None else None
+
+            def job(progress):
+                return generate_for_party(
+                    lib,
+                    party_name,
+                    nup,
+                    mods,
+                    saves_root,
+                    settings,
+                    progress,
+                    ap_address=ap_addr,
+                    outgoing_address=out_addr,
+                    midna_window=midna_win,
+                )
+
+            def done(payload):
+                party, seed_dir, note = payload
+                self.state.status_changed.emit("Archipelago party installed: " + str(party.get("name", "")))
+                self.party_generated.emit(party, seed_dir, note)
+
+            self._run_bg("Generating Archipelago party…", job, done)
+            return
 
         def job(progress):
             res = randomizer_services.generate_in_mods(nup, mods, settings, progress=progress, archive=ARCHIVE)
@@ -405,9 +454,19 @@ class MultiworldPageQt(QWidget):
     def _run_bg(self, msg: str, fn: Callable[[Callable[[str], None]], Any], on_done: Callable[[Any], None]) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
+        self.state.busy_changed.emit(True)
         self.state.status_changed.emit(msg)
         self._worker = _ApTaskThread(fn, self)
         self._worker.progress.connect(self.state.status_changed.emit)
-        self._worker.finished_ok.connect(on_done)
-        self._worker.finished_err.connect(lambda err: QMessageBox.warning(self, "Multiworld", err))
+        self._worker.finished_ok.connect(lambda res: self._on_bg_ok(res, on_done))
+        self._worker.finished_err.connect(self._on_bg_err)
         self._worker.start()
+
+    def _on_bg_ok(self, res: Any, on_done: Callable[[Any], None]) -> None:
+        self.state.busy_changed.emit(False)
+        on_done(res)
+
+    def _on_bg_err(self, err: str) -> None:
+        self.state.busy_changed.emit(False)
+        self.state.status_changed.emit("Multiworld operation failed.")
+        QMessageBox.warning(self, "Multiworld", err)

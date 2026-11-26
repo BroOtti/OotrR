@@ -1,5 +1,6 @@
-# Classic My Games page ported 1:1 to native PySide6 with 4-column visual save cards.
+# Classic My Games page ported 1:1 to native PySide6 with 4-column visual save cards and Midna bridge.
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -21,12 +22,16 @@ from PySide6.QtWidgets import (
 
 from oot_rando import native_dialogs
 from oot_rando.gui.party_save_card import summarize_party_save
+from oot_rando.gui_qt.midna_bridge import midna_stage_root, party_seed_dir, run_with_midna_bridge
 from oot_rando.gui_qt.party_save_card_qt import PartySaveCardWidget
 from oot_rando.gui_qt.state import QtAppState, discover_parties_root
 from oot_rando.parties import PartyLibrary
 from oot_rando.party_health import check_party_health
-from oot_rando.paths import data_dir, open_in_file_manager
+from oot_rando.paths import open_in_file_manager
+from oot_rando.randomizer.randomizer_services import is_randomizer_seed, read_artifact
 from oot_rando.tracker.auto_tracker import resolve_party_save_root
+
+_LOG = logging.getLogger(__name__)
 
 
 class _PartyJobThread(QThread):
@@ -53,14 +58,19 @@ class PartiesPageQt(QWidget):
         state: QtAppState,
         *,
         on_new_party: Callable[[], None],
+        get_midna_window: Optional[Callable[[], Any]] = None,
+        on_pause_services: Optional[Callable[[], None]] = None,
         parent: Optional[QWidget] = None,
     ) -> None:
         super().__init__(parent)
         self.state = state
         self._on_new_party = on_new_party
+        self._get_midna_window = get_midna_window
+        self._on_pause_services = on_pause_services
         self._worker: Optional[_PartyJobThread] = None
         self.party_library: Optional[PartyLibrary] = None
         self.party_library_error: str = ""
+        self.last_switch_note: str = ""
 
         self._parties_enabled: bool = bool(self.state.app_state.get("parties_enabled", False))
         self._open_library()
@@ -131,7 +141,18 @@ class PartiesPageQt(QWidget):
         cap_btn.clicked.connect(self._capture_party)
         a_lay.addWidget(cap_btn)
         a_lay.addStretch(1)
+
+        lib_btn = QPushButton("Library folder…", self.actions_bar)
+        lib_btn.setObjectName("SecondaryButton")
+        lib_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        lib_btn.clicked.connect(self._choose_library_folder)
+        a_lay.addWidget(lib_btn)
         self._body_lay.addWidget(self.actions_bar)
+
+        self.lib_path_lbl = QLabel("", body)
+        self.lib_path_lbl.setObjectName("SmallLabel")
+        self.lib_path_lbl.setWordWrap(True)
+        self._body_lay.addWidget(self.lib_path_lbl)
 
         # Search row
         self.search_bar = QWidget(body)
@@ -157,6 +178,17 @@ class PartiesPageQt(QWidget):
         self._sync_visibility()
         self.render_parties()
 
+    def _midna_window(self) -> Any:
+        if self._get_midna_window is None:
+            return None
+        try:
+            return self._get_midna_window()
+        except Exception:
+            return None
+
+    def stage_root(self) -> Path:
+        return midna_stage_root(self._midna_window())
+
     def _open_library(self) -> None:
         try:
             root = discover_parties_root(str(self.state.app_state.get("parties_root") or ""))
@@ -171,6 +203,20 @@ class PartiesPageQt(QWidget):
         except Exception as exc:
             self.party_library = None
             self.party_library_error = str(exc)
+
+    def _choose_library_folder(self) -> None:
+        cur = str(self.party_library.root) if self.party_library is not None else ""
+        chosen = native_dialogs.ask_directory(
+            title="Select Parties library folder",
+            initialdir=cur,
+            qt_parent=self,
+        )
+        if not chosen:
+            return
+        self.state.write_app_state(parties_root=str(Path(chosen)))
+        self._open_library()
+        self.render_parties()
+        self.state.status_changed.emit("Switched My Games library to: " + str(chosen))
 
     def _ensure_party_icons(self) -> None:
         if getattr(self, "_party_icons_started", False):
@@ -214,6 +260,7 @@ class PartiesPageQt(QWidget):
     def _sync_visibility(self) -> None:
         self.actions_bar.setVisible(self._parties_enabled)
         self.search_bar.setVisible(self._parties_enabled)
+        self.lib_path_lbl.setVisible(self._parties_enabled)
 
     def _clear_cards(self) -> None:
         while self.cards_lay.count():
@@ -239,6 +286,10 @@ class PartiesPageQt(QWidget):
 
     def render_parties(self) -> None:
         self._clear_cards()
+        if self.party_library is not None:
+            self.lib_path_lbl.setText("Library: " + str(self.party_library.root))
+        else:
+            self.lib_path_lbl.setText("")
         if not self._parties_enabled:
             return
         if self.party_library is None:
@@ -260,10 +311,42 @@ class PartiesPageQt(QWidget):
             return
 
         self._ensure_party_icons()
-        for party in shown:
-            self.cards_lay.addWidget(self._build_party_card(party))
+        prepared = [self._prepare_party_entry(p) for p in shown]
+        prepared.sort(key=lambda item: item[0])
+        for _sort_key, party, pre_summary, pre_err in prepared:
+            self.cards_lay.addWidget(self._build_party_card(party, pre_summary, pre_err))
 
-    def _build_party_card(self, party: dict) -> QFrame:
+    def _prepare_party_entry(self, party: dict):
+        ident = party["id"]
+        active = bool(self.party_library and ident == self.party_library.active_id)
+        bundle = self.party_library.bundle(party)
+        live_saves = resolve_party_save_root(party.get("saves"), party.get("mods"), bundle / "save")
+        snap_saves = bundle / "save"
+        summary = None
+        summary_err = ""
+        try:
+            if active and live_saves.is_dir():
+                summary = summarize_party_save(bundle / "seed", live_saves)
+            if (not summary or not summary.get("started")) and snap_saves.is_dir():
+                snap_summary = summarize_party_save(bundle / "seed", snap_saves)
+                if snap_summary and snap_summary.get("started"):
+                    summary = snap_summary
+            if summary is None:
+                summary = summarize_party_save(bundle / "seed", live_saves if active else snap_saves)
+        except Exception as exc:
+            _LOG.warning("Failed rendering save card for party %s", ident, exc_info=True)
+            summary_err = str(exc)
+        started = bool(summary and summary.get("started"))
+        mtime_ns = int((summary or {}).get("saved_mtime_ns") or 0)
+        try:
+            upd_ts = datetime.fromisoformat(str(party.get("updated") or "")).timestamp()
+        except Exception:
+            upd_ts = 0.0
+        rank = 0 if active else (1 if started else 2)
+        sort_key = (rank, -(mtime_ns if started else int(upd_ts * 1e9)), str(party.get("name", "")).casefold())
+        return sort_key, party, summary, summary_err
+
+    def _build_party_card(self, party: dict, summary=None, summary_err: str = "") -> QFrame:
         ident = party["id"]
         active = bool(self.party_library and ident == self.party_library.active_id)
         bundle = self.party_library.bundle(party)
@@ -271,17 +354,9 @@ class PartiesPageQt(QWidget):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.is_file() else {}
         settings = manifest.get("settings", {}) if isinstance(manifest, dict) else {}
         mode = "Archipelago" if settings.get("archipelago") else "Solo"
-
-        live_saves = resolve_party_save_root(party.get("saves"), party.get("mods"), bundle / "save")
-        snap_saves = bundle / "save"
-        if active and live_saves.is_dir() and any(live_saves.rglob("progress.sav")):
-            saves = live_saves
-        elif snap_saves.is_dir() and any(snap_saves.rglob("progress.sav")):
-            saves = snap_saves
-        else:
-            saves = live_saves if active else snap_saves
-
-        started = saves.is_dir() and any(saves.glob("slot_*/progress.sav"))
+        if summary is None and not summary_err:
+            _sk, _p, summary, summary_err = self._prepare_party_entry(party)
+        started = bool(summary and summary.get("started"))
         status_text = "ACTIVE" if active else ("In progress" if started else "Not started yet")
 
         card = QFrame(self.cards_host)
@@ -290,7 +365,6 @@ class PartiesPageQt(QWidget):
         c_lay.setContentsMargins(24, 18, 24, 20)
         c_lay.setSpacing(8)
 
-        # Header row
         hdr = QHBoxLayout()
         name_lbl = QLabel(str(party.get("name", "Unnamed")), card)
         name_lbl.setObjectName("CardHeading")
@@ -309,24 +383,30 @@ class PartiesPageQt(QWidget):
         meta_lbl.setWordWrap(True)
         c_lay.addWidget(meta_lbl)
 
+        saved_ns = int((summary or {}).get("saved_mtime_ns") or 0)
         updated_raw = str(party.get("updated") or "")
-        if updated_raw:
+        if started and saved_ns > 0:
+            saved_str = datetime.fromtimestamp(saved_ns / 1_000_000_000).strftime("%Y-%m-%d %H:%M")
+            upd_lbl = QLabel("Last saved: " + saved_str, card)
+            upd_lbl.setObjectName("SmallLabel")
+            c_lay.addWidget(upd_lbl)
+        elif updated_raw:
             try:
-                copied = datetime.fromisoformat(updated_raw).astimezone().strftime("%Y-%m-%d %H:%M")
-                upd_lbl = QLabel("Last copy: " + copied, card)
+                added_str = datetime.fromisoformat(updated_raw).astimezone().strftime("%Y-%m-%d %H:%M")
+                upd_lbl = QLabel("Added: " + added_str, card)
                 upd_lbl.setObjectName("SmallLabel")
                 c_lay.addWidget(upd_lbl)
             except Exception:
                 pass
 
-        # 4-column visual save card
-        try:
-            summary = summarize_party_save(bundle / "seed", saves)
-            c_lay.addWidget(PartySaveCardWidget(summary, parent=card))
-        except Exception:
-            pass
+        if summary_err:
+            err_lbl = QLabel("Save summary unavailable: " + summary_err, card)
+            err_lbl.setObjectName("MutedLabel")
+            err_lbl.setWordWrap(True)
+            c_lay.addWidget(err_lbl)
+        else:
+            c_lay.addWidget(PartySaveCardWidget(summary))
 
-        # Action buttons row
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 4, 0, 0)
         btn_row.setSpacing(8)
@@ -371,13 +451,19 @@ class PartiesPageQt(QWidget):
         if self._worker is not None and self._worker.isRunning():
             self.state.status_changed.emit("An operation is already running.")
             return
+        self.state.busy_changed.emit(True)
         self.state.status_changed.emit(status_msg)
         self._worker = _PartyJobThread(fn, self)
-        self._worker.finished_ok.connect(on_done)
+        self._worker.finished_ok.connect(lambda res: self._on_job_ok(res, on_done))
         self._worker.finished_err.connect(self._on_job_error)
         self._worker.start()
 
+    def _on_job_ok(self, res: Any, on_done: Callable[[Any], None]) -> None:
+        self.state.busy_changed.emit(False)
+        on_done(res)
+
     def _on_job_error(self, message: str) -> None:
+        self.state.busy_changed.emit(False)
         self.state.status_changed.emit("Operation failed.")
         QMessageBox.warning(self, "My Games", message)
 
@@ -386,15 +472,35 @@ class PartiesPageQt(QWidget):
             return
         if ident == self.party_library.active_id:
             party = self.party_library.get(ident)
-            seed_dir = str(self.party_library.bundle(party) / "seed")
+            seed_dir = str(party_seed_dir(self.party_library, party))
+            self.last_switch_note = ""
             self.party_activated.emit(party, seed_dir)
             return
 
-        def job():
-            return self.party_library.activate(ident, self.state.ap_address)
+        if self._on_pause_services is not None:
+            try:
+                self._on_pause_services()
+            except Exception:
+                pass
 
-        def done(party):
-            seed_dir = str(self.party_library.bundle(party) / "seed")
+        address = self.state.ap_address if self.state.party_context else None
+        midna_win = self._midna_window()
+
+        def job():
+            target = self.party_library.get(ident)
+            manifest, _ = read_artifact(self.party_library.bundle(target) / "seed")
+            return run_with_midna_bridge(
+                self.party_library,
+                target["mods"],
+                manifest,
+                lambda: self.party_library.activate(ident, address),
+                midna_window=midna_win,
+            )
+
+        def done(payload):
+            party, note = payload
+            self.last_switch_note = note
+            seed_dir = str(party_seed_dir(self.party_library, party))
             self.render_parties()
             self.party_activated.emit(party, seed_dir)
 
@@ -423,11 +529,13 @@ class PartiesPageQt(QWidget):
         if self.party_library is None:
             return
         try:
-            report = check_party_health(self.party_library, ident)
+            report = check_party_health(self.party_library, ident, stage_root=self.stage_root())
             lines = []
             for chk in report.get("checks", []):
-                tag = "[OK]" if chk.get("ok") else "[WARN]"
-                lines.append(tag + " " + str(chk.get("label", chk.get("code", ""))) + ": " + str(chk.get("detail", "")))
+                level = str(chk.get("level") or "info").upper()
+                code = str(chk.get("code") or "")
+                msg = str(chk.get("message") or "")
+                lines.append("[" + level + "] " + code + ": " + msg)
             title = "Party Health — Healthy" if report.get("ok") else "Party Health — Issues Found"
             QMessageBox.information(self, title, chr(10).join(lines) if lines else "No diagnostics available.")
         except Exception as exc:
@@ -482,16 +590,40 @@ class PartiesPageQt(QWidget):
     def _capture_party(self) -> None:
         if self.party_library is None:
             return
+        if self.party_library.active_id:
+            QMessageBox.warning(
+                self,
+                "My Games",
+                "A party is already managed. It is saved automatically at the next switch.",
+            )
+            return
         if not self.state.mods or not Path(self.state.mods).is_dir():
             QMessageBox.warning(self, "Setup needed", "Choose your Mods folder in Setup first.")
             return
+        mods_p = Path(self.state.mods)
+        seeds = [p for p in mods_p.iterdir() if p.is_dir() and is_randomizer_seed(p)]
+        if not seeds:
+            QMessageBox.warning(self, "No installed seed", "No randomizer seed was found in your Mods folder.")
+            return
+        if len(seeds) > 1:
+            QMessageBox.warning(self, "Multiple seeds found", "More than one randomizer seed is in your Mods folder. Remove extras first.")
+            return
+        seed_path = seeds[0]
         name, ok = QInputDialog.getText(self, "Keep installed party", "Party name:", text="Current Adventure")
         if not ok or not name.strip():
             return
         saves_root = resolve_party_save_root(None, self.state.mods, None)
+        ap_addr = self.state.ap_address
 
         def job():
-            return self.party_library.capture_installed(name.strip(), Path(self.state.mods), saves_root)
+            return self.party_library.create(
+                name.strip(),
+                seed_path,
+                mods_p,
+                saves_root,
+                capture=True,
+                ap_address=ap_addr,
+            )
 
         def done(party):
             self.render_parties()

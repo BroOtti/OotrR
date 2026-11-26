@@ -1,13 +1,13 @@
-# Native PySide6 4-column visual save card matching party_save_card.py (icons, medallion ring, songs, bottles, upgrades).
+# Native PySide6 4-column visual save card (progress, medallion/stone ring, 9/9/8 items + centered songs, centered bottles & single-row upgrades).
 import math
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPixmap
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPen, QPixmap, QPolygonF
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from oot_rando.gui.party_save_card import _SONG_ICON_TOKENS, _icon_search_dirs
+from oot_rando.gui.party_save_card import _MEDALLION_TOKEN_MAP, _SONG_ICON_TOKENS, _STONE_TOKEN_MAP, _icon_search_dirs
 from oot_rando.gui_qt.theme_qt import COLORS
 
 _ICON_CACHE: Dict[Tuple[str, int, bool], QPixmap] = {}
@@ -53,7 +53,7 @@ def _load_qt_icon(icon_path: Path, size: int, owned: bool) -> QPixmap:
 
 
 class _MedallionRingWidget(QWidget):
-    def __init__(self, medallions: List[dict], stones: List[dict], search_dirs: List[Path], parent=None) -> None:
+    def __init__(self, medallions: List[dict], stones: List[dict], search_dirs: List[Path], parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self._medallions = medallions
         self._stones = stones
@@ -61,7 +61,12 @@ class _MedallionRingWidget(QWidget):
         self.setFixedSize(134, 152)
 
     def _icon(self, item: str, owned: bool, size: int = 20) -> Optional[QPixmap]:
-        for tok in (item.replace(" ", "_"), "Item_" + item.replace(" ", "_"), "Item_Medal_" + item.split()[0], "Item_Stone_" + item.split()[0]):
+        tokens = (
+            [k for k, v in _STONE_TOKEN_MAP.items() if v == item]
+            + [k for k, v in _MEDALLION_TOKEN_MAP.items() if v == item]
+            + [item.replace(" ", "_"), "Item_" + item.replace(" ", "_")]
+        )
+        for tok in tokens:
             f = _find_icon_file(tok, self._search_dirs)
             if f is not None:
                 pm = _load_qt_icon(f, size, owned)
@@ -74,7 +79,6 @@ class _MedallionRingWidget(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         cx, cy, r = 67.0, 52.0, 36.0
 
-        # Guide ring
         p.setPen(QPen(QColor("#ded6c1"), 1.2))
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.drawEllipse(QPointF(cx, cy), r, r)
@@ -84,7 +88,6 @@ class _MedallionRingWidget(QWidget):
         font.setBold(True)
         p.setFont(font)
 
-        # 6 Medallions clockwise from 12 o clock
         for idx, med in enumerate(self._medallions):
             ang = math.radians(-90 + idx * 60)
             mx = cx + r * math.cos(ang)
@@ -102,11 +105,9 @@ class _MedallionRingWidget(QWidget):
                 p.setPen(QColor("#ffffff") if owned else QColor("#8c826e"))
                 p.drawText(int(mx - 11), int(my - 11), 22, 22, Qt.AlignmentFlag.AlignCenter, str(med.get("abbr", ""))[:2])
 
-        # Divider
         p.setPen(QPen(QColor("#ded6c1"), 1.0))
         p.drawLine(18, 104, 116, 104)
 
-        # 3 Spiritual Stones
         xs = (30.0, 67.0, 104.0)
         sy = 128.0
         for sx, st in zip(xs, self._stones):
@@ -119,9 +120,16 @@ class _MedallionRingWidget(QWidget):
                 out = QColor(st.get("border", st["colour"])) if owned else QColor("#c2b89f")
                 p.setPen(QPen(out, 1.5))
                 p.setBrush(QBrush(fill))
-                p.drawEllipse(QPointF(sx, sy), 11.0, 11.0)
+                gem = QPolygonF([
+                    QPointF(sx, sy - 12.0),
+                    QPointF(sx + 11.0, sy - 2.0),
+                    QPointF(sx + 7.0, sy + 11.0),
+                    QPointF(sx - 7.0, sy + 11.0),
+                    QPointF(sx - 11.0, sy - 2.0),
+                ])
+                p.drawPolygon(gem)
                 p.setPen(QColor("#ffffff") if owned else QColor("#8c826e"))
-                p.drawText(int(sx - 11), int(sy - 11), 22, 22, Qt.AlignmentFlag.AlignCenter, str(st.get("abbr", ""))[:2])
+                p.drawText(int(sx - 11), int(sy - 10), 22, 22, Qt.AlignmentFlag.AlignCenter, str(st.get("abbr", ""))[:2])
         p.end()
 
 
@@ -146,9 +154,7 @@ class PartySaveCardWidget(QFrame):
             root.addWidget(empty)
             return
 
-        # =====================================================================
-        # COLUMN 1: PROGRESS (Hearts, Skulltulas, Rupees, Checks, Slot)
-        # =====================================================================
+        # COLUMN 1: PROGRESS
         col1 = QVBoxLayout()
         col1.setSpacing(6)
         p_hdr = QLabel("PROGRESS", self)
@@ -178,9 +184,7 @@ class PartySaveCardWidget(QFrame):
         root.addLayout(col1)
         root.addWidget(self._vsep())
 
-        # =====================================================================
-        # COLUMN 2: QUEST STATUS (Medallion Ring + 3 Spiritual Stones)
-        # =====================================================================
+        # COLUMN 2: QUEST STATUS
         col2 = QVBoxLayout()
         col2.setSpacing(2)
         q_hdr = QLabel("QUEST STATUS", self)
@@ -201,21 +205,26 @@ class PartySaveCardWidget(QFrame):
         root.addLayout(col2)
         root.addWidget(self._vsep())
 
-        # =====================================================================
-        # COLUMN 3: 3x9 INVENTORY GRID & OCARINA SONGS
-        # =====================================================================
+        # COLUMN 3: BALANCED INVENTORY ROWS (9 / 9 / 8) & CENTERED SONGS (6 / 6 / 1)
         col3 = QVBoxLayout()
-        col3.setSpacing(8)
+        col3.setSpacing(6)
 
-        inv_grid = QGridLayout()
-        inv_grid.setSpacing(4)
-        for r_idx, row_items in enumerate(summary.get("items") or []):
-            for c_idx, cell in enumerate(row_items):
+        flat_items = [cell for row_items in (summary.get("items") or []) for cell in row_items]
+        balanced_rows = [flat_items[i:i + 9] for i in range(0, len(flat_items), 9)]
+
+        inv_rows = QVBoxLayout()
+        inv_rows.setSpacing(4)
+        for row_items in balanced_rows:
+            r_lay = QHBoxLayout()
+            r_lay.setSpacing(4)
+            r_lay.addStretch(1)
+            for cell in row_items:
                 owned = cell.get("state") == "owned"
                 lbl = QLabel(self)
                 lbl.setFixedSize(30, 30)
                 lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                tip = str(cell.get("label") or cell.get("item") or "")
+                raw_tip = str(cell.get("label") or cell.get("item") or "")
+                tip = {"Stone of Agony": "Echo Gem", "Lens of Truth": "Goggles of Truth"}.get(raw_tip, raw_tip)
                 lvl = int(cell.get("level") or 0)
                 if lvl > 1:
                     tip = tip + " (Lv " + str(lvl) + ")"
@@ -237,47 +246,49 @@ class PartySaveCardWidget(QFrame):
                         lbl.setText(str(cell.get("abbr") or "")[:3])
                 else:
                     lbl.setText(str(cell.get("abbr") or "")[:3])
-                inv_grid.addWidget(lbl, r_idx, c_idx)
-        col3.addLayout(inv_grid)
+                r_lay.addWidget(lbl)
+            r_lay.addStretch(1)
+            inv_rows.addLayout(r_lay)
+        col3.addLayout(inv_rows)
 
         hsep = QFrame(self)
         hsep.setFixedHeight(1)
         hsep.setStyleSheet("background-color: #d7cfb8; border: none;")
         col3.addWidget(hsep)
 
-        songs_wrap = QHBoxLayout()
-        songs_wrap.setSpacing(10)
         songs_rows = QVBoxLayout()
         songs_rows.setSpacing(4)
-        for group_key in ("songs_top", "songs_warp"):
+        for group_key in ("songs_top", "songs_warp", "songs_extra"):
+            group = summary.get(group_key) or []
+            if not group:
+                continue
             s_row = QHBoxLayout()
             s_row.setSpacing(8)
-            for song in summary.get(group_key) or []:
+            s_row.addStretch(1)
+            for song in group:
                 s_row.addWidget(self._song_badge(song, search_dirs))
             s_row.addStretch(1)
             songs_rows.addLayout(s_row)
-        songs_wrap.addLayout(songs_rows, 1)
-
-        for extra_song in summary.get("songs_extra") or []:
-            songs_wrap.addWidget(self._song_badge(extra_song, search_dirs), 0, Qt.AlignmentFlag.AlignVCenter)
-        col3.addLayout(songs_wrap)
+        col3.addLayout(songs_rows)
+        col3.addStretch(1)
         root.addLayout(col3)
         root.addWidget(self._vsep())
 
-        # =====================================================================
-        # COLUMN 4: BOTTLES (5) & UPGRADES (Strength, Scale, Letter)
-        # =====================================================================
+        # COLUMN 4: CENTERED BOTTLES (5) & SINGLE-ROW UPGRADES (3)
         col4 = QVBoxLayout()
         col4.setSpacing(8)
+        col4.addStretch(1)
 
         bottles = summary.get("bottles") or []
         b_owned = sum(1 for b in bottles if b.get("owned"))
         b_hdr = QLabel("BOTTLES (" + str(b_owned) + "/5)", self)
         b_hdr.setObjectName("FieldLabel")
+        b_hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
         col4.addWidget(b_hdr)
 
         b_row = QHBoxLayout()
-        b_row.setSpacing(4)
+        b_row.setSpacing(6)
+        b_row.addStretch(1)
         for b in bottles:
             owned = bool(b.get("owned"))
             box = QFrame(self)
@@ -312,11 +323,13 @@ class PartySaveCardWidget(QFrame):
 
         u_hdr = QLabel("UPGRADES", self)
         u_hdr.setObjectName("FieldLabel")
+        u_hdr.setAlignment(Qt.AlignmentFlag.AlignCenter)
         col4.addWidget(u_hdr)
 
-        u_grid = QGridLayout()
-        u_grid.setSpacing(6)
-        for idx, q in enumerate(summary.get("quest_items") or []):
+        u_row = QHBoxLayout()
+        u_row.setSpacing(6)
+        u_row.addStretch(1)
+        for q in summary.get("quest_items") or []:
             lvl = int(q.get("level", 0))
             mx = int(q.get("max", 1))
             owned = lvl > 0
@@ -328,7 +341,7 @@ class PartySaveCardWidget(QFrame):
                 "border: 1px solid " + q_out + "; border-radius: 5px; }"
             )
             pl = QHBoxLayout(pill)
-            pl.setContentsMargins(6, 4, 8, 4)
+            pl.setContentsMargins(7, 5, 9, 5)
             pl.setSpacing(5)
             qi = _find_icon_file(str(q.get("icon") or ""), search_dirs)
             if qi is not None:
@@ -342,8 +355,9 @@ class PartySaveCardWidget(QFrame):
             tl = QLabel(txt, pill)
             tl.setStyleSheet("border: none; font-size: 7.5pt; font-weight: " + ("700" if owned else "500") + "; color: " + q_col + ";")
             pl.addWidget(tl)
-            u_grid.addWidget(pill, idx // 2, idx % 2)
-        col4.addLayout(u_grid)
+            u_row.addWidget(pill)
+        u_row.addStretch(1)
+        col4.addLayout(u_row)
         col4.addStretch(1)
         root.addLayout(col4, 1)
 
@@ -379,6 +393,13 @@ class PartySaveCardWidget(QFrame):
         lbl.setFixedSize(26, 26)
         lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbl.setToolTip(name)
+        if not owned and token == "Song_Scarecrow":
+            empty_f = _find_icon_file("Song_Scarecrow_Empty", search_dirs)
+            if empty_f is not None:
+                pm = _load_qt_icon(empty_f, 22, True)
+                if not pm.isNull():
+                    lbl.setPixmap(pm)
+                    return lbl
         f = _find_icon_file(token, search_dirs) if token else None
         if f is not None:
             pm = _load_qt_icon(f, 22, owned)

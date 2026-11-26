@@ -70,7 +70,7 @@ class SidebarRow(QFrame):
         self.icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         if icon_pixmap is not None and not icon_pixmap.isNull():
             self.icon_lbl.setPixmap(icon_pixmap)
-            self.icon_lbl.setContentsMargins(9, 7, 6, 7)
+            self.icon_lbl.setContentsMargins(8, 7, 5, 7)
         else:
             glyph = NAV_ICONS.get(key, "") if fonts.has_icons else ""
             self.icon_lbl.setText(glyph)
@@ -106,10 +106,10 @@ class SidebarRow(QFrame):
     def apply_palette(self, p: Dict[str, str]) -> None:
         self._last_palette = p
         if self.is_action:
-            bg = p["active_bg"] if self._selected else (p["hover_bg"] if self._hovered else p["action_bg"])
+            bg = p["active_bg"] if self._selected else (p["hover_bg"] if self._hovered else p["bg"])
             fg = "#ffffff" if (self._selected or self._hovered) else p["action_fg"]
-            bar_color = p["accent"]
-            font = self._fonts.make(self._fonts.strong, 10, bold=True)
+            bar_color = p["accent"] if self._selected else bg
+            font = self._fonts.make(self._fonts.strong if self._selected else self._fonts.ui, 10, bold=self._selected)
         else:
             bg = p["active_bg"] if self._selected else (p["hover_bg"] if self._hovered else p["bg"])
             fg = "#ffffff" if self._selected else p["fg"]
@@ -241,11 +241,11 @@ class Sidebar(QFrame):
 
     def _apply_theme(self) -> None:
         p = self._palette()
-        self.setStyleSheet(f"Sidebar {{ background-color: {p["bg"]}; border: none; }}")
+        self.setStyleSheet("Sidebar { background-color: " + p["bg"] + "; border: none; }")
         self._mark.set_color(p["accent"])
-        self._brand_title.setStyleSheet(f"background: transparent; color: {p["brand_fg"]};")
-        self._brand_sub.setStyleSheet(f"background: transparent; color: {p["muted"]};")
-        self._menu_lbl.setStyleSheet(f"background: transparent; color: {p["muted"]};")
-        self.footer.setStyleSheet(f"background: transparent; color: {p["muted"]};")
+        self._brand_title.setStyleSheet("background: transparent; color: " + p["brand_fg"] + ";")
+        self._brand_sub.setStyleSheet("background: transparent; color: " + p["muted"] + ";")
+        self._menu_lbl.setStyleSheet("background: transparent; color: " + p["muted"] + ";")
+        self.footer.setStyleSheet("background: transparent; color: " + p["muted"] + "; padding: 12px 20px 20px 26px;")
         for key, row in self.items.items():
             row.set_selected(key == self.current, p)

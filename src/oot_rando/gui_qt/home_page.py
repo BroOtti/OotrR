@@ -275,8 +275,8 @@ class HomePage(QWidget):
         if counts:
             self.progress_bar.setRange(0, max(counts.get("total", 1), 1))
             self.progress_bar.setValue(counts.get("done", 0))
-            self.progress_lbl.setText(f"{counts.get("done", 0)} / {counts.get("total", 0)} found")
-            self.available_lbl.setText(f"·  {counts.get("available", 0)} available now")
+            self.progress_lbl.setText(str(counts.get("done", 0)) + " / " + str(counts.get("total", 0)) + " found")
+            self.available_lbl.setText("·  " + str(counts.get("available", 0)) + " available now")
         else:
             self.progress_bar.setRange(0, 1)
             self.progress_bar.setValue(0)
@@ -352,7 +352,7 @@ class HomePage(QWidget):
             r_lay.setSpacing(10)
             r_lay.addWidget(StatusDot("ok", row_w))
             name = chk["name"] if chk.get("category") != "world_chests" else "Chest"
-            r_lay.addWidget(QLabel(f"{chk.get("region") or "Other"} — {name}", row_w), 1)
+            r_lay.addWidget(QLabel(str(chk.get("region") or "Other") + " — " + str(name), row_w), 1)
             kind = QLabel(TRACKER_KINDS.get(chk.get("category", ""), ""), row_w)
             kind.setObjectName("SmallLabel")
             r_lay.addWidget(kind)

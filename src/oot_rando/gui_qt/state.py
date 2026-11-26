@@ -91,6 +91,7 @@ class QtAppState(QObject):
     mods_dir_changed = Signal(str)
     status_changed = Signal(str)
     busy_changed = Signal(bool)
+    turbo_toggled = Signal(bool)
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -120,6 +121,7 @@ class QtAppState(QObject):
         self.check_states: Dict[str, Dict[str, Any]] = {}
 
         self.connection_status: str = "Tracker not connected"
+        self.turbo_enabled: bool = self.app_state.get("turbo_a", True) is not False
         self.turbo_status: str = ""
 
         self._apply_extra_emulators()
@@ -291,6 +293,15 @@ class QtAppState(QObject):
             self.state_changed.emit()
             return None
 
+    def set_turbo_enabled(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if self.turbo_enabled == val:
+            return
+        self.turbo_enabled = val
+        self.write_app_state(turbo_a=val)
+        self.turbo_toggled.emit(val)
+        self.state_changed.emit()
+
 
 def discover_parties_root(saved_root: str = "") -> Path:
     """Locate the active Parties library: saved path -> local app_dir/Parties -> sibling repo Parties with library.json."""
@@ -359,3 +370,4 @@ def find_installed_seed_dir(mods_dir: str) -> Optional[Path]:
     if (merged / "manifest.json").is_file():
         return merged
     return None
+

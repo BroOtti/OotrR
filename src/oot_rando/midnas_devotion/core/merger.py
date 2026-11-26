@@ -11,6 +11,7 @@ Executes an 8-stage pipeline:
   8. Shared BGM / ``.bars`` 3-way auto-merging with original-file stashing
 """
 from __future__ import annotations
+from pathlib import Path
 
 import json
 import logging
@@ -594,18 +595,18 @@ def run_build(
             f"Visual/Model mods: {visual_rstb_count}) + Mals/UI headroom"
         )
 
-        if (
-            (not cfg.sandbox_mode)
-            and rando_src
-            and cfg.live_mods_dir
-            and cfg.backup_dir
-            and _norm_path_key(os.path.dirname(rando_src)) == _norm_path_key(cfg.live_mods_dir)
-        ):
+        if (not cfg.sandbox_mode) and rando_src and cfg.live_mods_dir and cfg.backup_dir:
+            from oot_rando.randomizer.randomizer_services import is_randomizer_seed
             os.makedirs(cfg.backup_dir, exist_ok=True)
-            archived_rando = os.path.join(cfg.backup_dir, os.path.basename(rando_src))
-            _remove_path(archived_rando)
-            shutil.move(rando_src, archived_rando)
-            log(f"   Archived seed out of live mods/ -> {archived_rando}")
+            for entry_name in sorted(os.listdir(cfg.live_mods_dir)):
+                if entry_name == "Merged_Zelda_Rando" or entry_name.startswith("."):
+                    continue
+                cand_seed = os.path.join(cfg.live_mods_dir, entry_name)
+                if os.path.isdir(cand_seed) and is_randomizer_seed(Path(cand_seed)):
+                    archived_rando = os.path.join(cfg.backup_dir, entry_name)
+                    _remove_path(archived_rando)
+                    shutil.move(cand_seed, archived_rando)
+                    log(f"   Archived seed out of live mods/ -> {archived_rando}")
 
     emit_progress(82)
     log("7. Syncing standalone drop-in mods...")
