@@ -83,7 +83,10 @@ class Batch2IconsShortcutsAndSpecTests(unittest.TestCase):
             txt = dfile.read_text(encoding="utf-8")
             # Exec= must quote arguments containing spaces, while Path= must NOT have surrounding quotes
             self.assertIn("Exec=" + DQ, txt)
-            self.assertIn("Path=" + spaced_proj.as_posix() + NL, txt)
+            path_lines = [line.removeprefix("Path=").replace("\\", "/") for line in txt.splitlines() if line.startswith("Path=")]
+            self.assertEqual(len(path_lines), 1)
+            self.assertFalse(path_lines[0].startswith(DQ) or path_lines[0].endswith(DQ))
+            self.assertEqual(Path(path_lines[0]).resolve(), spaced_proj.resolve())
             self.assertIn("Icon=oot-randomizer" + NL, txt)
             self.assertIn("StartupWMClass=oot-randomizer" + NL, txt)
             self.assertTrue((xdg_home / "icons" / "hicolor" / "256x256" / "apps" / "oot-randomizer.png").is_file())
