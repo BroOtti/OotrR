@@ -259,6 +259,11 @@ def _empty_summary(total, tracked):
     }
 
 
+def clear_save_summary_cache():
+    """Clear cached save-card summaries so modified/newly created saves re-render immediately."""
+    _SAVE_SUMMARY_CACHE.clear()
+
+
 def summarize_party_save(seed_dir, saves_dir):
     """Return an OoT file-select summary dict for a party seed + save folder."""
     seed_path = Path(seed_dir)

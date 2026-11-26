@@ -5,7 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QTimer, Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QFrame,
@@ -143,12 +143,24 @@ class PartiesPageQt(QWidget):
         a_lay.addWidget(cap_btn)
         a_lay.addStretch(1)
 
+        refresh_btn = QPushButton("Refresh", self.actions_bar)
+        refresh_btn.setObjectName("SecondaryButton")
+        refresh_btn.setToolTip("Re-scan save files and refresh adventure cards")
+        refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        refresh_btn.clicked.connect(self.refresh_saves)
+        a_lay.addWidget(refresh_btn)
+
         lib_btn = QPushButton("Library folder…", self.actions_bar)
         lib_btn.setObjectName("SecondaryButton")
         lib_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         lib_btn.clicked.connect(self._choose_library_folder)
         a_lay.addWidget(lib_btn)
         self._body_lay.addWidget(self.actions_bar)
+
+        self._last_save_sig = None
+        self._save_watch_timer = QTimer(self)
+        self._save_watch_timer.setInterval(1500)
+        self._save_watch_timer.timeout.connect(self._poll_save_changes)
 
         self.lib_path_lbl = QLabel("", body)
         self.lib_path_lbl.setObjectName("SmallLabel")
@@ -428,6 +440,70 @@ class PartiesPageQt(QWidget):
 
     def render_parties(self) -> None:
         self._clear_cards()
+        if hasattr(self, "_last_save_sig"):
+            self._last_save_sig = self._compute_save_signature()
+
+    def _compute_save_signature(self):
+        """Fingerprint slot progress.sav files across library save roots and sibling save-work."""
+        if self.party_library is None:
+            return ()
+        roots = []
+        seen = set()
+        for party in self.party_library.list():
+            raw = str(party.get("saves") or "")
+            if not raw:
+                continue
+            p = Path(raw)
+            for cand in (p, p.parent.parent / "save-work" / p.name if p.name and p.parent.name.lower() == "save" else None):
+                if cand is None:
+                    continue
+                key = str(cand)
+                if key not in seen:
+                    seen.add(key)
+                    roots.append(cand)
+        entries = []
+        for r in roots:
+            if not r.is_dir():
+                continue
+            try:
+                for sav in sorted(r.glob("slot_*/progress.sav")):
+                    try:
+                        st = sav.stat()
+                        entries.append((str(sav), st.st_mtime_ns, st.st_size))
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+        return tuple(entries)
+
+    def _poll_save_changes(self) -> None:
+        if not self._parties_enabled or not self.isVisible() or self.party_library is None:
+            return
+        sig = self._compute_save_signature()
+        if sig != self._last_save_sig:
+            self._last_save_sig = sig
+            from oot_rando.gui.party_save_card import clear_save_summary_cache
+            clear_save_summary_cache()
+            self.render_parties()
+
+    def refresh_saves(self) -> None:
+        """Force-clear summary cache and re-render save cards immediately."""
+        from oot_rando.gui.party_save_card import clear_save_summary_cache
+        clear_save_summary_cache()
+        self._last_save_sig = self._compute_save_signature()
+        self.render_parties()
+        self.state.status_changed.emit("Refreshed save cards.")
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if self._parties_enabled and not self._save_watch_timer.isActive():
+            self._save_watch_timer.start()
+        self._poll_save_changes()
+
+    def hideEvent(self, event) -> None:
+        super().hideEvent(event)
+        if self._save_watch_timer.isActive():
+            self._save_watch_timer.stop()
         if self.party_library is not None:
             self.lib_path_lbl.setText("Library: " + str(self.party_library.root))
         else:

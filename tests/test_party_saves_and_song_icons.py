@@ -91,5 +91,29 @@ class PartySavesAndSongIconsTests(unittest.TestCase):
             lib.preflight_generation("Gamma", mods, save_acct, Settings("seed-gamma"))
 
 
+
+
+    def test_clear_save_summary_cache_reflects_modified_save(self):
+        from oot_rando.gui.party_save_card import clear_save_summary_cache, summarize_party_save
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            seed_dir = base / "seed"
+            seed_dir.mkdir(parents=True)
+            saves_dir = base / "saves"
+            slot_dir = saves_dir / "slot_00"
+            slot_dir.mkdir(parents=True)
+            sav = slot_dir / "progress.sav"
+            sav.write_bytes(b"v1")
+            with mock.patch("oot_rando.gui.party_save_card.load_snapshot", return_value={"strings": {"0": "Zeldas Lullaby"}}):
+                s1 = summarize_party_save(seed_dir, saves_dir)
+                self.assertTrue(s1["started"])
+                sav.write_bytes(b"v2-longer")
+                s2 = summarize_party_save(seed_dir, saves_dir)
+                self.assertNotEqual(s2["saved_mtime_ns"], s1["saved_mtime_ns"])
+                clear_save_summary_cache()
+                s3 = summarize_party_save(seed_dir, saves_dir)
+                self.assertNotEqual(s3["saved_mtime_ns"], s1["saved_mtime_ns"])
+
+
 if __name__ == "__main__":
     unittest.main()
