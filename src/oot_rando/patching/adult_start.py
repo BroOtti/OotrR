@@ -27,6 +27,8 @@ find like any other); every other starting item is the player's choice
 OPTION = 'starting_age'
 VALUE = 'adult'
 ANCHOR = 'Event8'                    # Opening_Introduction: after its quest request
+WAIT_EVENT = 'RandoAdultStart_Wait'
+WAIT_PARAMS = {'IsWaitEnd': True, 'Frames': 30}
 ERA_FLAG = 'Sequence_IsChildhood'
 ERA_EVENT = 'RandoAdultStart_Era'
 WARP_EVENT = 'RandoAdultStart_Warp'
@@ -52,7 +54,8 @@ def enabled(options):
 
 def event_params():
     """{event name: parameters} added to the opening flow."""
-    return {**ARRIVAL_PARAMS, ERA_EVENT: {'GameDataName': ERA_FLAG, 'Value': False, 'Index': -1},
+    return {WAIT_EVENT: dict(WAIT_PARAMS), **ARRIVAL_PARAMS,
+            ERA_EVENT: {'GameDataName': ERA_FLAG, 'Value': False, 'Index': -1},
             WARP_EVENT: dict(WARP_PARAMS)}
 
 
@@ -71,12 +74,13 @@ def patch_opening(raw, after=ANCHOR):
                          ARRIVAL_PARAMS[ARRIVAL_EVENTS[1]], goto)
     sage = flow.action(ARRIVAL_EVENTS[0], 'ChallengeSystemActor', 'EventExecuteProgressChallengeStep',
                        ARRIVAL_PARAMS[ARRIVAL_EVENTS[0]], forest)
-    anchor.data.nxt = make_index(sage)
+    wait = flow.action(WAIT_EVENT, 'EventSystemActor', 'EventWait', WAIT_PARAMS, sage)
+    anchor.data.nxt = make_index(wait)
     result, events = flow.write()
     names, event = [], events[after].data.nxt.v
     while event is not None:
         names.append(event.name)
         event = event.data.nxt.v
-    if names != [*ARRIVAL_EVENTS, ERA_EVENT, WARP_EVENT]:
+    if names != [WAIT_EVENT, *ARRIVAL_EVENTS, ERA_EVENT, WARP_EVENT]:
         raise ValueError('Adult start wrongly chained.')
     return result, {'after': after, 'events': list(event_params()), 'banc': WARP_PARAMS['NextBanc']}
