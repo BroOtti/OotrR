@@ -68,8 +68,65 @@ _SONG_STRING_TOKENS = {
 }
 
 
-# --- Bottle resolution helpers ---
-_BOTTLE_EQUIP_ENUM_KEYS = (0xBC32CE24, 0xA002A3B7, 0x6BEE602D)
+# --- Bottle & PouchData GameData Int resolution helpers ---
+POUCH_BOTTLE_INT_HASHES = (
+    0xD53CE3A7,  # PouchData.BottleA
+    0xFCA29A04,  # PouchData.BottleB
+    0x893216A1,  # PouchData.BottleC
+    0x5324F9D3,  # PouchData.BottleD
+    0xC92B16BE,  # PouchData.BottleE
+)
+MAX_LIFE_INT_HASH = 0xFBE01DA1      # PlayerStatus.MaxLife (quarter-hearts; 12 = 3 hearts)
+HEART_PIECE_INT_HASH = 0x51EC97B3   # PouchData.Obj_Heart_Piece (0..3)
+GOLD_TOKEN_INT_HASH = 0x04735978    # PouchData.Item_Token_Gold
+ITEM_ALIASES = {
+    "Echo Gem": "Stone of Agony",
+    "Goggles of Truth": "Lens of Truth",
+}
+POUCH_ITEM_INT_LEVELS = {
+    "Kokiri Sword": ((0xEEB495B9, 1),),
+    "Master Sword": ((0xF1C45294, 1),),
+    "Biggoron Sword": ((0xB0B3E399, 1),),
+    "Deku Shield": ((0x7CA64F23, 1),),
+    "Hylian Shield": ((0x08BEFD3A, 1),),
+    "Mirror Shield": ((0xF58E0E2F, 1),),
+    "Goron Tunic": ((0x21ECBD19, 1),),
+    "Zora Tunic": ((0xB816AF94, 1),),
+    "Iron Boots": ((0x2BAD189A, 1),),
+    "Hover Boots": ((0xC9220366, 1),),
+    "Progressive Strength Upgrade": ((0xD1317941, 1), (0x0012B8C0, 2), (0x40AE1183, 3)),
+    "Progressive Scale": ((0x1240044B, 1), (0x4AEB140A, 2)),
+    "Progressive Wallet": ((0x2D2C874B, 1), (0xAFA4BB52, 2)),
+    "Slingshot": ((0x80D34CE9, 1), (0x9A30A9E5, 2), (0x7B9673F5, 3)),
+    "Bow": ((0x938D56BF, 1), (0x3BB370E1, 2), (0xD331C7DA, 3)),
+    "Bomb Bag": ((0xB0A1BF51, 1), (0xE5FF45AA, 2), (0xBD3CA2C6, 3)),
+    "Progressive Hookshot": ((0x8573D2CD, 1), (0x8499EA34, 2)),
+    "Boomerang": ((0xA1D76D31, 1),),
+    "Megaton Hammer": ((0x1AAFDB66, 1),),
+    "Lens of Truth": ((0x49D1C374, 1),),
+    "Ocarina": ((0xB7DF60F1, 1), (0x54E2A3D1, 2)),
+    "Magic Meter": ((0x5E671D92, 1), (0x5F043856, 2)),
+    "Double Defense": ((0x9A826FAB, 1),),
+    "Dins Fire": ((0xB796C16D, 1),),
+    "Farores Wind": ((0x47F2CA87, 1),),
+    "Nayrus Love": ((0xF0828CD0, 1),),
+    "Fire Arrows": ((0x5E529AB9, 1), (0xE32AD20F, 1)),
+    "Ice Arrows": ((0x40735A8D, 1), (0x667C7BA3, 1)),
+    "Light Arrows": ((0xBFB285C8, 1), (0x28298287, 1)),
+    "Zeldas Letter": ((0x6BE5C3B0, 1),),
+    "Stone of Agony": ((0xF3B14CE2, 1),),
+    "Gerudo Membership Card": ((0xFEB4D56B, 1),),
+    "Kokiri Emerald": ((0xCBD1E58C, 1),),
+    "Goron Ruby": ((0x7D69AD47, 1),),
+    "Zora Sapphire": ((0xB8E3BF45, 1),),
+    "Forest Medallion": ((0x692D57CB, 1),),
+    "Fire Medallion": ((0x5CE254A6, 1),),
+    "Water Medallion": ((0x0151A68F, 1),),
+    "Spirit Medallion": ((0x0C7A5FD0, 1),),
+    "Shadow Medallion": ((0x204D2063, 1),),
+    "Light Medallion": ((0x235C7D9A, 1),),
+}
+_BOTTLE_EQUIP_ENUM_KEYS = (0xBC32CE24, 0xA0029837, 0xA002A3B7, 0x6BEE602D, 0x76F85E6D)
 _BOTTLE_EQUIP_ENUM_LEVELS = {
     583476108: 1,    # BottleA
     2894634965: 2,   # BottleB
@@ -123,7 +180,11 @@ def count_starting_bottles(manifest):
     return total
 
 def resolve_bottle_count(snapshot, counts, observed_counts=None, max_bottles=5, starting_bottles=0, collected_bottles=None):
-    """Compute unified bottle count (0..max_bottles) across starting items, checks, C-button enums, and flags."""
+    """Compute unified bottle count (0..max_bottles) across PouchData.BottleA..E, starting items, checks, enums, and flags."""
+    pouch_slot_count = 0
+    ints_map = snapshot.get("int") if isinstance(snapshot, dict) else None
+    if isinstance(ints_map, dict):
+        pouch_slot_count = sum(1 for h in POUCH_BOTTLE_INT_HASHES if int(ints_map.get(h, 0) or 0) > 0)
     flag_count = int(counts.get("Bottle", 0))
     for alt in BOTTLE_ITEM_NAMES[1:]:
         if counts.get(alt, 0):
@@ -147,7 +208,128 @@ def resolve_bottle_count(snapshot, counts, observed_counts=None, max_bottles=5, 
     if isinstance(strings_map, dict):
         if any(str(v).startswith("Item_Bottle") for v in strings_map.values() if v):
             string_min = 1
-    return min(max_bottles, max(flag_count, acquired, enum_min, string_min))
+    return min(max_bottles, max(pouch_slot_count, flag_count, acquired, enum_min, string_min))
+
+
+def apply_pouch_int_items(snapshot, counts, known=None):
+    """Overlay PouchData Int item ownership onto counts (and optional known set) without false positives."""
+    ints_map = snapshot.get("int") if isinstance(snapshot, dict) else None
+    if not isinstance(ints_map, dict) or not ints_map:
+        return
+    for item_name, pairs in POUCH_ITEM_INT_LEVELS.items():
+        if known is not None and any(h in ints_map for h, _lv in pairs):
+            known.add(item_name)
+        lvl = max((lv for h, lv in pairs if int(ints_map.get(h, 0) or 0) > 0), default=0)
+        if lvl > 0:
+            counts[item_name] = max(int(counts.get(item_name, 0)), lvl)
+    if known is not None and any(h in ints_map for h in POUCH_BOTTLE_INT_HASHES):
+        known.add("Bottle")
+
+
+def normalize_item_aliases(counts, known=None):
+    for src_name, canonical in ITEM_ALIASES.items():
+        val = int(counts.get(src_name, 0) or 0)
+        if val > 0:
+            counts[canonical] = max(int(counts.get(canonical, 0) or 0), val)
+        if known is not None and src_name in known:
+            known.add(canonical)
+
+
+def resolve_snapshot_inventory(
+    snapshot,
+    metadata,
+    manifest=None,
+    *,
+    automatic_checks=None,
+    manual_checked=None,
+    tracked_items=None,
+):
+    """Unified inventory, bottle, rupee, heart, skulltula, and song resolver shared by overlay and party save cards."""
+    counts, known = TrackerSession.observed_inventory(snapshot, metadata or {})
+    apply_pouch_int_items(snapshot, counts, known)
+    from oot_rando.gui.party_save_card import _apply_string_snapshot_items
+    _apply_string_snapshot_items(snapshot, counts)
+    strings_map = snapshot.get("strings") if isinstance(snapshot, dict) else None
+    if isinstance(strings_map, dict):
+        for val in strings_map.values():
+            sg = _SONG_STRING_TOKENS.get(str(val))
+            if sg:
+                counts[sg] = max(int(counts.get(sg, 0)), 1)
+    checks_map = (metadata or {}).get("checks") or {}
+    if automatic_checks is None:
+        automatic = {
+            gid for gid, row in checks_map.items()
+            if isinstance(row, dict) and row.get("collection") and TrackerSession._collected(row["collection"], snapshot, metadata) is True
+        }
+    else:
+        automatic = set(automatic_checks)
+    observed_checks = Counter()
+    bottle_checks = 0
+    for gid in automatic:
+        row = checks_map.get(gid) or {}
+        if not isinstance(row, dict):
+            continue
+        raw_item = ITEM_ALIASES.get(row.get("item"), row.get("item"))
+        if raw_item:
+            observed_checks[raw_item] += 1
+        if is_bottle_item_or_actor(raw_item or "", row.get("actor", ""), row.get("reward", "")) :
+            bottle_checks += 1
+    manual_extra = set()
+    if isinstance(manual_checked, (set, frozenset, list, dict)):
+        for gid in set(manual_checked) - automatic:
+            row = checks_map.get(gid) or {}
+            if isinstance(row, dict) and not row.get("collection"):
+                manual_extra.add(gid)
+                if is_bottle_item_or_actor(row.get("item", ""), row.get("actor", ""), row.get("reward", "")) :
+                    bottle_checks += 1
+    tracked_set = set(tracked_items or ())
+    for item_name, amt in observed_checks.items():
+        if item_name in ("Gold Skulltula Token", "Heart Container", "Piece of Heart") or item_name.startswith(("Small Key (", "Boss Key (")) :
+            counts[item_name] = max(int(counts.get(item_name, 0)), amt)
+        elif (
+            item_name in tracked_set
+            or item_name in _SONG_STRING_TOKENS.values()
+            or item_name.endswith("Song")
+            or "Lullaby" in item_name
+            or item_name.startswith(("Minuet ", "Bolero ", "Serenade ", "Requiem ", "Nocturne ", "Prelude "))
+        ):
+            counts[item_name] = max(int(counts.get(item_name, 0)), amt)
+    b_cnt = resolve_bottle_count(
+        snapshot,
+        counts,
+        observed_checks,
+        max_bottles=5,
+        starting_bottles=count_starting_bottles(manifest),
+        collected_bottles=bottle_checks,
+    )
+    counts["Bottle"] = b_cnt
+    ints_map = snapshot.get("int") if isinstance(snapshot, dict) else None
+    if isinstance(ints_map, dict):
+        pouch_gs = max(0, int(ints_map.get(GOLD_TOKEN_INT_HASH, 0) or 0))
+        if pouch_gs > 0:
+            counts["Gold Skulltula Token"] = max(int(counts.get("Gold Skulltula Token", 0)), pouch_gs)
+        if GOLD_TOKEN_INT_HASH in ints_map:
+            known.add("Gold Skulltula Token")
+    check_hearts = 3 + int(counts.get("Heart Container", 0)) + (int(counts.get("Piece of Heart", 0)) // 4)
+    max_life_raw = int(ints_map.get(MAX_LIFE_INT_HASH, 0) or 0) if isinstance(ints_map, dict) else 0
+    life_hearts = (max_life_raw // 4) if max_life_raw >= 12 else 0
+    counts["Hearts"] = max(check_hearts, life_hearts)
+    rupee_val = snapshot_rupees(snapshot)
+    if rupee_val is not None:
+        counts["Rupees"] = rupee_val
+        known.add("Rupees")
+    normalize_item_aliases(counts, known)
+    return counts, known, len(automatic) + len(manual_extra)
+
+
+def _clone_snapshot(snapshot):
+    if not isinstance(snapshot, dict):
+        return snapshot
+    out = dict(snapshot)
+    for k in ("bool", "bool64", "int", "enum", "strings"):
+        if isinstance(out.get(k), dict):
+            out[k] = dict(out[k])
+    return out
 
 
 def emulator_save_root(path):
@@ -410,6 +592,7 @@ class TrackerSession:
         self.directory = Path(directory)
         self.live, self.live_status = live, ''   # live_memory.LiveGameData, optional
         self.live_bool64 = False
+        self.live_connected = False
         self.manifest, catalogue = read_artifact(directory)
         self.seed_id, self.slot = self.manifest['seed_id'], slot
         self.checks = catalogue['checks']
@@ -530,6 +713,30 @@ class TrackerSession:
             if item.startswith(('Small Key (', 'Boss Key (')) or item in (
                     'Gold Skulltula Token', 'Heart Container', 'Piece of Heart'):
                 counts[item] = max(counts[item], amount)
+        apply_pouch_int_items(snapshot, counts, known)
+        ints_map = snapshot.get("int") if isinstance(snapshot, dict) else None
+        if isinstance(ints_map, dict):
+            pouch_gs = max(0, int(ints_map.get(GOLD_TOKEN_INT_HASH, 0) or 0))
+            if pouch_gs > 0:
+                counts["Gold Skulltula Token"] = max(counts["Gold Skulltula Token"], pouch_gs)
+        b_cnt = resolve_bottle_count(
+            snapshot, counts, observed_counts, starting_bottles=count_starting_bottles(getattr(self, "manifest", None))
+        )
+        if b_cnt > 0:
+            counts["Bottle"] = max(counts["Bottle"], b_cnt)
+        normalize_item_aliases(counts, known)
+        apply_pouch_int_items(snapshot, counts, known)
+        ints_map = snapshot.get("int") if isinstance(snapshot, dict) else None
+        if isinstance(ints_map, dict):
+            pouch_gs = max(0, int(ints_map.get(GOLD_TOKEN_INT_HASH, 0) or 0))
+            if pouch_gs > 0:
+                counts["Gold Skulltula Token"] = max(counts["Gold Skulltula Token"], pouch_gs)
+        b_cnt = resolve_bottle_count(
+            snapshot, counts, observed_counts, starting_bottles=count_starting_bottles(getattr(self, "manifest", None))
+        )
+        if b_cnt > 0:
+            counts["Bottle"] = max(counts["Bottle"], b_cnt)
+        normalize_item_aliases(counts, known)
         placements = {location: None for location in logic.location_names()}
         placements.update({location: None for location in logic.virtual})
         state, available, _ = logic.sweep(placements, logic.new_state(dict(counts)))
@@ -631,23 +838,131 @@ class TrackerSession:
             return snapshot['bool'].get(key)
         return None
 
+    def tracked_items(self):
+        return {r["item"] for r in (self.metadata or {}).get("inventory", []) if isinstance(r, dict) and r.get("item")}
+
+    def _live_only_snapshot(self, marker):
+        """Build a snapshot directly from live memory when no matching progress.sav is on disk yet."""
+        from oot_rando.tracker.live_memory import LiveUnavailable
+        if self.live is None or not marker:
+            return None, None
+        try:
+            live = self.live.snapshot()
+        except LiveUnavailable as error:
+            self.live_status = str(error)
+            return None, None
+        if live["bool"].get(int(marker)) is not True:
+            self.live_status = "the running game is not this seed" + chr(39) + "s"
+            return None, None
+        self.live_connected = True
+        self.live_bool64 = bool(live.get("bool64_complete", False))
+        self.live_status = ""
+        import time
+        snap = {
+            "bool": dict(live["bool"]),
+            "bool64": dict(live.get("bool64") or {}),
+            "bool64_complete": self.live_bool64,
+            "int": dict(live.get("int") or {}),
+            "enum": dict(live.get("enum") or {}),
+            "strings": {},
+            "sha256": live["sha256"],
+            "mtime_ns": int(time.time() * 1e9),
+        }
+        return snap, live["sha256"]
+
+    def _manual_checked_ids(self):
+        manual_obj = getattr(self, "manual", None)
+        if manual_obj is None:
+            return set()
+        raw_manual = getattr(manual_obj, "checked", None)
+        if callable(raw_manual):
+            try:
+                raw_manual = raw_manual()
+            except Exception:
+                raw_manual = None
+        if isinstance(raw_manual, (set, frozenset, list, dict)):
+            return set(raw_manual)
+        return set()
+
+    def party_card_summary(self):
+        """Return a PartySaveCardWidget-compatible summary dict mirroring current tracker state."""
+        from oot_rando.gui.party_save_card import build_party_summary_from_counts
+        tracked = self.tracked_items()
+        with self._lock:
+            counts, known = Counter(self._inventory[0]), set(self._inventory[1])
+            auto_done = set(self._automatic)
+            slot_name = getattr(self, "_last_slot_name", "Live") or "Live"
+            mtime_ns = int(getattr(self, "_last_mtime_ns", 0) or 0)
+            observed = bool(self._observed)
+        manual_extra = {gid for gid in (self._manual_checked_ids() - auto_done) if gid in ((self.metadata or {}).get("checks") or {})}
+        total = len((self.metadata or {}).get("checks") or {})
+        return build_party_summary_from_counts(
+            counts,
+            known,
+            tracked,
+            done=len(auto_done) + len(manual_extra),
+            total=total,
+            slot=slot_name,
+            saved_mtime_ns=mtime_ns,
+            started=observed,
+            base_save_mtime_ns=mtime_ns,
+            live_active=bool(getattr(self, "live_connected", False)),
+        )
+
     def refresh(self):
-        """Called off the Tk thread. Invalid reads retain the last good display."""
+        """Called off the UI thread. Invalid reads retain the last good display."""
         path = str(self.save_path).strip()
+        self.live_connected = False
         if not self.metadata:
             return self._failure('This old seed has no tracking data. Generate a new seed.')
-        if not path:
-            return self._failure('Choose the progress.sav file of the game to track.')
+        marker = self.metadata.get('seed_marker')
+        live_digest, self.live_status = None, ''
+        retained_end_of_run = False
         try:
-            snapshot = load_snapshot(path)
-            marker = self.metadata.get('seed_marker')
-            if not marker or snapshot['bool'].get(int(marker)) is not True:
-                return self._failure('This save is not linked to this seed. Start a new game with this seed.', reset=True)
-            live_digest, self.live_status = None, ''
-            if self.live is not None:
-                live_digest = self._merge_live(snapshot, int(marker))
-            token = (str(Path(path).resolve()), snapshot['sha256'], live_digest)
-            if token == self._fingerprint:
+            if not path:
+                snapshot, live_digest = self._live_only_snapshot(marker)
+                if snapshot is None:
+                    prev_lo = getattr(self, "_last_live_only", None)
+                    if prev_lo and marker and prev_lo[0] == int(marker):
+                        snapshot = _clone_snapshot(prev_lo[1])
+                        retained_end_of_run = True
+                        token = ("live-only", snapshot["sha256"], "retained")
+                    else:
+                        return self._failure('Choose the progress.sav file of the game to track.')
+                else:
+                    self._last_live_only = (int(marker), _clone_snapshot(snapshot), live_digest)
+                    token = ("live-only", snapshot["sha256"], live_digest)
+                resolved_path = ""
+            else:
+                snapshot = load_snapshot(path)
+                if not marker or snapshot['bool'].get(int(marker)) is not True:
+                    live_snap, live_digest = self._live_only_snapshot(marker)
+                    if live_snap is None:
+                        return self._failure('This save is not linked to this seed. Start a new game with this seed.', reset=True)
+                    snapshot = live_snap
+                    self._last_live_only = (int(marker), _clone_snapshot(snapshot), live_digest)
+                    resolved_path = ""
+                    token = ("live-only", snapshot["sha256"], live_digest)
+                else:
+                    resolved_path = str(Path(path).resolve())
+                    disk_sha = snapshot["sha256"]
+                    if self.live is not None:
+                        live_digest = self._merge_live(snapshot, int(marker))
+                    if live_digest:
+                        self._last_live_run = (resolved_path, disk_sha, _clone_snapshot(snapshot), live_digest)
+                        token = (resolved_path, disk_sha, live_digest)
+                    else:
+                        prev_run = getattr(self, "_last_live_run", None)
+                        if prev_run and prev_run[0] == resolved_path and prev_run[1] == disk_sha:
+                            snapshot = _clone_snapshot(prev_run[2])
+                            retained_end_of_run = True
+                            token = (resolved_path, disk_sha, ("retained", prev_run[3]))
+                        else:
+                            self._last_live_run = None
+                            token = (resolved_path, disk_sha, None)
+            manual_ids = self._manual_checked_ids()
+            full_token = (token, tuple(sorted(manual_ids)))
+            if full_token == self._fingerprint:
                 if self._good_summary:
                     self._summary = dict(self._good_summary)
                 return dict(self._summary)
@@ -656,71 +971,38 @@ class TrackerSession:
             goal_key = self.metadata.get('goal_marker')
             goal = bool(goal_key) and snapshot['bool'].get(int(goal_key)) is True
             access = self._availability(snapshot, self.metadata)
-            inv_counts, inv_known = self.observed_inventory(snapshot, self.metadata)
-            observed_checks = Counter()
-            bottle_checks = 0
-            for gid in automatic:
-                row = self.metadata["checks"].get(gid) or {}
-                if row.get("item"):
-                    observed_checks[row["item"]] += 1
-                if is_bottle_item_or_actor(row.get("item", ""), row.get("actor", ""), row.get("reward", "")):
-                    bottle_checks += 1
-            manual_obj = getattr(self, "manual", None)
-            if manual_obj is not None:
-                raw_manual = getattr(manual_obj, "checked", None)
-                if callable(raw_manual):
-                    try:
-                        raw_manual = raw_manual()
-                    except Exception:
-                        raw_manual = None
-                if isinstance(raw_manual, (set, frozenset, list, dict)):
-                    for gid in set(raw_manual) - automatic:
-                        row = self.metadata["checks"].get(gid) or {}
-                        if not row.get("collection") and is_bottle_item_or_actor(row.get("item", ""), row.get("actor", ""), row.get("reward", "")):
-                            bottle_checks += 1
-            b_cnt = resolve_bottle_count(
+            inv_counts, inv_known, _done_total = resolve_snapshot_inventory(
                 snapshot,
-                inv_counts,
-                observed_checks,
-                starting_bottles=count_starting_bottles(self.manifest),
-                collected_bottles=bottle_checks,
+                self.metadata,
+                self.manifest,
+                automatic_checks=automatic,
+                manual_checked=manual_ids,
+                tracked_items=self.tracked_items(),
             )
-            inv_counts["Bottle"] = b_cnt
-            for item_name, amt in observed_checks.items():
-                if item_name in ("Gold Skulltula Token", "Heart Container", "Piece of Heart"):
-                    inv_counts[item_name] = max(inv_counts[item_name], amt)
-                elif item_name in _SONG_STRING_TOKENS.values() or item_name.endswith('Song') or 'Lullaby' in item_name or item_name.startswith(('Minuet ', 'Bolero ', 'Serenade ', 'Requiem ', 'Nocturne ', 'Prelude ')):
-                    inv_counts[item_name] = max(inv_counts[item_name], amt)
-            rupee_val = snapshot_rupees(snapshot)
-            if rupee_val is not None:
-                inv_counts["Rupees"] = rupee_val
-                inv_known.add("Rupees")
-            strings_map = snapshot.get('strings') if isinstance(snapshot, dict) else None
-            if isinstance(strings_map, dict):
-                for val in strings_map.values():
-                    sg = _SONG_STRING_TOKENS.get(str(val))
-                    if sg:
-                        inv_counts[sg] = max(inv_counts[sg], 1)
             inventory = (inv_counts, inv_known)
             from oot_rando.patching.key_adapter import dungeon_keys
             keys = dungeon_keys(self.metadata.get('keys'), snapshot)
-            stamp = datetime.fromtimestamp(snapshot['mtime_ns'] / 1e9).strftime('%H:%M:%S')
-            status = 'Synced with the latest save'
+            mtime_val = int(snapshot.get('mtime_ns') or 0)
+            stamp = datetime.fromtimestamp(mtime_val / 1e9).strftime('%H:%M:%S') if mtime_val > 0 else datetime.now().strftime('%H:%M:%S')
+            status = 'Synced with end-of-run snapshot' if retained_end_of_run else 'Synced with the latest save'
             if live_digest:
                 stamp = datetime.now().strftime('%H:%M:%S')
-                status = 'Real time (game memory)' + ('' if self.live_bool64 else ' • chests at the latest save')
+                status = 'Real time (game memory)' + ('' if self.live_bool64 else ' · chests at the latest save')
             elif self.live_status:
-                status += ' • real time unavailable: ' + self.live_status
+                status += ' · real time unavailable: ' + self.live_status
             if self._logic_error:
-                status += ' • accessibility unavailable: ' + self._logic_error
+                status += ' · accessibility unavailable: ' + self._logic_error
             elif not self.metadata.get('logic'):
-                status += ' • accessibility not available for this seed'
+                status += ' · accessibility not available for this seed'
+            slot_lbl = Path(path).parent.name if (path and Path(path).parent.name.startswith("slot_")) else "Live"
             with self._lock:
                 self._automatic, self._access = automatic, access
                 self._goal = self._goal or goal
                 self._inventory = inventory
                 self._keys = keys
-                self._fingerprint, self._observed, self._source_path = token, True, path
+                self._last_slot_name = slot_lbl
+                self._last_mtime_ns = mtime_val
+                self._fingerprint, self._observed, self._source_path = full_token, True, path
                 self._summary = {'status': status, 'updated_at': stamp, 'automatic': len(automatic),
                                  'available': sum(v == 'available' for v in access.values()),
                                  'blocked': sum(v == 'blocked' for v in access.values()),
@@ -731,36 +1013,38 @@ class TrackerSession:
             return self._failure('Lecture indisponible : ' + str(error))
 
     def _merge_live(self, snapshot, marker):
-        """Overlay the running game's bools on the save's; None when not usable.
-
-        Live bools are used only when the running game also carries this seed's marker
-        (title screen, another seed or a game not started: save only). The live Bool64bitKey
-        flags replace the save's when they could be read; otherwise they stay from the save.
-        """
+        """Overlay the running game bools/ints/enums on the save; None when not usable."""
         from oot_rando.tracker.live_memory import LiveUnavailable
+        self.live_connected = False
         try:
             live = self.live.snapshot()
         except LiveUnavailable as error:
             self.live_status = str(error)
             return None
         if live['bool'].get(marker) is not True:
-            self.live_status = 'the running game is not this seed\'s'
+            self.live_status = "the running game is not this seed" + chr(39) + "s"
             return None
         snapshot['bool'] = {**snapshot['bool'], **live['bool']}
         self.live_bool64 = live.get('bool64_complete', False)
         if self.live_bool64:
             snapshot['bool64'] = live['bool64']
+        if isinstance(live.get('int'), dict):
+            snapshot['int'] = {**(snapshot.get('int') or {}), **live['int']}
+        if isinstance(live.get('enum'), dict):
+            snapshot['enum'] = {**(snapshot.get('enum') or {}), **live['enum']}
+        self.live_connected = True
         return live['sha256']
 
     def _failure(self, message, reset=False):
         with self._lock:
-            # A different slot must never inherit collection from the previous one.
             if reset or (self._source_path and str(self.save_path).strip() != self._source_path):
                 self._automatic, self._access, self._soul_reasons = set(), {}, {}
                 self._inventory = (Counter(), set())
                 self._goal = False
+                self._last_live_run = None
+                self._last_live_only = None
                 self._fingerprint, self._observed, self._source_path = None, False, ''
                 self._good_summary = None
                 self._summary.update(updated_at='', automatic=0, available=0, blocked=0, unknown=len(self.checks))
-            self._summary['status'] = message + (' • last state kept' if self._observed else '')
+            self._summary['status'] = message + (' · last state kept' if self._observed else '')
             return dict(self._summary)

@@ -158,6 +158,13 @@ class PartiesPageQt(QWidget):
         self._body_lay.addWidget(self.actions_bar)
 
         self._last_save_sig = None
+        self._live_active_summary = None
+        self._active_card_widget = None
+        self._dirty_while_hidden = False
+        self._live_card_timer = QTimer(self)
+        self._live_card_timer.setSingleShot(True)
+        self._live_card_timer.setInterval(250)
+        self._live_card_timer.timeout.connect(self._apply_live_active_card_update)
         self._save_watch_timer = QTimer(self)
         self._save_watch_timer.setInterval(300_000)
         self._save_watch_timer.timeout.connect(self._poll_save_changes)
@@ -168,7 +175,7 @@ class PartiesPageQt(QWidget):
         self._body_lay.addWidget(self.lib_path_lbl)
 
         self.refresh_note_lbl = QLabel(
-            "Save cards auto-refresh every 5 minutes (click Refresh to update immediately).",
+            "Active adventure mirrors live gameplay automatically and snapshots on save or game exit (click Refresh anytime).",
             body,
         )
         self.refresh_note_lbl.setObjectName("MutedLabel")
@@ -477,8 +484,12 @@ class PartiesPageQt(QWidget):
         self._ensure_party_icons()
         prepared = [self._prepare_party_entry(p) for p in shown]
         prepared.sort(key=lambda item: item[0])
+        self._active_card_widget = None
         for _sort_key, party, pre_summary, pre_err in prepared:
-            self.cards_lay.addWidget(self._build_party_card(party, pre_summary, pre_err))
+            card_w = self._build_party_card(party, pre_summary, pre_err)
+            if self.party_library and party.get("id") == self.party_library.active_id:
+                self._active_card_widget = card_w
+            self.cards_lay.addWidget(card_w)
 
     def _compute_save_signature(self):
         """Fingerprint slot progress.sav files across library save roots and sibling save-work."""
@@ -531,10 +542,80 @@ class PartiesPageQt(QWidget):
         self.render_parties()
         self.state.status_changed.emit("Refreshed save cards.")
 
+    def on_tracker_party_snapshot(self, summary: dict, event_kind: str = "live") -> None:
+        if not self._parties_enabled or self.party_library is None or not isinstance(summary, dict):
+            return
+        active_id = self.party_library.active_id
+        if not active_id:
+            return
+        ctx_id = (self.state.party_context or {}).get("id") if isinstance(self.state.party_context, dict) else None
+        if ctx_id and ctx_id != active_id:
+            return
+        try:
+            party = self.party_library.get(active_id)
+        except Exception:
+            return
+        seed_id = str(party.get("seed_id") or "")
+        self._live_active_summary = (active_id, dict(summary))
+        if event_kind in ("save", "run_end"):
+            from oot_rando.gui.party_save_card import clear_save_summary_cache, save_party_card_snapshot
+            save_party_card_snapshot(self.party_library.tracker_dir(active_id), seed_id, summary)
+            clear_save_summary_cache()
+            if event_kind == "run_end":
+                QTimer.singleShot(750, lambda aid=active_id, sid=seed_id: self._finalize_run_end_snapshot(aid, sid))
+        if self.isVisible():
+            if not self._live_card_timer.isActive():
+                self._live_card_timer.start()
+        else:
+            self._dirty_while_hidden = True
+
+    def _finalize_run_end_snapshot(self, party_id: str, seed_id: str) -> None:
+        if self.party_library is None or self.party_library.active_id != party_id:
+            return
+        try:
+            from oot_rando.parties import running_game
+            if running_game() is None:
+                self.party_library.refresh()
+        except Exception:
+            pass
+        from oot_rando.gui.party_save_card import clear_save_summary_cache
+        clear_save_summary_cache()
+        self._last_save_sig = self._compute_save_signature()
+        if self.isVisible():
+            self._apply_live_active_card_update()
+        else:
+            self._dirty_while_hidden = True
+
+    def _apply_live_active_card_update(self) -> None:
+        if not self._parties_enabled or self.party_library is None:
+            return
+        active_id = self.party_library.active_id
+        if not active_id:
+            return
+        if self._active_card_widget is not None:
+            idx = self.cards_lay.indexOf(self._active_card_widget)
+            if idx >= 0:
+                try:
+                    party = self.party_library.get(active_id)
+                    _sk, _p, pre_summary, pre_err = self._prepare_party_entry(party)
+                    new_card = self._build_party_card(party, pre_summary, pre_err)
+                    old_card = self._active_card_widget
+                    self.cards_lay.insertWidget(idx, new_card)
+                    self.cards_lay.removeWidget(old_card)
+                    old_card.deleteLater()
+                    self._active_card_widget = new_card
+                    return
+                except Exception:
+                    pass
+        self.render_parties()
+
     def showEvent(self, event) -> None:
         super().showEvent(event)
         if self._parties_enabled and not self._save_watch_timer.isActive():
             self._save_watch_timer.start()
+        if self._dirty_while_hidden:
+            self._dirty_while_hidden = False
+            self._apply_live_active_card_update()
         self._poll_save_changes()
 
     def hideEvent(self, event) -> None:
@@ -543,6 +624,7 @@ class PartiesPageQt(QWidget):
             self._save_watch_timer.stop()
 
     def _prepare_party_entry(self, party: dict):
+        from oot_rando.gui.party_save_card import load_party_card_snapshot, reconcile_party_card_summary
         ident = party["id"]
         active = bool(self.party_library and ident == self.party_library.active_id)
         bundle = self.party_library.bundle(party)
@@ -551,14 +633,21 @@ class PartiesPageQt(QWidget):
         summary = None
         summary_err = ""
         try:
-            if active and live_saves.is_dir():
-                summary = summarize_party_save(bundle / "seed", live_saves)
-            if (not summary or not summary.get("started")) and snap_saves.is_dir():
-                snap_summary = summarize_party_save(bundle / "seed", snap_saves)
-                if snap_summary and snap_summary.get("started"):
-                    summary = snap_summary
-            if summary is None:
-                summary = summarize_party_save(bundle / "seed", live_saves if active else snap_saves)
+            if active and self._live_active_summary and self._live_active_summary[0] == ident and self._live_active_summary[1].get("live_active"):
+                summary = dict(self._live_active_summary[1])
+            else:
+                if active and live_saves.is_dir():
+                    summary = summarize_party_save(bundle / "seed", live_saves)
+                if (not summary or not summary.get("started")) and snap_saves.is_dir():
+                    snap_summary = summarize_party_save(bundle / "seed", snap_saves)
+                    if snap_summary and snap_summary.get("started"):
+                        summary = snap_summary
+                if summary is None:
+                    summary = summarize_party_save(bundle / "seed", live_saves if active else snap_saves)
+                snap_card = load_party_card_snapshot(self.party_library.tracker_dir(ident), str(party.get("seed_id") or ""))
+                summary = reconcile_party_card_summary(summary, snap_card)
+                if active and self._live_active_summary and self._live_active_summary[0] == ident:
+                    summary = reconcile_party_card_summary(summary, self._live_active_summary[1])
         except Exception as exc:
             _LOG.warning("Failed rendering save card for party %s", ident, exc_info=True)
             summary_err = str(exc)
@@ -583,7 +672,7 @@ class PartiesPageQt(QWidget):
         if summary is None and not summary_err:
             _sk, _p, summary, summary_err = self._prepare_party_entry(party)
         started = bool(summary and summary.get("started"))
-        status_text = "ACTIVE" if active else ("In progress" if started else "Not started yet")
+        status_text = "ACTIVE · LIVE" if (active and bool((summary or {}).get("live_active"))) else ("ACTIVE" if active else ("In progress" if started else "Not started yet"))
 
         card = QFrame(self.cards_host)
         card.setObjectName("Card")

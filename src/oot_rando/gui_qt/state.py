@@ -253,9 +253,20 @@ class QtAppState(QObject):
 
     def _find_newest_save_path(self) -> Optional[Path]:
         if self.party_context and self.party_context.get("saves"):
-            saves = Path(self.party_context["saves"])
-            candidates = list(saves.glob("slot_*/progress.sav"))
-            return max(candidates, key=lambda p: p.stat().st_mtime) if candidates else None
+            from oot_rando.gui.party_save_card import _load_tracking_metadata, _select_party_save
+            saves = auto_tracker.resolve_party_save_root(
+                self.party_context.get("saves"),
+                self.party_context.get("mods"),
+            )
+            marker = None
+            if self.artifact and Path(self.artifact).is_dir():
+                _mp, meta = _load_tracking_metadata(Path(self.artifact))
+                if isinstance(meta, dict):
+                    marker = meta.get("seed_marker")
+            picked, _stat, _snap = _select_party_save(saves, seed_marker=marker)
+            if picked is None and marker is not None:
+                picked, _stat, _snap = _select_party_save(saves, seed_marker=None)
+            return picked
         return auto_tracker.newest_save(self.hookshot_root(), TITLE, self.mods or None)
 
     def follow_newest_save(self) -> bool:

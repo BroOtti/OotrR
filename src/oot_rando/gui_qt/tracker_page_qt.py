@@ -126,6 +126,7 @@ class _TrackerPopoutDialog(QDialog):
 
 class TrackerPageQt(QWidget):
     tracker_updated = Signal()
+    live_party_snapshot = Signal(dict, str)
 
     def __init__(
         self,
@@ -264,9 +265,13 @@ class TrackerPageQt(QWidget):
 
         lay.addWidget(card, 1)
 
+        self._last_mirror_sig = None
+        self._was_live_connected = False
+        self._last_disk_save_sig = None
+
         # Periodic save / live-memory poll
         self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(2000)
+        self._poll_timer.setInterval(1500)
         self._poll_timer.timeout.connect(self._tick)
         self._poll_timer.start()
 
@@ -286,6 +291,9 @@ class TrackerPageQt(QWidget):
         self.state.check_states = {}
         self.state.tracker_counts = None
         self._last_signature = None
+        self._last_mirror_sig = None
+        self._was_live_connected = False
+        self._last_disk_save_sig = None
 
         if not self.state.artifact or not Path(self.state.artifact).is_dir():
             self.conn_lbl.setText("Open a seed to start tracking.")
@@ -352,8 +360,13 @@ class TrackerPageQt(QWidget):
         when = str(info.get("updated_at") or "")
         self.state.connection_status = label + (" · " + when if when else "")
         self.conn_lbl.setText(self.state.connection_status)
+        live_ok = bool(getattr(tracker, "live_connected", False))
         linked = bool(self.state.save_path) and Path(self.state.save_path).is_file()
-        self.sync_dot.set_state("ok" if linked else "warn")
+        self.sync_dot.set_state("ok" if (linked or live_ok) else "warn")
+
+        want_ms = 500 if ((self._hud is not None and self._hud.enabled) or live_ok) else 1500
+        if self._poll_timer.interval() != want_ms:
+            self._poll_timer.setInterval(want_ms)
 
         states = {chk["id"]: tracker.check_state(chk["id"]) for chk in self.state.current_checks}
         sig = tuple((cid, tuple(sorted(st.items()))) for cid, st in states.items())
@@ -362,7 +375,43 @@ class TrackerPageQt(QWidget):
             self.state.check_states = states
             self.render_tracker()
             self.state.state_changed.emit()
+
+        inv, _readable, _tracked = tracker.inventory()
+        keys = tracker.keys()
+        mirror_sig = (sig, tuple(sorted(inv.items())), tuple(str(k) for k in keys), live_ok)
+        disk_sig = None
+        if linked:
+            try:
+                sp = Path(self.state.save_path)
+                st_info = sp.stat()
+                disk_sig = (str(sp), st_info.st_mtime_ns, st_info.st_size)
+            except OSError:
+                disk_sig = None
+        was_live = self._was_live_connected
+        self._was_live_connected = live_ok
+        prev_disk = self._last_disk_save_sig
+        self._last_disk_save_sig = disk_sig
+        if getattr(tracker, "_observed", False) and hasattr(tracker, "party_card_summary"):
+            card_summary = tracker.party_card_summary()
+            if disk_sig is not None:
+                card_summary["base_save_mtime_ns"] = disk_sig[1]
+            if was_live and not live_ok:
+                self._last_mirror_sig = mirror_sig
+                self.tracker_updated.emit()
+                self.live_party_snapshot.emit(card_summary, "run_end")
+                QTimer.singleShot(650, self._tick)
+            elif prev_disk is not None and disk_sig is not None and disk_sig != prev_disk:
+                self._last_mirror_sig = mirror_sig
+                self.tracker_updated.emit()
+                self.live_party_snapshot.emit(card_summary, "save")
+            elif mirror_sig != self._last_mirror_sig:
+                self._last_mirror_sig = mirror_sig
+                self.tracker_updated.emit()
+                self.live_party_snapshot.emit(card_summary, "live")
+        elif mirror_sig != self._last_mirror_sig:
+            self._last_mirror_sig = mirror_sig
             self.tracker_updated.emit()
+
         if self._hud is not None and self._hud.enabled:
             self._update_hud(states)
 
@@ -541,8 +590,8 @@ class TrackerPageQt(QWidget):
             self.state.check_states = states
         inv, readable, tracked = tracker.inventory()
         keys = tracker.keys()
-        hud_sig = (tuple(sorted(inv.items())), tuple(str(k) for k in keys), len(states), sum(1 for v in states.values() if v.get("completed")))
-        live_ok = bool(getattr(tracker, "live_status", ""))
+        live_ok = bool(getattr(tracker, "live_connected", False))
+        hud_sig = (tuple(sorted(inv.items())), tuple(str(k) for k in keys), len(states), sum(1 for v in states.values() if v.get("completed")), live_ok)
         if hud_sig != self._last_hud_sig:
             self._last_hud_sig = hud_sig
             model = game_overlay.overlay_model(inv, readable, tracked, self.state.current_checks, states, keys)
@@ -551,7 +600,9 @@ class TrackerPageQt(QWidget):
         if self._hud.icons and getattr(self._hud.icons, "status", ""):
             extra.append(self._hud.icons.status)
         if live_ok:
-            extra.append("real time: " + str(tracker.live_status))
+            extra.append("real time: connected")
+        elif getattr(tracker, "live_status", ""):
+            extra.append("real time unavailable: " + str(tracker.live_status))
         self.hud_status_lbl.setText(" · ".join([self._hud.status] + extra))
 
     def _on_hud_closed(self) -> None:

@@ -31,7 +31,7 @@ GRID = [
      ('Farores Wind', 'Far', 'Farore\'s Wind', 1, MAGIC), ('Nayrus Love', 'Nay', 'Nayru\'s Love', 1, MAGIC),
      ('Fire Arrows', 'FA', 'Fire Arrows', 1, MAGIC), ('Ice Arrows', 'IA', 'Ice Arrows', 1, MAGIC),
      ('Light Arrows', 'LA', 'Light Arrows', 1, MAGIC), ('Zeldas Letter', 'ZL', 'Zelda\'s Letter', 1, ITEMS),
-     ('Stone of Agony', 'SA', 'Stone of Agony', 1, ITEMS)],
+     ('Stone of Agony', 'SA', 'Echo Gem', 1, ITEMS)],
     [('Kokiri Emerald', 'KE', 'Kokiri Emerald', 1, '#3c9a5c'), ('Goron Ruby', 'GR', 'Goron Ruby', 1, '#b8463c'),
      ('Zora Sapphire', 'ZS', 'Zora Sapphire', 1, '#3c6fb8'), ('Forest Medallion', 'Fo', 'Forest Medallion', 1, '#3c8f4a'),
      ('Fire Medallion', 'Fi', 'Fire Medallion', 1, '#b8553a'), ('Water Medallion', 'Wa', 'Water Medallion', 1, '#3a74b8'),
@@ -598,6 +598,12 @@ if __name__ == '__main__':
     app.mainloop()
 
 def overlay_model(counts, readable, tracked, checks, states, keys=None):
+    norm_counts = dict(counts or {})
+    if norm_counts.get("Echo Gem") and not norm_counts.get("Stone of Agony"):
+        norm_counts["Stone of Agony"] = norm_counts["Echo Gem"]
+    if norm_counts.get("Goggles of Truth") and not norm_counts.get("Lens of Truth"):
+        norm_counts["Lens of Truth"] = norm_counts["Goggles of Truth"]
+    counts = norm_counts
     model = _raw_overlay_model(counts, readable, tracked, checks, states, keys) if keys is not None else _raw_overlay_model(counts, readable, tracked, checks, states)
     b_cnt = max(0, min(5, int((counts or {}).get("Bottle", 0) or 0)))
     if isinstance(model, dict):

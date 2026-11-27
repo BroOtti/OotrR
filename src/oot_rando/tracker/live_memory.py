@@ -54,6 +54,22 @@ BOOL64_TYPE = 0xC58                       # GameDataMgr offset of the Bool64bitK
 BOOL64_SCAN = range(0xC08, 0xD08, 8)      # other offsets tried if the game's layout moved
 BOOL64_RECORD = 16
 BOOL64_PROBE = 0xECDC46B409ED7D38         # the game's first Gold Skulltula: every save knows it
+INT_MGR_OFFSET = 0xC8                     # GameDataMgr state_kind[1]: Int table (40B stride, s32 at +28)
+INT_ENTRY_SIZE = 40
+INT_VAL_OFFSET = 28
+INT_PROBE = 0xA77921D7                    # murmur3(PlayerStatus.CurrentRupee), always present
+ENUM_MGR_OFFSET = 0x248                   # GameDataMgr state_kind[3]: Enum table (56B stride, u32 at +28)
+ENUM_ENTRY_SIZE = 56
+ENUM_VAL_OFFSET = 28
+ENUM_PROBE = 0xBC32CE24                   # C-button equip enum, always present
+INT_MGR_OFFSET = 0xC8                     # GameDataMgr state_kind[1]: Int table (40B stride, s32 at +28)
+INT_ENTRY_SIZE = 40
+INT_VAL_OFFSET = 28
+INT_PROBE = 0xA77921D7                    # murmur3(PlayerStatus.CurrentRupee), always present
+ENUM_MGR_OFFSET = 0x248                   # GameDataMgr state_kind[3]: Enum table (56B stride, u32 at +28)
+ENUM_ENTRY_SIZE = 56
+ENUM_VAL_OFFSET = 28
+ENUM_PROBE = 0xBC32CE24                   # C-button equip enum, always present
 EMULATOR_EXES = {'lichii.exe', 'ryuchii.exe', 'eden.exe', 'yuzu.exe', 'suyu.exe', 'citron.exe', 'sudachi.exe'}
 EXTRA_EMULATORS_KEY = 'extra_emulators'   # gui_state.json: executables the player added (Setup page)
 
@@ -109,6 +125,54 @@ GUEST_CODE = range(0x80000000, 0x84000000, 0x1000)   # where emulators load the 
 
 class LiveUnavailable(Exception):
     pass
+
+
+def parse_scalars(table, entries, count, entry_size, val_offset, signed=True):
+    """{hash: int} from a GameDataMgr open-addressing (hash, index) table and typed entries."""
+    fmt = "<i" if signed else "<I"
+    result = {}
+    max_entries = (len(entries) // entry_size) if entry_size > 0 else 0
+    limit = min(count, max_entries)
+    usable = len(table) - (len(table) % 8)
+    for offset in range(0, usable, 8):
+        key, index = struct.unpack_from("<II", table, offset)
+        if key and index < limit:
+            result[key] = struct.unpack_from(fmt, entries, index * entry_size + val_offset)[0]
+    return result
+
+
+def parse_ints(table, entries, count):
+    """{hash: int} from GameDataMgr Int table (40-byte entries, signed s32 at +28)."""
+    return parse_scalars(table, entries, count, INT_ENTRY_SIZE, INT_VAL_OFFSET, signed=True)
+
+
+def parse_enums(table, entries, count):
+    """{hash: int} from GameDataMgr Enum table (56-byte entries, unsigned u32 at +28)."""
+    return parse_scalars(table, entries, count, ENUM_ENTRY_SIZE, ENUM_VAL_OFFSET, signed=False)
+
+
+def parse_scalars(table, entries, count, entry_size, val_offset, signed=True):
+    """{hash: int} from a GameDataMgr open-addressing (hash, index) table and typed entries."""
+    fmt = "<i" if signed else "<I"
+    result = {}
+    max_entries = (len(entries) // entry_size) if entry_size > 0 else 0
+    limit = min(count, max_entries)
+    usable = len(table) - (len(table) % 8)
+    for offset in range(0, usable, 8):
+        key, index = struct.unpack_from("<II", table, offset)
+        if key and index < limit:
+            result[key] = struct.unpack_from(fmt, entries, index * entry_size + val_offset)[0]
+    return result
+
+
+def parse_ints(table, entries, count):
+    """{hash: int} from GameDataMgr Int table (40-byte entries, signed s32 at +28)."""
+    return parse_scalars(table, entries, count, INT_ENTRY_SIZE, INT_VAL_OFFSET, signed=True)
+
+
+def parse_enums(table, entries, count):
+    """{hash: int} from GameDataMgr Enum table (56-byte entries, unsigned u32 at +28)."""
+    return parse_scalars(table, entries, count, ENUM_ENTRY_SIZE, ENUM_VAL_OFFSET, signed=False)
 
 
 def parse_bools(table, entries, count):
@@ -768,8 +832,38 @@ class LiveGameData:
             digest.update(raw_records)
         except LiveUnavailable as error:
             snapshot['bool64_status'] = str(error)
+        try:
+            snapshot['int'], raw_ints = self._scalar_table(
+                manager, INT_MGR_OFFSET, INT_ENTRY_SIZE, INT_VAL_OFFSET, signed=True, probe=INT_PROBE
+            )
+            digest.update(raw_ints)
+        except LiveUnavailable as error:
+            snapshot['int_status'] = str(error)
+        try:
+            snapshot['enum'], raw_enums = self._scalar_table(
+                manager, ENUM_MGR_OFFSET, ENUM_ENTRY_SIZE, ENUM_VAL_OFFSET, signed=False, probe=ENUM_PROBE
+            )
+            digest.update(raw_enums)
+        except LiveUnavailable as error:
+            snapshot['enum_status'] = str(error)
         snapshot['sha256'] = digest.hexdigest()
         return snapshot
+
+    def _scalar_table(self, manager, mgr_offset, entry_size, val_offset, *, signed, probe=None):
+        count = self.u32(manager + mgr_offset + 0x08)
+        entries = self.u64(manager + mgr_offset + 0x10)
+        table = self.u64(manager + mgr_offset + 0x18)
+        size = self.u32(manager + mgr_offset + 0x24)
+        if not (table and entries and 0 < size <= MAX_TABLE and 0 < count <= MAX_BOOLS):
+            raise LiveUnavailable('unexpected GameData scalar table')
+        raw_table = self.memory.read(table, size * 8)
+        raw_entries = self.memory.read(entries, count * entry_size)
+        values = parse_scalars(raw_table, raw_entries, count, entry_size, val_offset, signed=signed)
+        if probe is not None and probe not in values:
+            raise LiveUnavailable('GameData scalar probe not found')
+        pack_fmt = "<Ii" if signed else "<II"
+        packed = b"".join(struct.pack(pack_fmt, k, values[k]) for k in sorted(values))
+        return values, packed
 
     def _bool64(self, manager):
         """({key: True} of the set Bool64bitKey flags, raw records), or LiveUnavailable."""

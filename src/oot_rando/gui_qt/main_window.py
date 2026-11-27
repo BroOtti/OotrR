@@ -362,6 +362,7 @@ class RandomizerWindow(QMainWindow):
         self.multiworld_page.patch_installed.connect(self._on_seed_generated)
         self.multiworld_page.party_generated.connect(self._on_party_generated)
         self.tracker_page.tracker_updated.connect(self.multiworld_page.push_tracker_progress)
+        self.tracker_page.live_party_snapshot.connect(self.parties_page.on_tracker_party_snapshot)
         self._add_page("multiworld", "Multiworld", "Multiworld", "Play with friends through Archipelago. Three steps.", self.multiworld_page)
 
         midna_title = "Midna" + chr(39) + "s Devotion (Mods)"

@@ -382,61 +382,71 @@ def summarize_party_save(seed_dir, saves_dir):
         except Exception:
             return _empty_summary(total, tracked)
 
-    counts, known = TrackerSession.observed_inventory(snapshot, metadata)
-    _apply_string_snapshot_items(snapshot, counts)
-    done = 0
-    bottle_checks = 0
-    observed_counts = Counter()
-    for _gid, row in checks_map.items():
-        ref = row.get("collection") if isinstance(row, dict) else None
-        if ref and TrackerSession._collected(ref, snapshot, metadata) is True:
-            done += 1
-            if row.get("item"):
-                observed_counts[row["item"]] += 1
-            if is_bottle_item_or_actor(row.get("item", ""), row.get("actor", ""), row.get("reward", "")):
-                bottle_checks += 1
-
-    song_names = {s[0] for s in SONGS_TOP + SONGS_WARP + SONGS_EXTRA}
-    for item, amount in observed_counts.items():
-        if item in ("Gold Skulltula Token", "Heart Container", "Piece of Heart"):
-            counts[item] = max(counts[item], amount)
-        elif item in tracked or item in song_names:
-            counts[item] = max(counts[item], amount)
-
-    bottle_count = resolve_bottle_count(
+    from oot_rando.tracker.auto_tracker import resolve_snapshot_inventory
+    counts, known, done = resolve_snapshot_inventory(
         snapshot,
-        counts,
-        observed_counts,
-        max_bottles=5,
-        starting_bottles=starting_bottles,
-        collected_bottles=bottle_checks,
+        metadata,
+        manifest,
+        tracked_items=tracked,
     )
-    counts["Bottle"] = bottle_count
+    result = build_party_summary_from_counts(
+        counts,
+        known,
+        tracked,
+        done=done,
+        total=total,
+        slot=sav.parent.name,
+        saved_mtime_ns=mt_ns,
+        started=True,
+        base_save_mtime_ns=mt_ns,
+        live_active=False,
+    )
+    if len(_SAVE_SUMMARY_CACHE) > 64:
+        _SAVE_SUMMARY_CACHE.clear()
+    _SAVE_SUMMARY_CACHE[cache_key] = result
+    return result
+
+
+CARD_SNAPSHOT_FILENAME = "card_snapshot.json"
+
+
+def build_party_summary_from_counts(
+    counts,
+    known,
+    tracked,
+    *,
+    done: int,
+    total: int,
+    slot: str = "slot_00",
+    saved_mtime_ns: int = 0,
+    started: bool = True,
+    base_save_mtime_ns: int = 0,
+    live_active: bool = False,
+) -> dict:
+    norm_counts = Counter(counts or {})
+    echo_gem_lvl = max(int(norm_counts.get("Echo Gem", 0)), int(norm_counts.get("Stone of Agony", 0)))
+    if echo_gem_lvl:
+        norm_counts["Stone of Agony"] = max(int(norm_counts.get("Stone of Agony", 0)), echo_gem_lvl)
+    goggles_lvl = max(int(norm_counts.get("Goggles of Truth", 0)), int(norm_counts.get("Lens of Truth", 0)))
+    if goggles_lvl:
+        norm_counts["Lens of Truth"] = max(int(norm_counts.get("Lens of Truth", 0)), goggles_lvl)
+    bottle_count = max(0, min(5, int(norm_counts.get("Bottle", 0) or 0)))
+    norm_counts["Bottle"] = bottle_count
     bottles = [
         {"slot": f"B{i + 1}", "owned": bottle_count > i, "icon": game_overlay.icon_name("Bottle", 1)}
         for i in range(5)
     ]
-
-    hearts = 3 + int(counts.get("Heart Container", 0)) + (int(counts.get("Piece of Heart", 0)) // 4)
-    skulltulas = int(counts.get("Gold Skulltula Token", 0))
-    from oot_rando.tracker.auto_tracker import snapshot_rupees
-    snap_rupees = snapshot_rupees(snapshot)
-    rupees = snap_rupees if snap_rupees is not None else int(counts.get("Rupees", counts.get("Rupee", 0)))
-    items_grid, stones, medallions, songs_top, songs_warp, songs_extra = _build_grid_and_badges(counts, known, tracked)
-
-    # Normalize remake Echo Gem alias alongside Stone of Agony without duplicating
-    # the 3x9 inventory grid slot in the UPGRADES panel.
-    echo_gem_lvl = max(int(counts.get("Echo Gem", 0)), int(counts.get("Stone of Agony", 0)))
-    if echo_gem_lvl:
-        counts["Stone of Agony"] = max(int(counts.get("Stone of Agony", 0)), echo_gem_lvl)
-
-    str_lvl = int(counts.get("Progressive Strength Upgrade", 0))
-    scl_lvl = int(counts.get("Progressive Scale", 0))
-    z_letter_lvl = 1 if counts.get("Zeldas Letter", 0) else 0
-    r_letter_lvl = 1 if counts.get("Rutos Letter", 0) else 0
+    calc_hearts = 3 + int(norm_counts.get("Heart Container", 0)) + (int(norm_counts.get("Piece of Heart", 0)) // 4)
+    hearts = max(calc_hearts, int(norm_counts.get("Hearts", 0) or 0))
+    skulltulas = int(norm_counts.get("Gold Skulltula Token", 0) or 0)
+    rupees = int(norm_counts.get("Rupees", norm_counts.get("Rupee", 0)) or 0)
+    items_grid, stones, medallions, songs_top, songs_warp, songs_extra = _build_grid_and_badges(norm_counts, known or set(), tracked or set())
+    str_lvl = int(norm_counts.get("Progressive Strength Upgrade", 0))
+    scl_lvl = int(norm_counts.get("Progressive Scale", 0))
+    z_letter_lvl = 1 if norm_counts.get("Zeldas Letter", 0) else 0
+    r_letter_lvl = 1 if norm_counts.get("Rutos Letter", 0) else 0
     letter_lvl = 1 if (z_letter_lvl or r_letter_lvl) else 0
     letter_item = "Rutos Letter" if (r_letter_lvl and not z_letter_lvl) else "Zeldas Letter"
-
     quest_items = [
         {
             "label": "Strength",
@@ -460,16 +470,17 @@ def summarize_party_save(seed_dir, saves_dir):
             "icon": game_overlay.icon_name(letter_item, 1),
         },
     ]
-
-    result = {
-        "started": True,
-        "saved_mtime_ns": mt_ns,
-        "slot": sav.parent.name,
+    return {
+        "started": bool(started),
+        "saved_mtime_ns": int(saved_mtime_ns or 0),
+        "base_save_mtime_ns": int(base_save_mtime_ns or saved_mtime_ns or 0),
+        "live_active": bool(live_active),
+        "slot": str(slot or "slot_00"),
         "hearts": hearts,
         "skulltulas": skulltulas,
         "rupees": rupees,
-        "done": done,
-        "total": total,
+        "done": int(done),
+        "total": int(total),
         "stones": stones,
         "medallions": medallions,
         "items": items_grid,
@@ -479,10 +490,65 @@ def summarize_party_save(seed_dir, saves_dir):
         "songs_warp": songs_warp,
         "songs_extra": songs_extra,
     }
-    if len(_SAVE_SUMMARY_CACHE) > 64:
-        _SAVE_SUMMARY_CACHE.clear()
-    _SAVE_SUMMARY_CACHE[cache_key] = result
-    return result
+
+
+def save_party_card_snapshot(tracker_dir: Path, seed_id: str, summary: dict) -> None:
+    if not tracker_dir or not isinstance(summary, dict) or not summary.get("started"):
+        return
+    import os, time
+    clean = dict(summary)
+    clean["live_active"] = False
+    if not clean.get("saved_mtime_ns"):
+        clean["saved_mtime_ns"] = time.time_ns()
+    payload = {
+        "schema": 1,
+        "seed_id": str(seed_id or ""),
+        "captured_ns": time.time_ns(),
+        "summary": clean,
+    }
+    try:
+        td = Path(tracker_dir)
+        td.mkdir(parents=True, exist_ok=True)
+        tmp = td / (CARD_SNAPSHOT_FILENAME + ".tmp")
+        dst = td / CARD_SNAPSHOT_FILENAME
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(tmp, dst)
+    except OSError:
+        pass
+
+
+def load_party_card_snapshot(tracker_dir: Path, seed_id: str = ""):
+    if not tracker_dir:
+        return None
+    p = Path(tracker_dir) / CARD_SNAPSHOT_FILENAME
+    if not p.is_file():
+        return None
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if seed_id and data.get("seed_id") and str(data.get("seed_id")) != str(seed_id):
+        return None
+    summ = data.get("summary")
+    if isinstance(summ, dict) and summ.get("started"):
+        return summ
+    return None
+
+
+def reconcile_party_card_summary(disk_summary, snap_summary):
+    if not isinstance(snap_summary, dict) or not snap_summary.get("started"):
+        return disk_summary
+    if not isinstance(disk_summary, dict) or not disk_summary.get("started"):
+        return dict(snap_summary)
+    disk_mt = int(disk_summary.get("saved_mtime_ns") or 0)
+    snap_base_mt = int(snap_summary.get("base_save_mtime_ns") or 0)
+    if disk_mt > 0 and snap_base_mt > 0 and disk_mt > snap_base_mt:
+        return disk_summary
+    if disk_mt == snap_base_mt:
+        return dict(snap_summary)
+    return disk_summary
 
 
 def _load_tk_icon(icon_path: Path, size: int, owned: bool):
