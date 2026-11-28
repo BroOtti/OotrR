@@ -1,5 +1,5 @@
+import _src_path  # noqa: F401
 import os
-import tempfile
 import unittest
 from unittest import mock
 
@@ -24,7 +24,7 @@ class NativeDialogsTests(unittest.TestCase):
             [("Mod Archives", ["*.zip", "*.7z", "*.rar"]), ("ZIP", ["*.zip"])],
         )
 
-    def test_clean_native_env_strips_appimage_paths(self):
+    def testclean_native_env_strips_appimage_paths(self):
         fake_env = {
             "APPDIR": "/tmp/.mount_OoTRan123456",
             "LD_LIBRARY_PATH": os.pathsep.join(["/tmp/.mount_OoTRan123456/usr/lib", "/usr/lib"]),
@@ -35,7 +35,7 @@ class NativeDialogsTests(unittest.TestCase):
             "QT_ENABLE_HIGHDPI_SCALING": "0",
         }
         with mock.patch.dict(os.environ, fake_env, clear=True):
-            cleaned = native_dialogs._clean_native_env()
+            cleaned = native_dialogs.clean_native_env()
             self.assertEqual(cleaned["LD_LIBRARY_PATH"], "/usr/lib")
             self.assertEqual(cleaned["XDG_DATA_DIRS"], "/usr/share")
             self.assertEqual(cleaned["PATH"], os.pathsep.join(["/usr/bin", "/bin"]))
@@ -73,55 +73,14 @@ class NativeDialogsTests(unittest.TestCase):
             self.assertEqual(res, "/tmp/my_settings.json")
 
 
-class MissingFoldersHelperTests(unittest.TestCase):
-    def test_find_and_create_missing_folders(self):
-        try:
-            from oot_rando.midnas_devotion.ui.settings_dialog import (
-                create_missing_folders_in_dir,
-                find_missing_creatable_folders,
-            )
-        except Exception as exc:
-            self.skipTest(f"PySide6 unavailable in test environment: {exc}")
-
-        with tempfile.TemporaryDirectory() as td:
-            existing_mods = os.path.join(td, "mods")
-            os.makedirs(existing_mods)
-            existing_ws = os.path.join(td, "ws")
-            os.makedirs(existing_ws)
-
-            paths = {
-                "live_mods_dir": existing_mods,
-                "backup_dir": os.path.join(td, "nonexistent_backup"),
-                "uninstalled_seeds_dir": "",
-                "workspace_dir": existing_ws,
-            }
-            missing = find_missing_creatable_folders(paths)
-            self.assertEqual([m[0] for m in missing], ["backup_dir", "uninstalled_seeds_dir"])
-
-            chosen_root = os.path.join(td, "user_dir")
-            created = create_missing_folders_in_dir(missing, chosen_root)
-            self.assertEqual(created["backup_dir"], os.path.join(chosen_root, "UserModLibrary"))
-            self.assertEqual(created["uninstalled_seeds_dir"], os.path.join(chosen_root, "ArchivedSeeds"))
-            self.assertTrue(os.path.isdir(created["backup_dir"]))
-            self.assertTrue(os.path.isdir(created["uninstalled_seeds_dir"]))
-
-            # Single missing folder selected with matching basename should not double-nest
-            single = [("uninstalled_seeds_dir", "Extra Seeds Folder", "seeds-uninstalled", "")]
-            exact_dir = os.path.join(td, "seeds-uninstalled")
-            created_exact = create_missing_folders_in_dir(single, exact_dir)
-            self.assertEqual(created_exact["uninstalled_seeds_dir"], exact_dir)
-            self.assertTrue(os.path.isdir(exact_dir))
-
-
+class FileManagerHelperTests(unittest.TestCase):
     def test_open_in_file_manager_linux_uses_clean_env(self):
-        from oot_rando import paths
-
         with (
-            mock.patch.object(paths.sys, "platform", "linux"),
-            mock.patch.object(native_dialogs, "_clean_native_env", return_value={"PATH": "/usr/bin"}) as clean_mock,
+            mock.patch.object(native_dialogs.sys, "platform", "linux"),
+            mock.patch.object(native_dialogs, "clean_native_env", return_value={"PATH": "/usr/bin"}) as clean_mock,
             mock.patch("subprocess.Popen") as popen_mock,
         ):
-            paths.open_in_file_manager("/tmp/example")
+            native_dialogs.open_in_file_manager("/tmp/example")
             clean_mock.assert_called_once()
             popen_mock.assert_called_once_with(["xdg-open", "/tmp/example"], env={"PATH": "/usr/bin"})
 

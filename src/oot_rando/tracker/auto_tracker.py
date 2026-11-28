@@ -7,10 +7,14 @@ from pathlib import Path
 import threading
 
 from oot_rando.logic.rules import split_age_member
-from oot_rando.randomizer.randomizer_services import ManualTracker, read_artifact
-from oot_rando.tracker.save_reader import load_snapshot
+from oot_rando.randomizer.artifact import read_artifact
+from oot_rando.tracker.manual_tracker import ManualTracker
+from oot_rando.formats.save_file import load_snapshot
 from oot_rando.paths import state_dir
 from oot_rando.pc_port import KNOWN_EXES, port_exe
+from oot_rando.game.remake_world import ZONE_LABELS
+from oot_rando.patching.key_adapter import dungeon_keys
+from oot_rando.patching.soul_adapter import soul_name
 
 
 NAND_SAVE = ('nand', 'user', 'save')
@@ -570,8 +574,6 @@ def soul_zones(metadata, counts):
     A family soul is listed in every zone where its enemies appear. Seeds tracked
     before the zones were recorded show their souls under a single group.
     """
-    from oot_rando.game.remake_world import ZONE_LABELS
-    from oot_rando.patching.soul_adapter import soul_name
     metadata = metadata or {}
     souls = metadata.get('souls')
     if souls is None:
@@ -607,16 +609,23 @@ class TrackerSession:
         self._automatic, self._access = set(), {}
         self._soul_reasons = {}
         self._inventory = (Counter(), set())
-        from oot_rando.patching.key_adapter import dungeon_keys
         self._keys = dungeon_keys((self.metadata or {}).get('keys'), None)   # 0 found until a save is read
         self._fingerprint = None
         self._logic, self._logic_error = None, ''
         self._observed, self._goal = False, False
+        self._link = 'none'   # see ``link``
         self._source_path = ''
         self._good_summary = None
         self._summary = {'status': 'Choose a save to enable automatic tracking.',
                          'updated_at': '', 'automatic': 0, 'available': 0, 'blocked': 0,
                          'unknown': len(self.checks)}
+
+    @property
+    def link(self):
+        """How the save relates to the seed at the latest read: 'linked' (a save of this seed),
+        'other' (a save of another seed or of the vanilla game) or 'none' (no save read yet)."""
+        with self._lock:
+            return self._link
 
     @property
     def goal_reached(self):
@@ -928,6 +937,8 @@ class TrackerSession:
                         retained_end_of_run = True
                         token = ("live-only", snapshot["sha256"], "retained")
                     else:
+                        with self._lock:
+                            self._link = 'none'
                         return self._failure('Choose the progress.sav file of the game to track.')
                 else:
                     self._last_live_only = (int(marker), _clone_snapshot(snapshot), live_digest)
@@ -938,6 +949,8 @@ class TrackerSession:
                 if not marker or snapshot['bool'].get(int(marker)) is not True:
                     live_snap, live_digest = self._live_only_snapshot(marker)
                     if live_snap is None:
+                        with self._lock:
+                            self._link = 'other'
                         return self._failure('This save is not linked to this seed. Start a new game with this seed.', reset=True)
                     snapshot = live_snap
                     self._last_live_only = (int(marker), _clone_snapshot(snapshot), live_digest)
@@ -1003,6 +1016,7 @@ class TrackerSession:
                 self._last_slot_name = slot_lbl
                 self._last_mtime_ns = mtime_val
                 self._fingerprint, self._observed, self._source_path = full_token, True, path
+                self._link = 'linked'
                 self._summary = {'status': status, 'updated_at': stamp, 'automatic': len(automatic),
                                  'available': sum(v == 'available' for v in access.values()),
                                  'blocked': sum(v == 'blocked' for v in access.values()),

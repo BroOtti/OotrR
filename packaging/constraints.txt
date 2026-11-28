@@ -26,3 +26,4 @@ oead==1.3.0
 restbl==0.1.1
 byml==2.4.5.post1
 sortedcontainers==2.4.0
+ruff==0.16.1

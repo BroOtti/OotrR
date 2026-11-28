@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 from functools import wraps
 import hashlib
 import json
-import logging
 from pathlib import Path
 import os
 import shutil
@@ -17,17 +16,34 @@ import threading
 import uuid
 
 from oot_rando.paths import app_dir
-from oot_rando.randomizer.randomizer_services import read_artifact, validate_mod_directory, is_randomizer_seed
-from oot_rando.tracker.save_patch import GameRunning, running_game
-
-_LOG = logging.getLogger(__name__)
+from oot_rando.pc_port import longshot_layout_root
+from oot_rando.randomizer.artifact import read_artifact, is_randomizer_seed
+from oot_rando.randomizer.mods_folder import validate_mod_directory
+from oot_rando.randomizer.save_patch import GameRunning, running_game
+from oot_rando.randomizer.mods_folder import conflicting_mods
+from oot_rando.randomizer.mods_folder import qol_seed_warning
 
 
 def _write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding='utf-8')
+    with temporary.open('w', encoding='utf-8') as handle:
+        handle.write(json.dumps(value, ensure_ascii=False, indent=2))
+        handle.flush()
+        # library.json is the commit point of every transaction: after a power cut it
+        # must hold either the old or the new content, never an empty file.
+        os.fsync(handle.fileno())
     temporary.replace(path)
+    if os.name != 'nt':
+        directory = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
+def _same_path(a, b):
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
 def _plain_tree(path):
@@ -48,7 +64,7 @@ def _plain_tree(path):
                 raise ValueError('Linked files cannot be used for parties: ' + str(entry))
 
 
-def _copy(source, destination):
+def copy_verified(source, destination):
     from oot_rando.path_safety import fs_path, validate_file_path
     _plain_tree(source)
     shutil.copytree(fs_path(source), fs_path(destination))
@@ -67,33 +83,9 @@ def _hashes(directory):
             for p in Path(directory).rglob('*') if p.is_file()}
 
 
-def normalize_save_account_path(path):
-    """Map Longshot transient save-work/<account> folder to save/<account>."""
-    p = Path(path)
-    if p.name and not p.name.startswith("slot_") and p.parent.name.lower() == "save-work":
-        return p.parent.parent / "save" / p.name
-    return p
-
-
-def _clear_sibling_save_work_slots(saves_path):
-    """Remove stale slot_* caches inside sibling save-work/<account> after parking/switching."""
-    p = Path(saves_path)
-    if not p.name or p.parent.name.lower() != "save":
-        return
-    work_account = p.parent.parent / "save-work" / p.name
-    if not work_account.is_dir():
-        return
-    try:
-        for child in list(work_account.iterdir()):
-            if child.is_dir() and child.name.startswith("slot_"):
-                shutil.rmtree(child, ignore_errors=True)
-    except OSError:
-        pass
-
-
 def validate_save_root(path):
     """The directory directly containing slot_* (one account, one title)."""
-    path = normalize_save_account_path(path).absolute()
+    path = Path(path).absolute()
     _plain_tree(path)
     path = path.resolve()
     if path.exists():
@@ -149,6 +141,7 @@ class PartyLibrary:
         self.journal = self.root / 'transaction.json'
         self._mutex = threading.RLock()
         self._lock_depth = 0
+        self.unreadable = []        # (folder, error) of the parties ``list`` could not read
         self.root.mkdir(parents=True, exist_ok=True)
         self.recover()
 
@@ -156,7 +149,7 @@ class PartyLibrary:
         if not self.index_path.exists():
             return {'version': 1, 'active': None}
         value = json.loads(self.index_path.read_text(encoding='utf-8'))
-        if value.get('version') != 1:
+        if not isinstance(value, dict) or value.get('version') != 1:
             raise ValueError('Unsupported party library.')
         return value
 
@@ -171,21 +164,24 @@ class PartyLibrary:
 
     def get(self, ident):
         value = json.loads((self.folder(ident) / 'party.json').read_text(encoding='utf-8'))
-        if value.get('id') != ident:
+        if not isinstance(value, dict) or value.get('id') != ident:
             raise ValueError('Inconsistent party metadata.')
         if value.get('mod_name') != 'OoT_Randomizer_' + value.get('seed_id', '')[:16]:
             raise ValueError('Invalid party mod folder.')
         return value
 
     def list(self):
-        entries = []
-        for child in self.root.iterdir():
-            if child.is_dir() and (child / 'party.json').is_file():
+        """Readable parties, the active one first. A damaged ``party.json`` is left out
+        (and named in ``unreadable``) instead of blocking every other party."""
+        parties, self.unreadable = [], []
+        for path in self.root.iterdir():
+            if path.is_dir() and (path / 'party.json').is_file():
                 try:
-                    entries.append(self.get(child.name))
-                except Exception as exc:
-                    _LOG.debug("Skipping invalid party folder %s: %s", child.name, exc, exc_info=True)
-        return sorted(entries, key=lambda p: (p['id'] != self.active_id, p['name'].casefold()))
+                    parties.append(self.get(path.name))
+                except (OSError, ValueError) as error:   # JSONDecodeError is a ValueError
+                    self.unreadable.append((path.name, str(error)))
+        active = self.active_id
+        return sorted(parties, key=lambda p: (p['id'] != active, p['name'].casefold()))
 
     def bundle(self, party):
         revision = party['revision']
@@ -224,7 +220,6 @@ class PartyLibrary:
     def preflight_generation(self, name, mods, saves, settings, *, continuing=False):
         "Run every party creation & activation sanity check BEFORE generating a seed."
         from oot_rando.randomizer.randomizer_core import Settings, settings_identity
-        from oot_rando.randomizer.randomizer_services import qol_seed_warning
         self._closed()
         self._name(name)
         mods, saves = self._targets(mods, saves)
@@ -289,10 +284,10 @@ class PartyLibrary:
         destination = self.folder(party['id']) / 'snapshots' / revision
         destination.mkdir(parents=True)
         try:
-            _copy(Path(seed), destination / 'seed')
+            copy_verified(Path(seed), destination / 'seed')
             manifest, _ = read_artifact(destination / 'seed')
             if saves is not None and Path(saves).exists():
-                _copy(Path(saves), destination / 'save')
+                copy_verified(Path(saves), destination / 'save')
             else:
                 (destination / 'save').mkdir()
             _write(destination / 'snapshot.json', {'version': 1, 'saves': _hashes(destination / 'save')})
@@ -342,7 +337,7 @@ class PartyLibrary:
             if installed != [seed]:
                 raise ValueError('Keep exactly one randomizer seed in this mods folder before adopting it.')
             if manifest.get('tracking'):
-                from oot_rando.tracker.save_reader import load_snapshot
+                from oot_rando.formats.save_file import load_snapshot
                 tracking = json.loads((seed / 'tracking.json').read_text(encoding='utf-8'))
                 marker = int(tracking['seed_marker'])
                 for path in saves.glob('slot_*/progress.sav'):
@@ -373,50 +368,18 @@ class PartyLibrary:
 
     @_operation
     def refresh(self, ap_address=None):
-        """Store the active installation before switching, quarantining foreign saves."""
+        """Store the active installation before switching. Old revisions remain recoverable."""
         self._closed()
         if not self.active_id:
             return None
         party = self.get(self.active_id)
-        mods, saves = self._targets(party["mods"], party["saves"])
-        seed = mods / party["mod_name"]
+        mods, saves = self._targets(party['mods'], party['saves'])
+        seed = mods / party['mod_name']
         manifest, _ = read_artifact(seed)
-        if manifest["seed_id"] != party["seed_id"]:
-            raise ValueError("The installed seed changed outside My Games. Restore it before switching.")
-        if saves.is_dir() and (seed / "tracking.json").is_file():
-            try:
-                from oot_rando.tracker.save_reader import load_snapshot
-                raw_t = json.loads((seed / "tracking.json").read_text(encoding="utf-8"))
-                t_meta = raw_t.get("tracker") if isinstance(raw_t.get("tracker"), dict) else raw_t
-                marker = int(t_meta["seed_marker"]) if t_meta.get("seed_marker") is not None else None
-            except Exception:
-                marker = None
-            if marker is not None:
-                q_root = None
-                for slot_dir in list(saves.glob("slot_*")):
-                    sav = slot_dir / "progress.sav"
-                    if not sav.is_file():
-                        continue
-                    try:
-                        matched = load_snapshot(sav).get("bool", {}).get(marker) is True
-                    except Exception:
-                        matched = True
-                    if not matched:
-                        if q_root is None:
-                            q_root = self.root / ".quarantined_saves" / (party["id"][:8] + "-" + uuid.uuid4().hex[:8])
-                            q_root.mkdir(parents=True, exist_ok=True)
-                        shutil.move(str(slot_dir), str(q_root / slot_dir.name))
-        addr_changed = ap_address is not None and ap_address != party.get("ap_address")
+        if manifest['seed_id'] != party['seed_id']:
+            raise ValueError('The installed seed changed outside My Games. Restore it before switching.')
         if ap_address is not None:
-            party["ap_address"] = ap_address
-        cur_bundle = self.bundle(party)
-        cur_saves = cur_bundle / "save"
-        live_hashes = _hashes(saves) if saves.is_dir() else {}
-        snap_hashes = _hashes(cur_saves) if cur_saves.is_dir() else {}
-        if live_hashes == snap_hashes and (cur_bundle / "seed").is_dir():
-            if addr_changed:
-                _write(self.folder(party["id"]) / "party.json", party)
-            return party
+            party['ap_address'] = ap_address
         return self._snapshot(party, seed, saves)
 
     @_operation
@@ -431,124 +394,45 @@ class PartyLibrary:
         party['ap_address'] = address.strip()
         _write(self.folder(ident) / 'party.json', party)
 
-
     @_operation
-    def migrate_mods_directory(self, new_mods, *, old_mods=None, root=None, restore_active_seed=True):
-        """Rewrite parties pointing at an old/missing Longshot version to ``new_mods``."""
-        from oot_rando.pc_port import longshot_layout_root
+    def migrate_mods_directory(self, new_mods, *, old_mods=None, root=None):
+        """Point at ``new_mods`` the games whose mods folder vanished: ``old_mods``, and any other
+        of the same Longshot root (``root``, else the one of ``new_mods``). A folder which still
+        exists is never moved: an older build is the player's choice.
 
-        target_mods = validate_mod_directory(new_mods)
-        target_norm = os.path.normcase(os.path.abspath(str(target_mods)))
-        old_norm = os.path.normcase(os.path.abspath(str(old_mods))) if old_mods else ""
-        target_root = None
+        A Longshot update can delete the version folder a game was installed in. The active game
+        then gets its stored seed installed again in ``new_mods`` (same transaction as a switch),
+        unless another randomizer seed already sits there. Returns the names of the moved games.
+        """
+        target = validate_mod_directory(new_mods)
+        old = Path(os.path.abspath(old_mods)) if old_mods else None
         if root:
-            target_root = Path(root).resolve()
+            root = Path(root).resolve()
         else:
-            lay = longshot_layout_root(target_mods)
-            if lay is not None:
-                target_root = lay[0].resolve()
-
-        migrated = []
-        active_id = self.active_id
+            layout = longshot_layout_root(target)
+            root = layout[0].resolve() if layout else None
+        moved = []
         for party in self.list():
-            p_mods = os.path.abspath(str(party["mods"]))
-            p_norm = os.path.normcase(p_mods)
-            if p_norm == target_norm:
+            mods = Path(os.path.abspath(party['mods']))
+            if mods.exists() or _same_path(mods, target):
                 continue
-            should_migrate = bool(old_norm and p_norm == old_norm)
-            if not should_migrate and target_root is not None:
-                p_lay = longshot_layout_root(p_mods)
-                if p_lay is not None and p_lay[0].resolve() == target_root and not Path(p_mods).exists():
-                    should_migrate = True
-            if not should_migrate:
+            layout = longshot_layout_root(mods) if root is not None else None
+            same_root = layout is not None and layout[0].resolve() == root
+            if not same_root and not (old is not None and _same_path(mods, old)):
                 continue
-            updated = dict(party, mods=str(target_mods))
-            _write(self.folder(party["id"]) / "party.json", updated)
-            migrated.append(party["name"])
-            if restore_active_seed and party["id"] == active_id:
-                live_seed = target_mods / party["mod_name"]
-                snap_seed = self.bundle(updated) / "seed"
-                has_other_seed = target_mods.is_dir() and any(
-                    is_randomizer_seed(p) for p in target_mods.iterdir()
-                )
-                has_merged = (target_mods / "Merged_Zelda_Rando").is_dir()
-                if snap_seed.is_dir() and not live_seed.exists() and not has_other_seed and not has_merged:
-                    target_mods.mkdir(parents=True, exist_ok=True)
-                    _copy(snap_seed, live_seed)
-        return migrated
-
-    @_operation
-    def migrate_saves_directory(self, mods_hint=None):
-        """Normalize save-work paths and heal missing cross-machine save roots without touching parked local parties."""
-        from oot_rando.tracker.auto_tracker import resolve_party_save_root
-        healed = []
-        for party in self.list():
-            raw_rec = str(party.get("saves") or "")
-            if not raw_rec:
-                continue
-            rec = Path(raw_rec)
-            norm = normalize_save_account_path(rec)
-            if str(norm) != str(rec):
-                try:
-                    valid_norm = validate_save_root(norm)
-                except Exception:
-                    valid_norm = norm
-                updated = dict(party, saves=str(valid_norm))
-                _write(self.folder(party["id"]) / "party.json", updated)
-                healed.append(party["name"])
-                rec = Path(str(valid_norm))
-
-            has_live = rec.is_dir() and any(rec.glob("slot_*/progress.sav"))
-            if has_live:
-                continue
-            is_active = (party["id"] == self.active_id)
-            if not is_active and rec.parent.is_dir():
-                continue
-            cand = resolve_party_save_root(str(rec), party.get("mods") or mods_hint, None)
-            if cand:
-                cand = normalize_save_account_path(cand)
-            if cand and cand.is_dir() and any(cand.glob("slot_*/progress.sav")):
-                try:
-                    valid = validate_save_root(cand)
-                except Exception:
-                    continue
-                if str(valid) != str(rec):
-                    updated = dict(party, saves=str(valid))
-                    _write(self.folder(party["id"]) / "party.json", updated)
-                    if party["name"] not in healed:
-                        healed.append(party["name"])
-        return healed
-
-    @_operation
-    def deactivate(self, ap_address=None):
-        """Snapshot the active party saves and remove its live seed/saves from the game folder."""
-        self._closed()
-        ident = self.active_id
-        if not ident:
-            return None
-        outgoing = self.get(ident)
-        out_mods = Path(outgoing['mods'])
-        out_seed = out_mods / outgoing['mod_name']
-        out_saves = Path(outgoing['saves'])
-        if out_mods.exists() and out_seed.is_dir():
-            outgoing = self.refresh(ap_address)
-        else:
-            if ap_address is not None:
-                outgoing['ap_address'] = ap_address
-            snap_seed = self.bundle(outgoing) / 'seed'
-            if snap_seed.is_dir():
-                outgoing = self._snapshot(outgoing, snap_seed, out_saves if out_saves.is_dir() else None)
-        replacements = {}
-        if out_mods.exists() and (out_mods / outgoing['mod_name']).exists():
-            replacements[out_mods / outgoing['mod_name']] = None
-        if out_saves.exists():
-            replacements[out_saves] = None
-        if replacements:
-            self._install(replacements, None)
-        else:
-            _write(self.index_path, {'version': 1, 'active': None, 'transaction': uuid.uuid4().hex})
-        _clear_sibling_save_work_slots(out_saves)
-        return outgoing
+            record = self.folder(party['id']) / 'party.json'
+            _write(record, dict(party, mods=str(target)))   # recovery checks this owner
+            if party['id'] == self.active_id:
+                seed = target / party['mod_name']
+                installed = target.is_dir() and any(is_randomizer_seed(p) for p in target.iterdir())
+                if not seed.exists() and not installed:
+                    try:
+                        self._install({seed: self.bundle(party) / 'seed'}, party['id'])
+                    except Exception:
+                        _write(record, party)
+                        raise
+            moved.append(party['name'])
+        return moved
 
     @_operation
     def delete(self, ident):
@@ -586,12 +470,10 @@ class PartyLibrary:
         if saves.exists() and any(saves.iterdir()) and not owns_save:
             raise ValueError('This destination already contains saves. Preserve its installed game first '
                              'or choose an empty save account folder.')
-        from oot_rando.randomizer.randomizer_services import conflicting_mods
         conflicts = conflicting_mods(mods, manifest,
                                      outgoing['mod_name'] if outgoing and Path(outgoing['mods']) == mods else '') if mods.exists() else []
         if conflicts:
             raise ValueError('Conflicting mods: ' + ', '.join(conflicts))
-        from oot_rando.randomizer.randomizer_services import qol_seed_warning
         if qol_seed_warning(mods):
             raise ValueError('Move OoT_QoL out of this mods folder before activating a randomizer party.')
         outgoing_mods_missing = bool(outgoing and not Path(outgoing['mods']).exists())
@@ -621,9 +503,6 @@ class PartyLibrary:
         if (mods / target['mod_name']).exists() and mods / target['mod_name'] != owned_mod:
             raise ValueError('The target mod folder already exists and is not managed by this party.')
         self._install(replacements, ident)
-        if outgoing and Path(outgoing['saves']) != saves:
-            _clear_sibling_save_work_slots(outgoing['saves'])
-        _clear_sibling_save_work_slots(saves)
         return target
 
     def _install(self, replacements, ident):
@@ -644,7 +523,7 @@ class PartyLibrary:
             _write(self.journal, journal)
             for op, source in zip(operations, replacements.values()):
                 if source is not None:
-                    _copy(source, Path(op['stage']))
+                    copy_verified(source, Path(op['stage']))
                     op['prepared'] = True
                     _write(self.journal, journal)
             self._closed()

@@ -1,25 +1,25 @@
 """Named-party library page and its integration with the desktop application."""
 import json
 from datetime import datetime
-import os
 from pathlib import Path
 import logging
 import secrets
-import shutil
 import tempfile
-import uuid
 import tkinter as tk
 from tkinter import ttk, messagebox, simpledialog
 
 from oot_rando import native_dialogs as filedialog
 
 from oot_rando.parties import PartyLibrary, validate_save_root
-from oot_rando.randomizer.randomizer_services import is_randomizer_seed, validate_mod_directory, read_artifact
+from oot_rando.randomizer.artifact import is_randomizer_seed, read_artifact
+from oot_rando.randomizer.mods_folder import validate_mod_directory
+from oot_rando.gui import theme
 from oot_rando.gui.generation_worker import generate_isolated
-from oot_rando.paths import data_dir, open_in_file_manager
+from oot_rando.native_dialogs import open_in_file_manager
+from oot_rando.paths import data_dir
+from oot_rando.patching.randomize_kokiri import TITLE
 
 _LOG = logging.getLogger(__name__)
-from oot_rando.patching.randomize_kokiri import TITLE
 
 
 class PartiesPage:
@@ -30,7 +30,7 @@ class PartiesPage:
         self.party_search = tk.StringVar()
         self.party_library = None
         self.party_library_error = ''
-        # Opt-in: off unless the player ticked the box on the My Games page.
+        # Opt-in: off unless the player turned it on in Setup (the menu entry appears then).
         self.parties_enabled = tk.BooleanVar(value=self.app_state.get('parties_enabled') is True)
         if self.parties_enabled.get():
             self.open_party_library()
@@ -48,11 +48,13 @@ class PartiesPage:
     def toggle_parties(self):
         enabled = self.parties_enabled.get()
         self.write_app_state(parties_enabled=enabled)
+        self.sidebar.set_visible('parties', enabled)
         if enabled:
             if self.party_library is None:
                 self.open_party_library()
-            if hasattr(self, "_reconcile_longshot_installation"):
-                self._reconcile_longshot_installation()
+            notice = self.reconcile_longshot_installation()
+            if notice:
+                self.status.set(notice)
             self.restore_party()
         else:
             # The installed seed stays where it is; it is simply no longer managed.
@@ -62,6 +64,8 @@ class PartiesPage:
             if self.artifact:
                 self.seed_chip.set('Seed  ' + self.seed_name)
             self.update_home()
+            if self.current_page == 'parties':
+                self.show_page('setup')
         self.sync_parties_page()
 
     def sync_parties_page(self):
@@ -81,12 +85,6 @@ class PartiesPage:
 
     def build_parties(self):
         parent = self.scrollable(self.parties_tab)
-        optin = self.card(parent, 'Keep each adventure with its save',
-                          'Optional and off by default. When on, every generated seed is kept with its '
-                          'own save in a named game that you can switch between. When off, seeds are '
-                          'installed directly in the mods folder as before.')
-        ttk.Checkbutton(optin, text='Enable My Games', variable=self.parties_enabled,
-                        command=self.toggle_parties).pack(anchor='w', pady=(8, 0))
         actions = self.parties_actions = ttk.Frame(parent, style='Page.TFrame')
         ttk.Button(actions, text='+ New party', style='Accent.TButton',
                    command=self.new_party).pack(side='left')
@@ -94,8 +92,7 @@ class PartiesPage:
         ttk.Button(actions, text='Keep the installed party…',
                    command=self.capture_party).pack(side='left')
         search = self.parties_search = ttk.Frame(parent, style='Page.TFrame')
-        ttk.Label(search, text='Search by name', style='Page.TLabel').pack(side='left', padx=(0, 12))
-        ttk.Entry(search, textvariable=self.party_search).pack(side='left', fill='x', expand=True)
+        theme.search_entry(search, self.party_search, 'Search a game by name…').pack(side='left', fill='x', expand=True)
         self.parties_rows = ttk.Frame(parent, style='Page.TFrame')
         self.parties_rows.pack(fill='both', expand=True)
         self.party_search.trace_add('write', lambda *args: self.render_parties())
@@ -110,7 +107,7 @@ class PartiesPage:
         if not self.parties_enabled.get():
             raise ValueError('Enable My Games first.')
         if self.busy:
-            self.status.set('An operation is already running.')
+            self.notify('An operation is already running.')
             return False
         if self.party_library is None:
             raise ValueError('Library unavailable: ' + self.party_library_error
@@ -124,6 +121,10 @@ class PartiesPage:
             child.destroy()
         if not self.parties_enabled.get():
             return
+        if self.party_library is None:
+            # Opening may have failed only because the game was still running while an
+            # interrupted transaction waited for recovery: try again on every refresh.
+            self.open_party_library()
         try:
             if self.party_library is None:
                 raise ValueError(self.party_library_error)
@@ -136,6 +137,10 @@ class PartiesPage:
                           'Create a party, import a seed or keep the one already installed.'
                           if not parties else 'Try another name.')
             self._ensure_party_icons()
+            for folder, error in self.party_library.unreadable:
+                self.card(self.parties_rows, 'Unreadable party',
+                          f'Parties/{folder}/party.json could not be read ({error}). '
+                          'The other parties still work; restore that file or move the folder away.')
             for party in shown:
                 ident = party['id']
                 active = ident == self.party_library.active_id
@@ -226,7 +231,7 @@ class PartiesPage:
     def party_health_check(self, ident):
         """Run Seed & Party Health Diagnostics and present a concise report."""
         from oot_rando.party_health import check_party_health
-        report = check_party_health(self.party_library, ident, stage_root=self._midna_stage_root())
+        report = check_party_health(self.party_library, ident)
         icons = {"ok": "[OK]", "warn": "[WARN]", "error": "[ERROR]"}
         lines = [icons.get(c["level"], "[INFO]") + " " + c["message"] for c in report["checks"]]
         title = "Party Health — " + (report.get("name") or ident[:8])
@@ -297,10 +302,10 @@ class PartiesPage:
 
     def ensure_party_destination(self, mods):
         if not self.party_library.active_id and mods.exists() and any(is_randomizer_seed(p) for p in mods.iterdir()):
-            messagebox.showinfo('Keep your party',
-                'First keep the installed party, with its name and its save. '
-                'You can then create or import another party.', parent=self.root)
             self.show_page('parties')
+            self.show_notice('info', 'First keep the installed party',
+                             'Keep it with its name and its save; you can then create or import another party.',
+                             [('Keep the installed party…', self.capture_party)])
             return False
         return True
 
@@ -328,7 +333,7 @@ class PartiesPage:
             def done(party):
                 self.render_parties()
                 self.show_page('parties')
-                self.status.set('Party imported. Click Activate to play.')
+                self.notify('Party imported. Click Activate to play.')
             self.run_job(job, done)
         except Exception as error:
             self.error(error)
@@ -340,215 +345,6 @@ class PartiesPage:
             self.turbo.stop()
         # Stale in-flight results are discarded by poll using tracker identity.
         self.tracker = None
-
-    def _midna_stage_root(self):
-        """Resolve where conflicting live mods are parked during party switches for Midna re-merging."""
-        midna_host = getattr(self, "_midna_host", None)
-        win = getattr(midna_host, "_window", None) if midna_host is not None else None
-        cfg = getattr(win, "cfg", None) if win is not None else None
-        staged = getattr(cfg, "staged_mods_dir", "") if cfg is not None else ""
-        if staged:
-            return Path(staged)
-        return data_dir() / "staged_for_generation"
-
-    def _party_seed_dir(self, party):
-        """Return the live seed directory, falling back to its party snapshot if merged or migrated."""
-        live_seed = Path(party["mods"]) / party["mod_name"]
-        if live_seed.is_dir():
-            return live_seed
-        snapshot_seed = self.party_library.bundle(party) / "seed"
-        if snapshot_seed.is_dir():
-            return snapshot_seed
-        return live_seed
-
-    def _party_merged_archive_dir(self, party):
-        """Return the per-party archive directory used to store Merged_Zelda_Rando while inactive."""
-        return self.party_library.folder(party["id"]) / "midna_merged"
-
-    def _archive_party_merged_mod(self, party, parked_merged_dir):
-        """Archive a parked Merged_Zelda_Rando alongside its owning party folder."""
-        archive_root = self._party_merged_archive_dir(party)
-        archive_root.mkdir(parents=True, exist_ok=True)
-        dst_merged = archive_root / "Merged_Zelda_Rando"
-        prev_backup = None
-        if dst_merged.exists() or dst_merged.is_symlink():
-            prev_backup = archive_root / (".prev-merged-" + uuid.uuid4().hex)
-            shutil.move(str(dst_merged), str(prev_backup))
-        try:
-            shutil.move(str(parked_merged_dir), str(dst_merged))
-            meta = {
-                "seed_id": party.get("seed_id") or "",
-                "mod_name": party.get("mod_name") or "",
-            }
-            meta_tmp = archive_root / (".meta-" + uuid.uuid4().hex + ".tmp")
-            meta_tmp.write_text(json.dumps(meta, indent=2), encoding="utf-8")
-            os.replace(str(meta_tmp), str(archive_root / "meta.json"))
-        except Exception:
-            if prev_backup is not None and prev_backup.exists() and not dst_merged.exists():
-                try:
-                    shutil.move(str(prev_backup), str(dst_merged))
-                except Exception:
-                    _LOG.debug("Failed restoring previous archived merge for %s", party.get("id"), exc_info=True)
-            raise
-        if prev_backup is not None and prev_backup.exists():
-            shutil.rmtree(prev_backup, ignore_errors=True)
-
-    def _restore_party_merged_mod(self, party):
-        """Restore a party archived Merged_Zelda_Rando into mods/ when its seed_id matches."""
-        archive_root = self._party_merged_archive_dir(party)
-        archived_merged = archive_root / "Merged_Zelda_Rando"
-        meta_path = archive_root / "meta.json"
-        if not archived_merged.is_dir() or not meta_path.is_file():
-            return False
-        try:
-            meta = json.loads(meta_path.read_text(encoding="utf-8"))
-        except Exception:
-            return False
-        expected_seed = party.get("seed_id") or ""
-        if not expected_seed or meta.get("seed_id") != expected_seed:
-            return False
-        target_mods = Path(party["mods"])
-        live_merged = target_mods / "Merged_Zelda_Rando"
-        live_seed = target_mods / party["mod_name"]
-        if not target_mods.is_dir() or live_merged.exists():
-            return False
-        shutil.move(str(archived_merged), str(live_merged))
-        if live_seed.is_dir():
-            shutil.rmtree(live_seed, ignore_errors=True)
-        return True
-
-    def _run_with_midna_bridge(self, target_mods, target_manifest, action, outgoing=None):
-        """Prepare live mods/ for a party switch when Midna merged or standalone mods exist."""
-        from oot_rando.parties import _copy
-        from oot_rando.randomizer.randomizer_services import conflicting_mods
-
-        self.party_library._closed()
-        target_mods = Path(target_mods)
-        from oot_rando.party_health import preflight_mods_operation
-        pf = preflight_mods_operation(target_mods)
-        if not pf["ok"]:
-            raise RuntimeError("; ".join(pf["errors"]))
-        if outgoing is None and self.party_library.active_id:
-            outgoing = self.party_library.get(self.party_library.active_id)
-
-        restored_outgoing = None
-        parked_merged = []
-        staged_moves = []
-        self._last_midna_switch_note = ""
-
-        try:
-            # 1. If Midna archived the active seed into Merged_Zelda_Rando, restore a pristine
-            #    copy from the party snapshot so PartyLibrary.refresh() can archive the latest saves.
-            if outgoing:
-                out_mods = Path(outgoing["mods"])
-                out_seed = out_mods / outgoing["mod_name"]
-                if out_mods.is_dir() and not out_seed.exists():
-                    snap_seed = self.party_library.bundle(outgoing) / "seed"
-                    if snap_seed.is_dir():
-                        _copy(snap_seed, out_seed)
-                        restored_outgoing = out_seed
-
-            # 2. Park any stale Merged_Zelda_Rando outside mods/ (rollback-safe, instant rename).
-            mods_dirs = []
-            if outgoing:
-                mods_dirs.append(Path(outgoing["mods"]))
-            if target_mods not in mods_dirs:
-                mods_dirs.append(target_mods)
-            for mdir in mods_dirs:
-                merged = mdir / "Merged_Zelda_Rando"
-                if merged.is_dir():
-                    park_parent = mdir.parent if mdir.parent != mdir else data_dir() / "party-midna-staging"
-                    park_parent.mkdir(parents=True, exist_ok=True)
-                    parked = park_parent / (".midna-merged-tmp-" + uuid.uuid4().hex)
-                    shutil.move(str(merged), str(parked))
-                    parked_merged.append((mdir, merged, parked))
-
-            # 3. Auto-stage any remaining conflicting live mods so Midna can merge them cleanly.
-            if target_mods.is_dir() and target_manifest is not None:
-                skip = outgoing["mod_name"] if outgoing and Path(outgoing["mods"]) == target_mods else ""
-                conflicts = conflicting_mods(target_mods, target_manifest, skip)
-                if conflicts:
-                    stage_root = self._midna_stage_root()
-                    stage_root.mkdir(parents=True, exist_ok=True)
-                    for mod_name in conflicts:
-                        src_mod = target_mods / mod_name
-                        if src_mod.is_dir():
-                            dst_mod = stage_root / mod_name
-                            prev_backup = None
-                            if dst_mod.exists() or dst_mod.is_symlink():
-                                prev_backup = stage_root / (".midna-stage-prev-" + uuid.uuid4().hex)
-                                shutil.move(str(dst_mod), str(prev_backup))
-                            shutil.move(str(src_mod), str(dst_mod))
-                            staged_moves.append((src_mod, dst_mod, prev_backup))
-
-            result = action()
-        except Exception:
-            # Isolate each rollback step so one filesystem error cannot strand Merged_Zelda_Rando or staged mods.
-            for src_mod, dst_mod, prev_backup in reversed(staged_moves):
-                try:
-                    if (dst_mod.exists() or dst_mod.is_symlink()) and not (src_mod.exists() or src_mod.is_symlink()):
-                        shutil.move(str(dst_mod), str(src_mod))
-                except Exception:
-                    _LOG.debug("Rollback failed restoring staged mod %s", src_mod, exc_info=True)
-                try:
-                    if prev_backup is not None and (prev_backup.exists() or prev_backup.is_symlink()) and not (dst_mod.exists() or dst_mod.is_symlink()):
-                        shutil.move(str(prev_backup), str(dst_mod))
-                except Exception:
-                    _LOG.debug("Rollback failed restoring previous staged copy %s", dst_mod, exc_info=True)
-            if restored_outgoing is not None and restored_outgoing.exists():
-                shutil.rmtree(restored_outgoing, ignore_errors=True)
-            for _, orig_merged, parked in reversed(parked_merged):
-                try:
-                    if parked.exists() and not orig_merged.exists():
-                        shutil.move(str(parked), str(orig_merged))
-                except Exception:
-                    _LOG.debug("Rollback failed restoring parked merged mod %s", orig_merged, exc_info=True)
-            raise
-
-        # Commit cleanup: archive outgoing party Merged_Zelda_Rando and restore incoming if available.
-        outgoing_mods_res = Path(outgoing["mods"]).resolve() if outgoing else None
-        archived_outgoing = False
-        for mdir, _, parked in parked_merged:
-            if not parked.exists():
-                continue
-            if outgoing and not archived_outgoing and mdir.resolve() == outgoing_mods_res:
-                try:
-                    self._archive_party_merged_mod(outgoing, parked)
-                    archived_outgoing = True
-                    continue
-                except Exception:
-                    _LOG.warning("Failed archiving Merged_Zelda_Rando for party %s", outgoing.get("id"), exc_info=True)
-            shutil.rmtree(parked, ignore_errors=True)
-        for _, _, prev_backup in staged_moves:
-            if prev_backup is not None:
-                if prev_backup.is_symlink() or prev_backup.is_file():
-                    prev_backup.unlink(missing_ok=True)
-                elif prev_backup.exists():
-                    shutil.rmtree(prev_backup, ignore_errors=True)
-
-        restored_target_merged = False
-        if isinstance(result, dict) and result.get("id") and result.get("mods"):
-            try:
-                restored_target_merged = self._restore_party_merged_mod(result)
-            except Exception:
-                _LOG.warning("Failed restoring Merged_Zelda_Rando for party %s", result.get("id"), exc_info=True)
-
-        notes = []
-        if archived_outgoing:
-            notes.append("Archived previous Merged_Zelda_Rando")
-        elif parked_merged:
-            notes.append("Cleared previous Merged_Zelda_Rando")
-        if restored_target_merged:
-            notes.append("restored Merged_Zelda_Rando for this party")
-        if staged_moves:
-            names = ", ".join(src.name for src, _, _ in staged_moves)
-            notes.append("staged conflicting mods (" + names + ")")
-        if notes:
-            if restored_target_merged and not staged_moves:
-                self._last_midna_switch_note = "; ".join(notes) + ". You can start the game."
-            else:
-                self._last_midna_switch_note = "; ".join(notes) + " — open Midna's Devotion and click Apply & Build to re-merge for this game."
-        return result
 
     def activate_party(self, ident):
         try:
@@ -564,49 +360,43 @@ class PartiesPage:
             self.pause_party_services()
             def job(progress):
                 progress("Saving the outgoing party and installing the chosen one…")
-                target = self.party_library.get(ident)
-                manifest, _ = read_artifact(self.party_library.bundle(target) / "seed")
-                return self._run_with_midna_bridge(
-                    target["mods"],
-                    manifest,
-                    lambda: self.party_library.activate(ident, address),
-                )
+                return self.party_library.activate(ident, address)
             self.run_job(job, self.party_opened)
         except Exception as error:
             self.error(error)
 
+    def party_seed_dir(self, party):
+        """The installed seed of a party, else its stored snapshot (its port folder vanished)."""
+        live_seed = Path(party['mods']) / party['mod_name']
+        if live_seed.is_dir():
+            return live_seed
+        snapshot_seed = self.party_library.bundle(party) / 'seed'
+        if snapshot_seed.is_dir():
+            return snapshot_seed
+        return live_seed
+
     def party_opened(self, party):
         self.party_job_paused = False
-        party_mods = party["mods"]
-        if not Path(party_mods).exists() and hasattr(self, "_resolve_stale_mods_path"):
-            resolved = self._resolve_stale_mods_path(party_mods)
+        if not Path(party['mods']).exists():
+            # Its port folder vanished (a Longshot update): follow the new build.
+            resolved = self.resolve_longshot_mods(party['mods'])
             if resolved:
-                party_mods = resolved
-        self.mods.set(party_mods)
-        self.save_path.set("")
+                try:
+                    self.party_library.migrate_mods_directory(resolved, old_mods=party['mods'])
+                    party = self.party_library.get(party['id'])
+                except (OSError, ValueError) as error:
+                    self.error(error)
+        self.mods.set(party['mods'])
+        self.save_path.set('')
         self.auto_save.set(True)
-        self.ap_password.set("")
-        self.ap_address.set(party.get("ap_address") or "archipelago.gg:38281")
-        self.slot.set("party-" + party["id"])
-        self.use_artifact(self._party_seed_dir(party))
-        midna_host = getattr(self, "_midna_host", None)
-        if midna_host is not None and midna_host.is_mounted:
-            midna_host.sync_from_randomizer(self.mods.get(), refresh_always=True)
+        self.ap_password.set('')
+        self.ap_address.set(party.get('ap_address') or 'archipelago.gg:38281')
+        self.slot.set('party-' + party['id'])
+        self.use_artifact(self.party_seed_dir(party))
         self.start_turbo()
         self.render_parties()
         self.update_home()
-        note = getattr(self, "_last_midna_switch_note", "")
-        if midna_host is not None and hasattr(midna_host, "set_party_banner"):
-            midna_host.set_party_banner(
-                note,
-                show_remerge=("Apply & Build" in note),
-                party_name=party["name"],
-                stage_dir=str(self._midna_stage_root()),
-            )
-        if note:
-            self.status.set("Active party: " + party["name"] + ". " + note)
-        else:
-            self.status.set("Active party: " + party["name"] + ". You can start the game.")
+        self.notify('Active party: ' + party['name'] + '. You can start the game.')
 
     def match_party(self, directory):
         self.party_context = None
@@ -652,12 +442,19 @@ class PartiesPage:
             if not self.parties_ready():
                 return
             party = self.party_library.get(ident)
-            if messagebox.askyesno('Delete party', f'Remove “{party["name"]}” from My Games?\n\n'
-                                  'A copy will remain in Parties/.deleted.', parent=self.root):
-                self.party_library.delete(ident)
-                self.render_parties()
         except Exception as error:
             self.error(error)
+            return
+        def delete():
+            try:
+                self.clear_notices()
+                self.party_library.delete(ident)
+                self.render_parties()
+                self.notify(f'“{party["name"]}” removed. A copy remains in Parties/.deleted.')
+            except Exception as error:
+                self.error(error)
+        self.show_notice('warn', f'Remove “{party["name"]}” from My Games?',
+                         'A copy will remain in Parties/.deleted.', [('Remove', delete), ('Cancel', self.clear_notices)])
 
     def party_folder(self, ident):
         """Open the selected party's storage folder in the OS file manager."""
@@ -689,7 +486,7 @@ class PartiesPage:
         self.party_library._name(name)
         real_gen = self._using_real_generator()
         if real_gen:
-            from oot_rando.randomizer.randomizer_services import validate_nup_file
+            from oot_rando.randomizer.mods_folder import validate_nup_file
             validate_nup_file(nup)
         saves = self.party_destination(mods)
         if saves is None:
@@ -724,17 +521,12 @@ class PartiesPage:
                 temporary = Path(temporary)
                 staging_mods = temporary / TITLE
                 if continuing:
-                    from oot_rando.parties import _copy
-                    _copy(self._party_seed_dir(continuing), staging_mods / continuing["mod_name"])
-                installed = generate_isolated(nup, staging_mods, settings, temporary / "archive", progress)
-                manifest, _ = read_artifact(installed)
-                def commit():
-                    party = self.party_library.create(
-                        name, installed, mods, saves, ap_address=address,
-                        continue_active=bool(continuing), tracker=manual,
-                    )
-                    return self.party_library.activate(party["id"], outgoing_address)
-                return self._run_with_midna_bridge(mods, manifest, commit)
+                    from oot_rando.parties import copy_verified
+                    copy_verified(Path(continuing['mods']) / continuing['mod_name'], staging_mods / continuing['mod_name'])
+                installed = generate_isolated(nup, staging_mods, settings, temporary / 'archive', progress)
+                party = self.party_library.create(name, installed, mods, saves, ap_address=address,
+                                                  continue_active=bool(continuing), tracker=manual)
+            return self.party_library.activate(party['id'], outgoing_address)
         def done(party):
             self.party_generated(party, continued=bool(continuing))
             if continuing:
@@ -744,7 +536,7 @@ class PartiesPage:
     def generate_plain(self, nup, mods, settings):
         "Install the seed straight into the mods folder (My Games off)."
         from oot_rando.gui.randomizer_gui import ARCHIVE
-        from oot_rando.randomizer.randomizer_services import preflight_plain_generation, qol_seed_warning
+        from oot_rando.randomizer.mods_folder import preflight_plain_generation, qol_seed_warning
         real_gen = self._using_real_generator()
         mods = preflight_plain_generation(
             nup, mods, settings, archive=ARCHIVE,
@@ -757,24 +549,18 @@ class PartiesPage:
             directory, installed = result
             previous = self.artifact_manifest
             self.use_artifact(directory)
-            midna_host = getattr(self, "_midna_host", None)
-            if midna_host is not None and midna_host.is_mounted:
-                midna_host.sync_from_randomizer(self.mods.get(), refresh_always=True)
-            self.show_page('tracker')
-            self.status.set('Seed generated and installed: ' + str(installed))
             warning = qol_seed_warning(Path(installed).parent)
-            messagebox.showinfo('Seed ready', 'Seed installed in:\n' + str(installed)
-                                + '\n\nStart a new game to enable automatic tracking and first collections.'
-                                + ('\n\n' + warning if warning else ''), parent=self.root)
+            open_tracker = ('Open the tracker', lambda: self.show_page('tracker'))
+            if warning:
+                self.show_notice('warn', 'Seed installed in ' + str(installed), warning, [open_tracker])
+            else:
+                self.notify('Seed installed in ' + str(installed) + '. Start a new game with it.', open_tracker)
             self.offer_save_migration(self.artifact_manifest, previous)
         self.run_job(job, done)
 
     def party_generated(self, party, continued=False):
         self.party_opened(party)
-        self.show_page("parties")
-        text = ("The save was carried over. The original party stays available." if continued
-                else "Start a new save in the game.")
-        note = getattr(self, "_last_midna_switch_note", "")
-        if note:
-            text += chr(10) + chr(10) + note
-        messagebox.showinfo("Party ready", f"“{party['name']}” is installed." + chr(10) + chr(10) + text, parent=self.root)
+        self.show_page('parties')
+        text = ('The save was carried over. The original party stays available.' if continued
+                else 'Start a new save in the game.')
+        self.notify(f'“{party["name"]}” is installed. ' + text)
