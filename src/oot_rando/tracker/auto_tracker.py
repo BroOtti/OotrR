@@ -239,6 +239,29 @@ def normalize_item_aliases(counts, known=None):
             known.add(canonical)
 
 
+def _apply_dungeon_keys(counts, known, metadata, snapshot, observed_checks=None):
+    from oot_rando.patching.key_adapter import FOLDER_DUNGEON, RING_DUNGEONS, dungeon_keys
+    apos = chr(39)
+    ring_totals = {FOLDER_DUNGEON[f].replace(apos, ""): n for f, n in RING_DUNGEONS.items()}
+    for dungeon, small, boss in dungeon_keys((metadata or {}).get("keys"), snapshot):
+        norm = dungeon.replace(apos, "")
+        if small is not None:
+            sk = f"Small Key ({norm})"
+            known.add(sk)
+            counts[sk] = max(int(counts.get(sk, 0)), int(small[0]))
+        if boss is not None:
+            bk = f"Boss Key ({norm})"
+            known.add(bk)
+            if boss:
+                counts[bk] = max(int(counts.get(bk, 0)), 1)
+    for item_name, amt in (observed_checks or {}).items():
+        if item_name.startswith("Small Key Ring (") and item_name.endswith(")"):
+            norm = item_name[len("Small Key Ring ("):-1].replace(apos, "")
+            counts[item_name] = max(int(counts.get(item_name, 0)), int(amt))
+            sk = f"Small Key ({norm})"
+            known.add(sk)
+            counts[sk] = max(int(counts.get(sk, 0)), ring_totals.get(norm, int(amt)))
+
 def resolve_snapshot_inventory(
     snapshot,
     metadata,
@@ -288,7 +311,7 @@ def resolve_snapshot_inventory(
                     bottle_checks += 1
     tracked_set = set(tracked_items or ())
     for item_name, amt in observed_checks.items():
-        if item_name in ("Gold Skulltula Token", "Heart Container", "Piece of Heart") or item_name.startswith(("Small Key (", "Boss Key (")) :
+        if item_name in ("Gold Skulltula Token", "Heart Container", "Piece of Heart") or item_name.startswith(("Small Key (", "Small Key Ring (", "Boss Key (")) :
             counts[item_name] = max(int(counts.get(item_name, 0)), amt)
         elif (
             item_name in tracked_set
@@ -298,6 +321,7 @@ def resolve_snapshot_inventory(
             or item_name.startswith(("Minuet ", "Bolero ", "Serenade ", "Requiem ", "Nocturne ", "Prelude "))
         ):
             counts[item_name] = max(int(counts.get(item_name, 0)), amt)
+    _apply_dungeon_keys(counts, known, metadata, snapshot, observed_checks)
     b_cnt = resolve_bottle_count(
         snapshot,
         counts,
@@ -729,21 +753,10 @@ class TrackerSession:
             if ref and self._collected(ref, snapshot, metadata) is True and row.get('item'):
                 observed_counts[row['item']] += 1
         for item, amount in observed_counts.items():
-            if item.startswith(('Small Key (', 'Boss Key (')) or item in (
+            if item.startswith(('Small Key (', 'Small Key Ring (', 'Boss Key (')) or item in (
                     'Gold Skulltula Token', 'Heart Container', 'Piece of Heart'):
                 counts[item] = max(counts[item], amount)
-        apply_pouch_int_items(snapshot, counts, known)
-        ints_map = snapshot.get("int") if isinstance(snapshot, dict) else None
-        if isinstance(ints_map, dict):
-            pouch_gs = max(0, int(ints_map.get(GOLD_TOKEN_INT_HASH, 0) or 0))
-            if pouch_gs > 0:
-                counts["Gold Skulltula Token"] = max(counts["Gold Skulltula Token"], pouch_gs)
-        b_cnt = resolve_bottle_count(
-            snapshot, counts, observed_counts, starting_bottles=count_starting_bottles(getattr(self, "manifest", None))
-        )
-        if b_cnt > 0:
-            counts["Bottle"] = max(counts["Bottle"], b_cnt)
-        normalize_item_aliases(counts, known)
+        _apply_dungeon_keys(counts, known, metadata, snapshot, observed_counts)
         apply_pouch_int_items(snapshot, counts, known)
         ints_map = snapshot.get("int") if isinstance(snapshot, dict) else None
         if isinstance(ints_map, dict):

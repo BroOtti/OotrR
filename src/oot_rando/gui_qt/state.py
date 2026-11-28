@@ -417,7 +417,7 @@ def find_installed_seed_dir(mods_dir: str) -> Optional[Path]:
         for entry in mpath.iterdir():
             if not entry.is_dir():
                 continue
-            if is_randomizer_seed(entry):
+            if is_randomizer_seed(entry) or (entry.name == "Merged_Zelda_Rando" and (entry / "manifest.json").is_file()):
                 try:
                     mt = (entry / "manifest.json").stat().st_mtime
                 except OSError:
