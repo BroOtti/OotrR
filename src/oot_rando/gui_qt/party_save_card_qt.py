@@ -39,17 +39,25 @@ def _load_qt_icon(icon_path: Path, size: int, owned: bool, ghost_unowned: bool =
         return QPixmap()
     pm = pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
     if not owned:
-        img = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        img = pm.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+        w, h, bpl = img.width(), img.height(), img.bytesPerLine()
+        raw = bytearray(img.constBits())
         lum_scale = 0.42 if ghost_unowned else 0.55
         alpha_scale = 0.22 if ghost_unowned else 0.34
-        for y in range(img.height()):
-            for x in range(img.width()):
-                c = img.pixelColor(x, y)
-                if c.alpha() == 0:
+        for y in range(h):
+            row_off = y * bpl
+            for x in range(w):
+                px = row_off + x * 4
+                a = raw[px + 3]
+                if a == 0:
                     continue
-                g = int((0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()) * lum_scale)
-                img.setPixelColor(x, y, QColor(g, g, g, int(c.alpha() * alpha_scale)))
-        pm = QPixmap.fromImage(img)
+                g = int((0.299 * raw[px] + 0.587 * raw[px + 1] + 0.114 * raw[px + 2]) * lum_scale)
+                raw[px] = g
+                raw[px + 1] = g
+                raw[px + 2] = g
+                raw[px + 3] = int(a * alpha_scale)
+        dimmed = QImage(bytes(raw), w, h, bpl, QImage.Format.Format_RGBA8888).copy()
+        pm = QPixmap.fromImage(dimmed)
     _ICON_CACHE[key] = pm
     return pm
 

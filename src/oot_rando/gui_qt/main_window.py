@@ -1048,7 +1048,14 @@ class RandomizerWindow(QMainWindow):
             except Exception:
                 pass
         root = self._port_root_dir()
+        from PySide6.QtGui import QGuiApplication as _QGuiApp
         self._turbo = turbo_a.TurboA(root or "")
+        gapp = _QGuiApp.instance()
+        fw = _QGuiApp.focusWindow() if gapp is not None else None
+        self._turbo.ui_window_active = bool(fw is not None and fw.title() != "OoT Randomizer HUD")
+        if gapp is not None and not getattr(self, "_turbo_focus_hooked", False):
+            self._turbo_focus_hooked = True
+            gapp.focusWindowChanged.connect(self._on_app_focus_window_changed)
         self._turbo.enabled = self.state.turbo_enabled
         self._turbo.start()
         self._sync_turbo_status()
@@ -1064,9 +1071,17 @@ class RandomizerWindow(QMainWindow):
             self._turbo.status = "Turbo A on" if enabled else "Turbo A off"
         self._sync_turbo_status()
 
+    def _on_app_focus_window_changed(self, focus_win: Any = None) -> None:
+        if self._turbo is not None:
+            title = focus_win.title() if focus_win is not None else ""
+            self._turbo.ui_window_active = bool(focus_win is not None and title != "OoT Randomizer HUD")
+
     def _sync_turbo_status(self) -> None:
         if self._turbo is None:
             return
+        from PySide6.QtGui import QGuiApplication as _QGuiApp
+        fw = _QGuiApp.focusWindow() if _QGuiApp.instance() is not None else None
+        self._turbo.ui_window_active = bool(fw is not None and fw.title() != "OoT Randomizer HUD")
         txt = str(self._turbo.status or "")
         if getattr(self._turbo, "last_hold", ""):
             txt = txt + " — last: " + str(self._turbo.last_hold)

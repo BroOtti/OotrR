@@ -54,17 +54,25 @@ def _resolve_hud_icon(token: Optional[str], search_dirs: List[Path], size: int, 
         return QPixmap()
     pm = pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
     if not owned:
-        img = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32)
+        img = pm.toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+        w, h, bpl = img.width(), img.height(), img.bytesPerLine()
+        raw = bytearray(img.constBits())
         lum_scale = 0.72 if ghost_unowned else 0.80
         alpha_scale = 0.42 if ghost_unowned else 0.50
-        for y in range(img.height()):
-            for x in range(img.width()):
-                col = img.pixelColor(x, y)
-                if col.alpha() == 0:
+        for y in range(h):
+            row_off = y * bpl
+            for x in range(w):
+                px = row_off + x * 4
+                a = raw[px + 3]
+                if a == 0:
                     continue
-                lum = int((0.299 * col.red() + 0.587 * col.green() + 0.114 * col.blue()) * lum_scale)
-                img.setPixelColor(x, y, QColor(lum, lum, lum, int(col.alpha() * alpha_scale)))
-        pm = QPixmap.fromImage(img)
+                lum = int((0.299 * raw[px] + 0.587 * raw[px + 1] + 0.114 * raw[px + 2]) * lum_scale)
+                raw[px] = lum
+                raw[px + 1] = lum
+                raw[px + 2] = lum
+                raw[px + 3] = int(a * alpha_scale)
+        dimmed = QImage(bytes(raw), w, h, bpl, QImage.Format.Format_RGBA8888).copy()
+        pm = QPixmap.fromImage(dimmed)
     _HUD_PIXMAP_CACHE[cache_key] = pm
     return pm
 
@@ -673,7 +681,7 @@ class QtGameHud(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
 
         self.enabled: bool = False
-        self.auto_follow_game: bool = False
+        self.auto_follow_game: bool = True
         self.scale_factor: float = 1.0
         self._saved_pos: Optional[Tuple[int, int]] = None
         self._drag_offset: Optional[QPoint] = None
@@ -843,8 +851,8 @@ class QtGameHud(QWidget):
                 self._saved_pos = (int(raw["x"]), int(raw["y"]))
             if "scale" in raw:
                 self.scale_factor = max(0.75, min(1.6, float(raw["scale"])))
-            if "auto_follow" in raw:
-                self.auto_follow_game = bool(raw["auto_follow"])
+            if "pinned" in raw:
+                self.auto_follow_game = not bool(raw["pinned"])
         except Exception:
             pass
 
@@ -852,7 +860,7 @@ class QtGameHud(QWidget):
         try:
             payload: Dict[str, Any] = {
                 "scale": round(self.scale_factor, 2),
-                "auto_follow": self.auto_follow_game,
+                "pinned": not self.auto_follow_game,
             }
             if not self._is_wayland():
                 payload["x"] = int(self.x())
@@ -881,9 +889,14 @@ class QtGameHud(QWidget):
         if sys.platform.startswith("linux"):
             try:
                 own = os.getpid()
-                if live_memory.linux_port_pids(own=own):
+                if live_memory.linux_game_port_pids(own=own):
                     return True
-                return bool(live_memory.linux_emulator_pids(live_memory.emulator_exes(), own=own))
+                ignore = {own, os.getppid()} if hasattr(os, "getppid") else {own}
+                emu_pids = [
+                    p for p in live_memory.linux_emulator_pids(live_memory.emulator_exes(), own=own)
+                    if p not in ignore
+                ]
+                return bool(emu_pids)
             except Exception:
                 return False
         if os.name == "nt":
@@ -1164,7 +1177,7 @@ class QtGameHud(QWidget):
         if self.auto_follow_game and not game_up:
             if self.isVisible():
                 self.hide()
-            self.status = "Overlay waiting for the game or emulator to start (click Pin to keep visible)"
+            self.status = "Overlay: game not found (Hookshot / Longshot / emulator)"
             return
 
         if not self.isVisible():

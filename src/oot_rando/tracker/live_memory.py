@@ -477,6 +477,50 @@ def linux_port_pids(proc='/proc', own=None):
             or is_port_process(linux_exe_path(proc, pid))]
 
 
+def linux_game_port_pids(proc='/proc', own=None):
+    """Native port PIDs that have a guest memory window mapped (excludes launchers, crash
+    watchers, and PyInstaller wrapper processes)."""
+    ignore = {os.getpid()}
+    if own is not None:
+        ignore.add(own)
+    if hasattr(os, 'getppid'):
+        ignore.add(os.getppid())
+    self_exe = linux_exe_path(proc, os.getpid())
+    active = []
+    for pid in linux_port_pids(proc, own=own):
+        if pid in ignore:
+            continue
+        pid_dir = Path(proc, str(pid))
+        if not pid_dir.is_dir():
+            active.append(pid)
+            continue
+        exe = linux_exe_path(proc, pid)
+        if self_exe and exe and exe == self_exe:
+            continue
+        fd_dir = pid_dir / 'fd'
+        has_guest = False
+        try:
+            for entry in os.listdir(fd_dir):
+                if entry.isdigit() and is_guest_memfd(os.readlink(str(fd_dir / entry))):
+                    has_guest = True
+                    break
+        except OSError:
+            pass
+        if has_guest:
+            active.append(pid)
+            continue
+        try:
+            maps_text = (pid_dir / 'maps').read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            maps_text = ''
+        if maps_text and (
+            memfd_mappings(maps_text)
+            or covers(readable_regions(parse_maps(maps_text)), HOST_BASE + GAMEDATA_SLOT)
+        ):
+            active.append(pid)
+    return active
+
+
 def ptrace_scope(proc='/proc'):
     """Yama's kernel.yama.ptrace_scope (0 to 3), or None without Yama."""
     try:

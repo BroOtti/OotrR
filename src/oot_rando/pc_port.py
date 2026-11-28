@@ -70,6 +70,9 @@ def is_port_process(image_path):
         return False
     if path.name.lower() in KNOWN_EXES + KNOWN_NAMES:
         return True
+    stem = path.stem.lower()
+    if stem.startswith(('oot-randomizer', 'oot_rando', 'python')) or 'launcher' in stem or 'crash' in stem:
+        return False
     return path.parent != Path('.') and game_folder(path) is not None
 
 

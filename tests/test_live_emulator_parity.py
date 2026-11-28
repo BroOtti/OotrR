@@ -323,7 +323,7 @@ class LiveEmulatorParityTests(unittest.TestCase):
                 try:
                     with (
                         mock.patch.object(game_overlay_qt.sys, "platform", "linux"),
-                        mock.patch.object(live_memory, "linux_port_pids", return_value=[]),
+                        mock.patch.object(live_memory, "linux_game_port_pids", return_value=[]),
                         mock.patch.object(live_memory, "linux_emulator_pids", return_value=[4242]) as emu_mock,
                     ):
                         self.assertTrue(hud._game_running_now())
@@ -336,6 +336,59 @@ class LiveEmulatorParityTests(unittest.TestCase):
         finally:
             live_memory.set_extra_emulators("")
 
+
+
+    def test_no_game_window_keeps_hud_hidden_and_no_setpixelcolor_or_thread_qt(self):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtGui import QColor, QImage
+        from PySide6.QtWidgets import QApplication
+        from oot_rando import pc_port
+        from oot_rando.gui_qt import game_overlay_qt, party_save_card_qt
+        from oot_rando.gui_qt.theme_qt import FontsQt
+
+        _app = QApplication.instance() or QApplication([])
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            port_dir = base / "Longshot"
+            (port_dir / "romfs").mkdir(parents=True)
+            (port_dir / "image.bin").write_bytes(b"img")
+            self.assertFalse(pc_port.is_port_process(str(port_dir / "OoT-Randomizer")))
+            self.assertFalse(pc_port.is_port_process(str(port_dir / "Longshot-Launcher")))
+            self.assertTrue(pc_port.is_port_process(str(port_dir / "longshot")))
+
+            state = types.SimpleNamespace(
+                tracker=None,
+                hud_show_songs=True,
+                hud_show_keys=True,
+                hud_bg_opacity=0,
+            )
+            hud = game_overlay_qt.QtGameHud(state, FontsQt(), position_file=base / "pos.json")
+            try:
+                self.assertTrue(hud.auto_follow_game)
+                with mock.patch.object(hud, "_game_running_now", return_value=False):
+                    self.assertTrue(hud.toggle())
+                    self.assertFalse(hud.isVisible())
+                    self.assertIn("game not found", hud.status)
+            finally:
+                hud.close()
+
+            icon_dir = base / "icons"
+            icon_dir.mkdir()
+            icon_file = icon_dir / "Song_Lullaby.png"
+            src_img = QImage(24, 24, QImage.Format.Format_RGBA8888)
+            src_img.fill(QColor(216, 196, 72, 255))
+            self.assertTrue(src_img.save(str(icon_file)))
+            pm_hud = game_overlay_qt._resolve_hud_icon("Song_Lullaby", [icon_dir], 18, False, ghost_unowned=True)
+            pm_card = party_save_card_qt._load_qt_icon(icon_file, 18, False, ghost_unowned=True)
+            self.assertFalse(pm_hud.isNull())
+            self.assertFalse(pm_card.isNull())
+
+        src_root = Path(__file__).resolve().parents[1] / "src"
+        for py_file in src_root.rglob("*.py"):
+            txt = py_file.read_text(encoding="utf-8")
+            self.assertNotIn("setPixelColor", txt, f"setPixelColor found in {py_file}")
+        turbo_txt = (src_root / "oot_rando" / "tracker" / "turbo_a.py").read_text(encoding="utf-8")
+        self.assertNotIn("QApplication", turbo_txt)
 
 if __name__ == "__main__":
     unittest.main()

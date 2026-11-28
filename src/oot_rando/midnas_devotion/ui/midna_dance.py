@@ -94,14 +94,22 @@ def _render_fallback_frame(step: int) -> QImage:
         put(9 + dx, 18 + dy, "D"); put(8 + dx, 19 + dy, "D")
         put(13 + dx, 18 + dy, "D"); put(15 + dx, 19 + dy, "W")
 
-    img = QImage(w, h, QImage.Format.Format_ARGB32)
+    img = QImage(w, h, QImage.Format.Format_RGBA8888)
     img.fill(Qt.GlobalColor.transparent)
+    bpl = img.bytesPerLine()
+    raw = bytearray(img.constBits())
     for y in range(h):
+        row_off = y * bpl
         for x in range(w):
             ch = grid[y][x]
             if ch is not None:
-                img.setPixelColor(x, y, _PALETTE[ch])
-    return img
+                col = _PALETTE[ch]
+                px = row_off + x * 4
+                raw[px] = col.red()
+                raw[px + 1] = col.green()
+                raw[px + 2] = col.blue()
+                raw[px + 3] = col.alpha()
+    return QImage(bytes(raw), w, h, bpl, QImage.Format.Format_RGBA8888).copy()
 
 
 def _is_chroma_green(r: int, g: int, b: int) -> bool:

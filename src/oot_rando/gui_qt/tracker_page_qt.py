@@ -581,6 +581,8 @@ class TrackerPageQt(QWidget):
 
     def _tick(self) -> None:
         if self.state.tracker is None:
+            if self._hud is not None and self._hud.enabled:
+                self._update_hud()
             return
         if self.state.auto_save:
             self.state.follow_newest_save()
@@ -942,6 +944,10 @@ class TrackerPageQt(QWidget):
         tracker = self.state.tracker
         if tracker is None:
             self._hud.update_model(game_overlay.overlay_model({}, set(), set(), [], {}), live_active=False)
+            extra_none = []
+            if self._hud.icons and getattr(self._hud.icons, "status", ""):
+                extra_none.append(self._hud.icons.status)
+            self.hud_status_lbl.setText(" · ".join([self._hud.status] + extra_none))
             return
         if states is None:
             states = {chk["id"]: tracker.check_state(chk["id"]) for chk in self.state.current_checks}
@@ -1006,3 +1012,19 @@ class TrackerPageQt(QWidget):
         active = self._hud.toggle()
         self.hud_btn.setText("Hide overlay" if active else "In-game overlay")
         self._poll_timer.setInterval(500 if active else 2000)
+        if active:
+            self._last_hud_sig = None
+            self._update_hud()
+            if self._hud.auto_follow_game and not self._hud._game_running_now():
+                msg = "Overlay: game not found (Hookshot / Longshot / emulator)"
+                win = self.window()
+                toast = getattr(win, "toast", None)
+                for meth_name in ("show_toast", "notify", "show_message", "popup"):
+                    fn = getattr(toast, meth_name, None) if toast is not None else None
+                    if callable(fn):
+                        fn(msg)
+                        break
+                if hasattr(self.state, "status_changed"):
+                    self.state.status_changed.emit(msg)
+        else:
+            self.hud_status_lbl.setText("Overlay hidden")

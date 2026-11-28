@@ -385,8 +385,8 @@ class TurboA:
             return self.game_running()
         if sys.platform.startswith("linux"):
             try:
-                from oot_rando.tracker.live_memory import linux_port_pids
-                return bool(linux_port_pids())
+                from oot_rando.tracker.live_memory import linux_game_port_pids
+                return bool(linux_game_port_pids(own=os.getpid()))
             except Exception:
                 return False
         if os.name != 'nt':
@@ -981,13 +981,8 @@ def _turbo_apply_linux_remap(self, has_kbd):
 def _turbo_linux_game_active(self):
     if not self.game_is_running():
         return False
-    try:
-        from PySide6.QtWidgets import QApplication
-        app = QApplication.instance()
-        if app is not None and app.activeWindow() is not None:
-            return False
-    except Exception:
-        pass
+    if getattr(self, "ui_window_active", False):
+        return False
     return True
 
 

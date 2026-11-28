@@ -61,6 +61,10 @@ a = Analysis(
     noarchive=False,
 )
 pyz = PYZ(a.pure)
+if sys.platform.startswith('linux'):
+    _host_font_libs = ('libfontconfig.so', 'libfreetype.so', 'libharfbuzz.so', 'libexpat.so')
+    a.binaries = [b for b in a.binaries if not Path(b[0]).name.startswith(_host_font_libs)]
+
 _triforce_ico = PKG / 'gui_qt' / 'icons' / 'triforce.ico'
 _win_manifest = ROOT / 'packaging' / 'oot_rando.manifest'
 
