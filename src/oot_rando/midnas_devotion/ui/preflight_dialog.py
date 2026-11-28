@@ -146,7 +146,7 @@ class PreflightDialog(QDialog):
         self.current_report: Optional[PreflightReport] = None
         self.installed_mod_name: Optional[str] = None
 
-        self.setWindowTitle("Check & Add Mod Archive (.zip / .7z / .rar)")
+        self.setWindowTitle("Check & Add Mod Archive (.zip / .7z / .rar / .tar.*)")
         self.resize(1120, 700)
         self.setAcceptDrops(True)
         self._build_ui()
@@ -162,7 +162,7 @@ class PreflightDialog(QDialog):
         file_row = QHBoxLayout()
         self.arc_edit = QLineEdit()
         self.arc_edit.setReadOnly(True)
-        self.arc_edit.setPlaceholderText("Drop a .zip, .7z, or .rar here — or click Browse Archive...")
+        self.arc_edit.setPlaceholderText("Drop a .zip, .7z, .rar, or .tar.* / .tar.zst here — or click Browse Archive...")
         browse_btn = QPushButton("Browse Archive...")
         browse_btn.clicked.connect(self._browse_archive)
         file_row.addWidget(QLabel("Archive:"))
@@ -338,7 +338,7 @@ class PreflightDialog(QDialog):
         path = ask_open_file(
             "Select Mod Archive",
             start_dir,
-            qt_filter="Mod Archives (*.zip *.7z *.rar);;ZIP (*.zip);;7-Zip (*.7z);;RAR (*.rar)",
+            qt_filter="Mod Archives (*.zip *.7z *.rar *.tar *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.tbz2 *.tar.zst *.tzst);;ZIP (*.zip);;7-Zip (*.7z);;RAR (*.rar);;TAR / Compressed TAR (*.tar *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.tbz2 *.tar.zst *.tzst)",
             qt_parent=self,
         )
         if path:

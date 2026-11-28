@@ -713,6 +713,20 @@ class RandomizerWindow(QMainWindow):
         if party and self.parties_page.party_library is not None:
             self.state.slot = "party-" + str(party["id"])
             manual_dir = self.parties_page.party_library.tracker_dir(party["id"])
+            imp_trk = (
+                self.parties_page.party_library.folder(party["id"])
+                / "imported-tracker.json"
+            )
+            if imp_trk.is_file():
+                import shutil as _shutil
+                manual_dir.mkdir(parents=True, exist_ok=True)
+                dst_trk = manual_dir / "tracker.json"
+                if not dst_trk.is_file():
+                    _shutil.copy2(imp_trk, dst_trk)
+                try:
+                    imp_trk.unlink()
+                except OSError:
+                    pass
 
         self.tracker_page.load_tracker(manual_directory=manual_dir)
         self.multiworld_page.set_seed_manifest(manifest)
@@ -808,7 +822,7 @@ class RandomizerWindow(QMainWindow):
         ans = QMessageBox.question(
             self,
             "Regenerate the seed",
-            "Seed " + " + str(settings.seed) + " + " was made by an older version of the randomizer. "
+            "Seed " + str(settings.seed) + " was made by an older version of the randomizer. "
             "Generate it again with version " + __version__ + ", with the same name and settings?"
             + chr(10) + chr(10)
             + "A named updated party keeps a copy of your progress; the original party is preserved. "
@@ -822,12 +836,21 @@ class RandomizerWindow(QMainWindow):
         suggested_party = ""
         if self.state.party_context and self.state.party_context.get("name"):
             suggested_party = str(self.state.party_context["name"]) + " (" + __version__ + ")"
+        self._regen_prev_manifest = (
+            dict(self.state.artifact_manifest)
+            if isinstance(self.state.artifact_manifest, dict)
+            else None
+        )
         self.show_page("newseed")
-        self.new_seed_page.start_regeneration(settings, suggested_party_name=suggested_party)
+        self.new_seed_page.start_regeneration(
+            settings, suggested_party_name=suggested_party
+        )
+
+    regenerate_current_seed = _handle_regenerate
 
     def _offer_save_migration(self, manifest: dict, previous: Optional[dict] = None) -> None:
         from oot_rando.patching.randomize_kokiri import TITLE
-        from oot_rando.tracker import save_patch
+        from oot_rando.randomizer import save_patch
         from oot_rando.tracker.auto_tracker import find_save_slots, resolve_party_save_root
 
         try:
@@ -907,8 +930,13 @@ class RandomizerWindow(QMainWindow):
                 pass
 
     def _on_seed_generated(self, installed_dir: str) -> None:
-        prev_manifest = None
-        if self.state.artifact and (Path(self.state.artifact) / "manifest.json").is_file():
+        prev_manifest = getattr(self, "_regen_prev_manifest", None)
+        self._regen_prev_manifest = None
+        has_art = (
+            self.state.artifact
+            and (Path(self.state.artifact) / "manifest.json").is_file()
+        )
+        if prev_manifest is None and has_art:
             try:
                 prev_manifest, _ = read_artifact(self.state.artifact)
             except Exception:
@@ -930,9 +958,22 @@ class RandomizerWindow(QMainWindow):
         self.show_page("home")
 
     def _on_party_generated(self, party: dict, seed_dir: str, note: str) -> None:
+        prev_manifest = getattr(self, "_regen_prev_manifest", None)
+        self._regen_prev_manifest = None
+        if prev_manifest is None and isinstance(self.state.artifact_manifest, dict):
+            prev_manifest = dict(self.state.artifact_manifest)
         self.parties_page.last_switch_note = note
         self.parties_page.render_parties()
         self._on_party_activated(party, seed_dir)
+        try:
+            new_manifest = (
+                dict(self.state.artifact_manifest)
+                if isinstance(self.state.artifact_manifest, dict)
+                else read_artifact(Path(seed_dir))[0]
+            )
+            self._offer_save_migration(new_manifest, previous=prev_manifest)
+        except Exception:
+            pass
         self.show_page("parties")
         msg = "Party installed: " + str(party.get("name", "")) + chr(10) + chr(10) + "Start a new save in the game."
         if note:
@@ -1054,10 +1095,11 @@ class RandomizerWindow(QMainWindow):
             return
         if key == "midnas_devotion":
             self._ensure_midna_mounted()
-            if self._midna_window is not None and self.state.mods:
+            if self._midna_window is not None:
                 try:
-                    if self._midna_window.cfg.sync_from_randomizer(self.state.mods, persist=True):
-                        self._midna_window.refresh_all()
+                    if self.state.mods:
+                        self._midna_window.cfg.sync_from_randomizer(self.state.mods, persist=True)
+                    self._midna_window.refresh_all()
                     if self.state.artifact and hasattr(self._midna_window, "select_seed_for_artifact"):
                         self._midna_window.select_seed_for_artifact(str(self.state.artifact))
                 except Exception:

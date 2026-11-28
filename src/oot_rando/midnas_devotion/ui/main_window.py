@@ -199,7 +199,7 @@ class DropZoneFrame(QFrame):
         self.title_lbl.setFont(t_font)
         self.title_lbl.setStyleSheet("border: none; color: #e3f2fd;")
 
-        self.sub_lbl = QLabel("Supports .zip, .7z, and .rar (UI, textures, models, BGM, etc.)")
+        self.sub_lbl = QLabel("Supports .zip, .7z, .rar, and .tar.* / .tar.zst (UI, textures, models, BGM, etc.)")
         self.sub_lbl.setStyleSheet("border: none; color: #90a4ae; font-size: 11px;")
 
         text_col.addWidget(self.title_lbl)
@@ -1263,10 +1263,11 @@ class MainWindow(QMainWindow):
 
         self.central_widget.set_plain_mode(plain)
         self.central_widget.setStyleSheet(central_stylesheet(plain, compact=compact))
-        qapp = QApplication.instance()
-        if qapp is not None:
-            qapp.setPalette(app_palette(plain))
-            qapp.setStyleSheet(app_stylesheet(plain))
+        if not getattr(self.cfg, "embedded_in_randomizer", False):
+            qapp = QApplication.instance()
+            if qapp is not None:
+                qapp.setPalette(app_palette(plain))
+                qapp.setStyleSheet(app_stylesheet(plain))
         self._sync_popup_palettes(plain)
         self.drop_zone.set_plain_mode(plain)
         self._style_build_page(plain, compact)
@@ -1447,7 +1448,7 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(delay_ms, _fire)
 
     def run_startup_onboarding(self, *, force_headless: bool = False) -> None:
-        "Execute theme picker, migration/Longshot relocation notices, folder setup, and missing-folder checks strictly in sequence."
+        "Execute theme picker, migration/relocation notices, setup, and missing-folder checks in sequence."
         if getattr(self, "_onboarding_running", False):
             return
         if getattr(self.cfg, "embedded_in_randomizer", False) and not force_headless and not self.isVisible():
@@ -1460,18 +1461,40 @@ class MainWindow(QMainWindow):
             if getattr(self.cfg, "migration_notices", None) and not getattr(self, "_migration_notice_shown", False):
                 self._migration_notice_shown = True
                 self._show_migration_notice()
-                self.cfg.migration_notices.clear()
+                self.cfg.acknowledge_migration_notices()
 
-            if getattr(self.cfg, "longshot_relocation_info", None) and not getattr(self, "_relocation_prompted", False):
+            reloc_info = getattr(self.cfg, "longshot_relocation_info", None)
+            reloc_key = str(reloc_info.get("key") or "") if isinstance(reloc_info, dict) else ""
+            prompted_keys = getattr(self, "_relocation_prompted_keys", set())
+            should_reloc = bool(
+                reloc_info
+                and (not getattr(self, "_relocation_prompted", False) or (reloc_key and reloc_key not in prompted_keys))
+            )
+            if should_reloc:
                 self._relocation_prompted = True
+                if reloc_key:
+                    prompted_keys.add(reloc_key)
+                    self._relocation_prompted_keys = prompted_keys
                 self._prompt_longshot_relocation_if_needed()
 
             if not self.cfg.is_configured and not getattr(self, "_initial_setup_prompted", False):
                 self._initial_setup_prompted = True
                 self._prompt_initial_setup()
 
-            if (self.cfg.is_configured or self.cfg.romfs_dir or self.cfg.live_mods_dir) and not getattr(self, "_missing_folders_prompted", False):
-                self._prompt_missing_folders_if_needed()
+            cur_paths_sig = (
+                self.cfg.romfs_dir,
+                self.cfg.live_mods_dir,
+                self.cfg.backup_dir,
+                self.cfg.uninstalled_seeds_dir,
+                self.cfg.workspace_dir,
+            )
+            if self.cfg.is_configured or self.cfg.romfs_dir or self.cfg.live_mods_dir:
+                prev_sig = getattr(self, "_missing_folders_checked_sig", None)
+                if not getattr(self, "_missing_folders_prompted", False) or prev_sig != cur_paths_sig:
+                    if prev_sig is not None and prev_sig != cur_paths_sig:
+                        self._missing_folders_prompted = False
+                    self._missing_folders_checked_sig = cur_paths_sig
+                    self._prompt_missing_folders_if_needed()
         finally:
             self._onboarding_running = False
 
@@ -1482,14 +1505,19 @@ class MainWindow(QMainWindow):
         mods_list = list(info.get("standalone_mods") or [])
         old_lib = str(info.get("old_library") or "")
         new_lib = str(info.get("new_library") or "")
+        reloc_key = str(info.get("key") or "")
         if not mods_list and not old_lib:
-            self.cfg.longshot_relocation_info = None
+            self.cfg.acknowledge_relocation_notice(reloc_key)
             return
         bullets = []
         if mods_list:
             old_mods_val = info.get("old_mods")
             extra_dots = "…" if len(mods_list) > 5 else ""
-            bullets.append(f"{len(mods_list)} standalone mod(s) in {old_mods_val}: " + ", ".join(mods_list[:5]) + extra_dots)
+            bullets.append(
+                f"{len(mods_list)} standalone mod(s) in {old_mods_val}: "
+                + ", ".join(mods_list[:5])
+                + extra_dots
+            )
         if old_lib:
             bullets.append(f"UserModLibrary in {old_lib}")
         msg = (
@@ -1506,10 +1534,6 @@ class MainWindow(QMainWindow):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
-        handled = list(self.cfg.saved_state.get("handled_longshot_relocations") or [])
-        reloc_key = str(info.get("key") or "")
-        if reloc_key and reloc_key not in handled:
-            handled.append(reloc_key)
         if ans == QMessageBox.StandardButton.Yes:
             from oot_rando.path_safety import fs_path
             copied_count = 0
@@ -1530,21 +1554,13 @@ class MainWindow(QMainWindow):
                     copied_count += 1
             except OSError as exc:
                 QMessageBox.warning(self._modal_parent(), "Could Not Copy All Mods", str(exc))
-            self.cfg.longshot_relocation_info = None
-            try:
-                self.cfg.save_settings({"handled_longshot_relocations": handled})
-            except OSError:
-                pass
+            self.cfg.acknowledge_relocation_notice(reloc_key)
             self.refresh_all()
             if copied_count:
                 self._set_status_style("ok")
                 self.status_lbl.setText(f"✓  Carried over {copied_count} item(s) into updated Longshot folder.")
         else:
-            self.cfg.longshot_relocation_info = None
-            try:
-                self.cfg.save_settings({"handled_longshot_relocations": handled})
-            except OSError:
-                pass
+            self.cfg.acknowledge_relocation_notice(reloc_key)
 
     def _prompt_first_launch(self, *, _chain: bool = True) -> None:
         if getattr(self, "_first_launch_done", False):
@@ -1599,24 +1615,29 @@ class MainWindow(QMainWindow):
 
     def _open_instructions(self) -> None:
         """Display the workflow instructions dialog using the currently active UI theme."""
-        MidnaInstructionsDialog(None, plain=self._is_plain_ui()).exec()
+        MidnaInstructionsDialog(self._modal_parent(), plain=self._is_plain_ui()).exec()
 
     def _open_ui_style_picker(self) -> None:
         dlg = UiExperienceDialog(
             current_theme=self.cfg.effective_ui_theme,
             first_launch=False,
-            parent=None,
+            parent=self._modal_parent(),
         )
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_theme:
             self.apply_ui_theme(dlg.selected_theme, persist=True)
 
     def _prompt_initial_setup(self) -> None:
+        msg = (
+            "Before you begin, tell Midna's Devotion where your Longshot folders are located."
+            + chr(10) + chr(10)
+            + "You can auto-fill everything in one click by selecting your Longshot folder."
+            + chr(10) + chr(10)
+            + "Open Folder Settings now?"
+        )
         ans = QMessageBox.information(
-            self,
+            self._modal_parent(),
             "Welcome to Midna's Devotion",
-            "Before you begin, tell Midna's Devotion where your Longshot folders are located.\n\n"
-            "You can auto-fill everything in one click by selecting your Longshot folder.\n\n"
-            "Open Folder Settings now?",
+            msg,
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
@@ -1657,9 +1678,14 @@ class MainWindow(QMainWindow):
         self.status_lbl.setText(f"✓  Created {len(created)} missing folder(s) for Midna's Devotion.")
 
     def _open_settings(self) -> None:
-        dlg = SettingsDialog(self.cfg, self._modal_parent(), on_jump_to_setup=getattr(self, "_on_jump_to_setup", None))
+        dlg = SettingsDialog(
+            self.cfg,
+            self._modal_parent(),
+            on_jump_to_setup=getattr(self, "_on_jump_to_setup", None),
+        )
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.refresh_all()
+            self.schedule_startup_onboarding(delay_ms=80)
 
     # --- Step 1 Character & Seed Helpers ---
     def _selected_char_entry(self) -> Optional[CoreModEntry]:
@@ -1674,7 +1700,7 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             return
         menu = QMenu(self)
-        act_arc = menu.addAction("Import Character Mod from Archive (.zip / .7z / .rar)…")
+        act_arc = menu.addAction("Import Character Mod from Archive (.zip / .7z / .rar / .tar.*)…")
         act_dir = menu.addAction("Link Existing Character Mod Folder…")
         chosen = menu.exec(self.btn_add_char.mapToGlobal(QPoint(0, self.btn_add_char.height())))
         if chosen == act_arc:
@@ -1937,7 +1963,7 @@ class MainWindow(QMainWindow):
         path = ask_open_file(
             "Select Mod Archive",
             start_dir,
-            qt_filter="Mod Archives (*.zip *.7z *.rar);;ZIP (*.zip);;7-Zip (*.7z);;RAR (*.rar)",
+            qt_filter="Mod Archives (*.zip *.7z *.rar *.tar *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.tbz2 *.tar.zst *.tzst);;ZIP (*.zip);;7-Zip (*.7z);;RAR (*.rar);;TAR / Compressed TAR (*.tar *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.tbz2 *.tar.zst *.tzst)",
             qt_parent=self,
         )
         if not path:
@@ -2179,50 +2205,120 @@ class MainWindow(QMainWindow):
         import json as _json
         from pathlib import Path as _Path
         from oot_rando import paths as _paths
+        from oot_rando.midnas_devotion.core.config import read_randomizer_state
 
-        mapping: Dict[str, str] = {}
-        roots = []
-        # Read-only lookup: never instantiate PartyLibrary() here (it acquires .lock and runs recover()).
+        lookup: Dict[str, str] = {}
+        self._active_party_seed_id = ""
+        self._party_records_cache = []
+        rstate = read_randomizer_state()
+        parties_enabled = bool(rstate.get("parties_enabled", False))
+        saved_root = str(rstate.get("parties_root") or "").strip()
+
+        cand_roots: List[_Path] = []
+        if saved_root:
+            cand_roots.append(_Path(saved_root))
+        try:
+            from oot_rando.gui_qt.state import discover_parties_root
+            disc = discover_parties_root(saved_root)
+            if disc:
+                cand_roots.append(_Path(disc))
+        except Exception:
+            pass
+        # Read-only lookup: never instantiate PartyLibrary() here (it acquires .lock).
         for fn_name in ("app_dir", "state_dir", "data_dir"):
             fn = getattr(_paths, fn_name, None)
             if callable(fn):
-                base = _Path(fn())
-                for sub in ("Parties", "parties"):
-                    cand = base / sub
-                    if cand not in roots:
-                        roots.append(cand)
+                try:
+                    base = _Path(fn())
+                    for sub in ("Parties", "parties"):
+                        cand_roots.append(base / sub)
+                except Exception:
+                    continue
 
-        for parties_root in roots:
-            if not parties_root.is_dir():
-                continue
+        roots: List[_Path] = []
+        seen_roots = set()
+        for cr in cand_roots:
             try:
-                for pdir in parties_root.iterdir():
-                    if not pdir.is_dir() or pdir.name.startswith("."):
-                        continue
-                    meta_file = pdir / "party.json"
-                    if not meta_file.is_file():
-                        continue
-                    try:
-                        meta = _json.loads(meta_file.read_text(encoding="utf-8"))
-                    except Exception:
-                        continue
-                    pname = str(meta.get("name") or "").strip()
-                    if not pname:
-                        continue
-                    sid = str(meta.get("seed_id") or "").strip()
-                    if sid:
-                        mapping["seed:" + sid] = pname
-                        mapping["seed16:" + sid[:16]] = pname
-                    if meta.get("mod_name"):
-                        mapping["mod:" + str(meta["mod_name"])] = pname
-                    if meta.get("id"):
-                        mapping["id:" + str(meta["id"])] = pname
+                if cr.is_dir():
+                    rk = _norm_path_key(str(cr))
+                    if rk not in seen_roots:
+                        seen_roots.add(rk)
+                        roots.append(cr)
             except OSError:
                 continue
-        return mapping
+
+        primary_recorded = False
+        for parties_root in roots:
+            party_files = sorted(parties_root.glob("*/party.json"))
+            if not party_files:
+                continue
+            is_primary = not primary_recorded
+            primary_recorded = True
+            active_id = ""
+            lib_file = parties_root / "library.json"
+            if lib_file.is_file():
+                try:
+                    lib_data = _json.loads(lib_file.read_text(encoding="utf-8"))
+                    if is_primary and (parties_enabled or lib_data.get("active")):
+                        active_id = str(lib_data.get("active") or "")
+                except Exception:
+                    active_id = ""
+            for pjson in party_files:
+                if pjson.parent.name.startswith("."):
+                    continue
+                try:
+                    pdata = _json.loads(pjson.read_text(encoding="utf-8"))
+                except Exception:
+                    continue
+                pname = str(pdata.get("name") or "").strip()
+                if not pname:
+                    continue
+                sid = str(pdata.get("seed_id") or "").strip()
+                pid = str(pdata.get("id") or pjson.parent.name)
+                rev = str(pdata.get("revision") or "").strip()
+                mods_dir = str(pdata.get("mods") or "").strip()
+                mod_name = str(pdata.get("mod_name") or "").strip()
+
+                snap_seed = (pjson.parent / "snapshots" / rev / "seed") if rev else None
+                live_seed = (_Path(mods_dir) / mod_name) if (mods_dir and mod_name) else None
+                if snap_seed and snap_seed.is_dir():
+                    lookup.setdefault(_norm_path_key(str(snap_seed)), pname)
+                if live_seed:
+                    lookup.setdefault(_norm_path_key(str(live_seed)), pname)
+                if sid:
+                    lookup.setdefault("sid:" + sid, pname)
+                    lookup.setdefault("sid16:" + sid[:16], pname)
+                    lookup.setdefault("seed:" + sid, pname)
+                    lookup.setdefault("seed16:" + sid[:16], pname)
+                if mod_name:
+                    lookup.setdefault("mod:" + mod_name, pname)
+                    if mod_name.startswith("OoT_Randomizer_"):
+                        lookup.setdefault("sid16:" + mod_name[len("OoT_Randomizer_"):][:16], pname)
+                if pid:
+                    lookup.setdefault("id:" + pid, pname)
+
+                if is_primary:
+                    is_act = bool(active_id and pid == active_id)
+                    if is_act and sid:
+                        self._active_party_seed_id = sid
+                    chosen_dir = None
+                    if is_act and live_seed and (live_seed / "manifest.json").is_file():
+                        chosen_dir = str(live_seed)
+                    elif snap_seed and (snap_seed / "manifest.json").is_file():
+                        chosen_dir = str(snap_seed)
+                    elif live_seed and (live_seed / "manifest.json").is_file():
+                        chosen_dir = str(live_seed)
+                    if chosen_dir:
+                        self._party_records_cache.append({
+                            "party_name": pname,
+                            "seed_id": sid,
+                            "path": chosen_dir,
+                            "is_active_party": is_act,
+                            "updated": str(pdata.get("updated") or ""),
+                        })
+        return lookup
 
     def _party_title_for_seed(self, seed_path: str, lookup: Optional[Dict[str, str]] = None) -> str:
-        import json as _json
         from pathlib import Path as _Path
 
         if not seed_path:
@@ -2230,26 +2326,20 @@ class MainWindow(QMainWindow):
         lut = lookup if lookup is not None else self._party_title_lookup()
         if not lut:
             return ""
+        by_path = lut.get(_norm_path_key(str(seed_path)))
+        if by_path:
+            return by_path
+        meta = self._read_seed_manifest_meta(str(seed_path))
+        sid = meta.get("seed_id") or ""
+        short_id = meta.get("short_id") or ""
+        if sid and ("sid:" + sid) in lut:
+            return lut["sid:" + sid]
+        if short_id and ("sid16:" + short_id) in lut:
+            return lut["sid16:" + short_id]
         sp = _Path(seed_path)
-        mf = sp / "manifest.json"
-        if mf.is_file():
-            try:
-                m = _json.loads(mf.read_text(encoding="utf-8"))
-                sid = str(m.get("seed_id") or "")
-                if sid:
-                    if ("seed:" + sid) in lut:
-                        return lut["seed:" + sid]
-                    if ("seed16:" + sid[:16]) in lut:
-                        return lut["seed16:" + sid[:16]]
-            except Exception:
-                pass
         bname = sp.name
         if ("mod:" + bname) in lut:
             return lut["mod:" + bname]
-        if bname.startswith("OoT_Randomizer_"):
-            tail = bname[len("OoT_Randomizer_"):]
-            if ("seed16:" + tail[:16]) in lut:
-                return lut["seed16:" + tail[:16]]
         for parent in sp.parents:
             if ("id:" + parent.name) in lut:
                 return lut["id:" + parent.name]
@@ -2516,7 +2606,7 @@ class MainWindow(QMainWindow):
         path = ask_open_file(
             "Select Mod Archive",
             start_dir,
-            qt_filter="Mod Archives (*.zip *.7z *.rar);;ZIP (*.zip);;7-Zip (*.7z);;RAR (*.rar)",
+            qt_filter="Mod Archives (*.zip *.7z *.rar *.tar *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.tbz2 *.tar.zst *.tzst);;ZIP (*.zip);;7-Zip (*.7z);;RAR (*.rar);;TAR / Compressed TAR (*.tar *.tar.gz *.tgz *.tar.xz *.txz *.tar.bz2 *.tbz2 *.tar.zst *.tzst)",
             qt_parent=self,
         )
         if path:
@@ -2641,20 +2731,128 @@ class MainWindow(QMainWindow):
             self._initial_restored = True
             self._restore_initial_selections()
 
-        # 2. Refresh Randomizer Seeds
+        # 2. Refresh Randomizer Seeds + My Games Parties (deduplicated by seed_id)
         prev_seed = self.seed_combo.currentData()
+        had_no_rando_selected = (
+            getattr(self, "_seed_combo_populated", False)
+            and self.seed_combo.count() > 0
+            and self.seed_combo.currentIndex() >= 0
+            and prev_seed is None
+        )
         self.seeds = self.cfg.find_seeds()
+        party_titles = self._party_title_lookup()
+        self._last_party_titles = party_titles
+        active_party_sid = getattr(self, "_active_party_seed_id", "") or ""
+        live_mods_norm = _norm_path_key(self.cfg.live_mods_dir) if self.cfg.live_mods_dir else ""
+
+        merged_entries: Dict[str, Dict] = {}
+
+        def _register_seed(
+            path_str: str,
+            source_prio: int,
+            forced_party: str = "",
+            is_active_party: bool = False,
+            fallback_ts: float = 0.0,
+        ) -> None:
+            if not path_str or not os.path.isdir(path_str):
+                return
+            if os.path.basename(path_str) in MANAGED_MOD_NAMES:
+                return
+            if "staged_for_generation" in path_str.replace(chr(92), "/"):
+                source_prio = max(source_prio, 9)
+            meta = self._read_seed_manifest_meta(path_str)
+            dedupe_key = meta["seed_id"] or meta["short_id"] or _norm_path_key(path_str)
+            pname = forced_party or self._party_title_for_seed(path_str, party_titles)
+            is_act = bool(is_active_party or (active_party_sid and meta["seed_id"] == active_party_sid))
+            mtime = float(meta["mtime"] or fallback_ts or 0.0)
+            parent_norm = _norm_path_key(os.path.dirname(os.path.abspath(path_str)))
+            is_live_installed = bool(live_mods_norm and parent_norm == live_mods_norm)
+            if is_live_installed:
+                source_prio = min(source_prio, 0)
+            cand = {
+                "path": path_str,
+                "seed_id": meta["seed_id"],
+                "short_id": meta["short_id"],
+                "seed_name": meta["seed_name"],
+                "party_name": pname,
+                "is_active_party": is_act,
+                "is_live": is_live_installed,
+                "mtime": mtime,
+                "prio": source_prio,
+            }
+            existing = merged_entries.get(dedupe_key)
+            if existing is None:
+                merged_entries[dedupe_key] = cand
+            elif cand["prio"] < existing["prio"]:
+                cand["party_name"] = cand["party_name"] or existing["party_name"]
+                cand["is_active_party"] = cand["is_active_party"] or existing["is_active_party"]
+                cand["mtime"] = max(cand["mtime"], existing["mtime"])
+                merged_entries[dedupe_key] = cand
+            else:
+                existing["party_name"] = existing["party_name"] or cand["party_name"]
+                existing["is_active_party"] = existing["is_active_party"] or cand["is_active_party"]
+                existing["mtime"] = max(existing["mtime"], cand["mtime"])
+
+        for prec in getattr(self, "_party_records_cache", []):
+            ts_val = 0.0
+            if prec.get("updated"):
+                try:
+                    ts_val = datetime.fromisoformat(str(prec["updated"])).timestamp()
+                except Exception:
+                    ts_val = 0.0
+            _register_seed(
+                prec["path"],
+                1 if prec.get("is_active_party") else 2,
+                forced_party=prec.get("party_name", ""),
+                is_active_party=bool(prec.get("is_active_party")),
+                fallback_ts=ts_val,
+            )
+
+        for seed in self.seeds:
+            _register_seed(seed.path, 3, fallback_ts=float(getattr(seed, "mtime", 0.0) or 0.0))
+
+        ordered_seeds = sorted(
+            merged_entries.values(),
+            key=lambda e: (
+                0 if e["is_active_party"] else (1 if e["is_live"] else (2 if e["party_name"] else 3)),
+                -e["mtime"],
+                (e["party_name"] or e["seed_name"] or e["short_id"]).casefold(),
+            ),
+        )
+
         self.seed_combo.blockSignals(True)
         self.seed_combo.clear()
-        party_titles = self._party_title_lookup()
-        for idx, seed in enumerate(self.seeds):
-            base_lbl = _friendly_seed_label(seed, is_newest=(idx == 0))
-            ptitle = self._party_title_for_seed(seed.path, party_titles)
-            label = (ptitle + " — " + base_lbl) if ptitle else base_lbl
-            self.seed_combo.addItem(label, seed.path)
+        newest_mtime = max((e["mtime"] for e in ordered_seeds), default=0.0)
+        for e in ordered_seeds:
+            pname = e["party_name"]
+            sname = e["seed_name"] or e["short_id"]
+            short8 = (e["short_id"] or "")[:8]
+            dt_txt = datetime.fromtimestamp(e["mtime"]).strftime("%b %d, %H:%M") if e["mtime"] > 0 else ""
+            suffix = ("  (" + dt_txt + ")") if dt_txt else ""
+            if pname:
+                prefix = "🟢 Active Party: " if e["is_active_party"] else "Party: "
+                if pname.casefold() == sname.casefold():
+                    id_tag = (" [" + short8 + "]") if short8 else ""
+                    lbl = prefix + pname + id_tag + suffix
+                else:
+                    lbl = prefix + pname + "  ·  Seed: " + sname + suffix
+            else:
+                star = "★ Newest · " if (e["mtime"] == newest_mtime and not active_party_sid) else ""
+                id_tag = (" [" + short8 + "]") if (short8 and short8.casefold() not in sname.casefold()) else ""
+                lbl = star + "Seed: " + sname + id_tag + suffix
+            self.seed_combo.addItem(lbl, e["path"])
+        no_rando_idx = self.seed_combo.count()
         self.seed_combo.addItem("No Randomizer (Play Normal Story)", None)
-        if prev_seed:
-            self._select_combo_by_path(self.seed_combo, prev_seed)
+        if had_no_rando_selected:
+            self.seed_combo.setCurrentIndex(no_rando_idx)
+        elif prev_seed:
+            self.select_seed_for_artifact(str(prev_seed))
+        else:
+            from oot_rando.midnas_devotion.core.config import read_randomizer_state
+            last_art = str(read_randomizer_state().get("last_artifact") or "").strip()
+            if last_art:
+                self.select_seed_for_artifact(last_art)
+        self._seed_combo_populated = True
         self.seed_combo.blockSignals(False)
 
         # 3. Refresh Unified Mod List on the right
@@ -2725,9 +2923,7 @@ class MainWindow(QMainWindow):
 
         parts = [pretty_mod_name(os.path.basename(char_path)) if char_path else "Vanilla Link"]
         if seed_path:
-            ptitle = self._party_title_for_seed(seed_path)
-            s_disp = os.path.basename(seed_path).replace("OoT_Randomizer_", "Seed ")
-            parts.append((ptitle + " (" + s_disp + ")") if ptitle else s_disp)
+            parts.append(self._describe_seed_short(str(seed_path), getattr(self, "_last_party_titles", None)))
         else:
             parts.append("No Randomizer")
 
@@ -3072,3 +3268,74 @@ class MainWindow(QMainWindow):
         if hasattr(self, "midna_dancer"):
             self.midna_dancer.stop()
         super().closeEvent(event)
+
+    @staticmethod
+    def _read_seed_manifest_meta(seed_path: str) -> Dict:
+        import json as _json
+        p = os.path.abspath(str(seed_path))
+        mf = os.path.join(p, "manifest.json")
+        base = os.path.basename(p)
+        short_fallback = base[len("OoT_Randomizer_"):] if base.startswith("OoT_Randomizer_") else base
+        out = {
+            "path": p,
+            "seed_id": "",
+            "short_id": short_fallback[:16],
+            "seed_name": "",
+            "mtime": 0.0,
+        }
+        try:
+            if os.path.isfile(mf):
+                out["mtime"] = os.path.getmtime(mf)
+                with open(mf, "r", encoding="utf-8") as fh:
+                    data = _json.load(fh)
+                if isinstance(data, dict):
+                    sid = str(data.get("seed_id") or "").strip()
+                    if sid:
+                        out["seed_id"] = sid
+                        out["short_id"] = sid[:16]
+                    settings = data.get("settings") if isinstance(data.get("settings"), dict) else {}
+                    sname = str(settings.get("seed") or "").strip()
+                    if sname:
+                        out["seed_name"] = sname
+            elif os.path.isdir(p):
+                out["mtime"] = os.path.getmtime(p)
+        except Exception:
+            pass
+        return out
+
+    def _describe_seed_short(self, seed_path: str, lookup: Optional[Dict[str, str]] = None) -> str:
+        if not seed_path:
+            return "No Randomizer"
+        meta = self._read_seed_manifest_meta(str(seed_path))
+        ptitle = self._party_title_for_seed(str(seed_path), lookup)
+        sname = meta.get("seed_name") or meta.get("short_id") or os.path.basename(str(seed_path))
+        short8 = (meta.get("short_id") or "")[:8]
+        if ptitle:
+            if ptitle.casefold() == sname.casefold():
+                return "Party: " + ptitle + (" [" + short8 + "]" if short8 else "")
+            return "Party: " + ptitle + " · Seed: " + sname
+        if short8 and short8.casefold() not in sname.casefold():
+            return "Seed: " + sname + " [" + short8 + "]"
+        return "Seed: " + sname
+
+    def select_seed_for_artifact(self, artifact_path: Optional[str]) -> bool:
+        if not artifact_path or not hasattr(self, "seed_combo"):
+            return False
+        if self._select_combo_by_path(self.seed_combo, artifact_path):
+            return True
+        target_meta = self._read_seed_manifest_meta(str(artifact_path))
+        target_sid = target_meta.get("seed_id") or ""
+        target_short = target_meta.get("short_id") or ""
+        if not target_sid and not target_short:
+            return False
+        for i in range(self.seed_combo.count()):
+            cand = self.seed_combo.itemData(i)
+            if not cand:
+                continue
+            cmeta = self._read_seed_manifest_meta(str(cand))
+            sid_ok = bool(target_sid and cmeta.get("seed_id") == target_sid)
+            short_ok = bool(target_short and cmeta.get("short_id") == target_short)
+            if sid_ok or short_ok:
+                self.seed_combo.setCurrentIndex(i)
+                return True
+        return False

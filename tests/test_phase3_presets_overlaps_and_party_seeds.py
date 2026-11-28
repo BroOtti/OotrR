@@ -75,5 +75,116 @@ class Phase3MidnaTests(unittest.TestCase):
             self.assertEqual(title, "Co-op Hero Run")
 
 
+    def test_seed_combo_populates_active_and_parked_party_seed_names_and_onboarding_guards(self):
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance() or QApplication([])
+        app.setStyleSheet("QWidget#OuterShellMarker { color: #123456; }")
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            romfs = base / "port" / "romfs"
+            live_mods = base / "port" / "mods"
+            (romfs / "Pack").mkdir(parents=True)
+            (romfs / "Pack" / "ZsDic.pack.zs").write_bytes(b"corrupt-ok")
+            live_mods.mkdir(parents=True)
+
+            parties_root = base / "Parties"
+            p_act = parties_root / ("a" * 32)
+            p_park = parties_root / ("b" * 32)
+            (p_act / "snapshots" / "rev1" / "seed" / "romfs").mkdir(parents=True)
+            (p_park / "snapshots" / "rev2" / "seed" / "romfs").mkdir(parents=True)
+
+            act_live_seed = live_mods / "OoT_Randomizer_1111222233334444"
+            (act_live_seed / "romfs").mkdir(parents=True)
+            act_manifest = {
+                "seed_id": "11112222333344445555666677778888",
+                "settings": {"seed": "forest-sprint"},
+            }
+            (act_live_seed / "manifest.json").write_text(json.dumps(act_manifest), encoding="utf-8")
+            (p_act / "snapshots" / "rev1" / "seed" / "manifest.json").write_text(
+                json.dumps(act_manifest), encoding="utf-8"
+            )
+
+            park_manifest = {
+                "seed_id": "9999aaaabbbbccccddddeeeeffff0000",
+                "settings": {"seed": "water-gauntlet"},
+            }
+            (p_park / "snapshots" / "rev2" / "seed" / "manifest.json").write_text(
+                json.dumps(park_manifest), encoding="utf-8"
+            )
+
+            (parties_root / "library.json").write_text(json.dumps({"active": "a" * 32}), encoding="utf-8")
+            (p_act / "party.json").write_text(
+                json.dumps({
+                    "id": "a" * 32,
+                    "name": "Friday Race Group",
+                    "revision": "rev1",
+                    "seed_id": act_manifest["seed_id"],
+                    "mods": str(live_mods),
+                    "mod_name": act_live_seed.name,
+                    "updated": "2026-11-28T08:00:00+00:00",
+                }),
+                encoding="utf-8",
+            )
+            (p_park / "party.json").write_text(
+                json.dumps({
+                    "id": "b" * 32,
+                    "name": "Casual Co-op",
+                    "revision": "rev2",
+                    "seed_id": park_manifest["seed_id"],
+                    "mods": str(live_mods),
+                    "mod_name": "OoT_Randomizer_9999aaaabbbbcccc",
+                    "updated": "2026-11-27T08:00:00+00:00",
+                }),
+                encoding="utf-8",
+            )
+
+            rstate = {"parties_enabled": True, "parties_root": str(parties_root)}
+            with mock.patch("oot_rando.midnas_devotion.core.config.read_randomizer_state", return_value=rstate):
+                cfg = AppConfig(settings_path=str(base / "cfg" / "settings.json"))
+                cfg.embedded_in_randomizer = True
+                cfg.ui_theme = "araragi"
+                cfg.romfs_dir = str(romfs)
+                cfg.live_mods_dir = str(live_mods)
+                cfg.backup_dir = str(base / "port" / "UserModLibrary")
+                cfg.uninstalled_seeds_dir = str(base / "port" / "ArchivedSeeds")
+                cfg.workspace_dir = str(base / "ws")
+                cfg.migration_notices = ["Legacy folder migrated"]
+                cfg.save_settings()
+
+                win = MainWindow(cfg)
+                try:
+                    self.assertIn("OuterShellMarker", app.styleSheet())
+
+                    labels = [win.seed_combo.itemText(i) for i in range(win.seed_combo.count())]
+                    self.assertEqual(len(labels), 3)
+                    self.assertIn("Active Party: Friday Race Group", labels[0])
+                    self.assertIn("Seed: forest-sprint", labels[0])
+                    self.assertIn("Party: Casual Co-op", labels[1])
+                    self.assertIn("Seed: water-gauntlet", labels[1])
+
+                    snap_p = str(p_act / "snapshots" / "rev1" / "seed")
+                    self.assertTrue(win.select_seed_for_artifact(snap_p))
+                    self.assertEqual(win.seed_combo.currentIndex(), 0)
+                    self.assertIn("Party: Friday Race Group", win.summary_label.text())
+
+                    miss_target = "oot_rando.midnas_devotion.ui.main_window.prompt_create_missing_folders"
+                    with (
+                        mock.patch.object(win, "_show_migration_notice") as m_mig,
+                        mock.patch(miss_target, return_value={}) as m_miss,
+                    ):
+                        win.run_startup_onboarding(force_headless=True)
+                        m_mig.assert_called_once()
+                        self.assertEqual(m_miss.call_count, 1)
+                        reloaded = AppConfig(settings_path=str(base / "cfg" / "settings.json"))
+                        self.assertEqual(reloaded.migration_notices, [])
+
+                        cfg.backup_dir = str(base / "port2" / "UserModLibrary")
+                        win.run_startup_onboarding(force_headless=True)
+                        self.assertEqual(m_miss.call_count, 2)
+                finally:
+                    win.close()
+
+
 if __name__ == "__main__":
     unittest.main()

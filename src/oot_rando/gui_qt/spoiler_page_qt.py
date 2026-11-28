@@ -24,7 +24,7 @@ from oot_rando import native_dialogs
 from oot_rando.gui_qt.state import ARCHIVE, QtAppState
 from oot_rando.gui_qt.theme_qt import COLORS, Segmented
 from oot_rando.native_dialogs import open_in_file_manager
-from oot_rando.paths import seeds_dir
+from oot_rando.paths import app_dir, data_dir, seeds_dir, state_dir
 from oot_rando.randomizer import spoiler_report
 
 MINOR_ITEMS = (
@@ -273,10 +273,121 @@ class SpoilerPageQt(QWidget):
     def _is_minor(label: str) -> bool:
         return label.startswith(MINOR_ITEMS) or label == "Deku Stick"
 
+    def _spoiler_search_roots(self) -> list[Path]:
+        raw_roots: list[Path] = [seeds_dir(), ARCHIVE, data_dir() / "generated"]
+        win = self.window()
+        midna_win = getattr(win, "_midna_window", None)
+        if midna_win is not None and getattr(midna_win, "cfg", None) is not None:
+            u_dir = getattr(midna_win.cfg, "uninstalled_seeds_dir", "")
+            if u_dir:
+                raw_roots.append(Path(u_dir))
+            for c_dir in getattr(midna_win.cfg, "custom_seed_folders", []) or []:
+                if c_dir:
+                    raw_roots.append(Path(c_dir))
+        try:
+            from oot_rando.midnas_devotion.core.config import (
+                AppConfig,
+                read_randomizer_state,
+            )
+            cfg = AppConfig()
+            mods_hint = str(self.state.mods or "").strip()
+            if not mods_hint:
+                mods_hint = str(read_randomizer_state().get("mods") or "").strip()
+            if mods_hint and not getattr(cfg, "target_mods_dir", ""):
+                cfg.sync_from_randomizer(mods_hint, persist=False)
+            u_dir2 = getattr(cfg, "uninstalled_seeds_dir", "")
+            if u_dir2:
+                raw_roots.append(Path(u_dir2))
+            for c_dir2 in getattr(cfg, "custom_seed_folders", []) or []:
+                if c_dir2:
+                    raw_roots.append(Path(c_dir2))
+        except Exception:
+            pass
+        out: list[Path] = []
+        seen: set[str] = set()
+        for r in raw_roots:
+            key = str(r)
+            if key and key not in seen:
+                seen.add(key)
+                out.append(r)
+        return out
+
+    def _candidate_party_seeds(self, artifact: Path, roots: list[Path]) -> list[Path]:
+        import json as _json
+        cands: list[Path] = []
+        seed_id = ""
+        party_id = ""
+        mod_name = artifact.name
+        if isinstance(self.state.artifact_manifest, dict):
+            seed_id = str(self.state.artifact_manifest.get("seed_id") or "")
+        elif (artifact / "manifest.json").is_file():
+            try:
+                mf = _json.loads(
+                    (artifact / "manifest.json").read_text(encoding="utf-8")
+                )
+                seed_id = str(mf.get("seed_id") or "")
+            except Exception:
+                pass
+        ctx = self.state.party_context
+        if isinstance(ctx, dict):
+            party_id = str(ctx.get("id") or "")
+            mod_name = str(ctx.get("mod_name") or mod_name)
+            seed_id = seed_id or str(ctx.get("seed_id") or "")
+        if seed_id and not mod_name.startswith("OoT_Randomizer_"):
+            mod_name = "OoT_Randomizer_" + seed_id[:16]
+        win = self.window()
+        pp = getattr(win, "parties_page", None)
+        lib = getattr(pp, "party_library", None)
+        if lib is None and (app_dir() / "Parties" / "library.json").is_file():
+            try:
+                from oot_rando.parties import PartyLibrary
+                lib = PartyLibrary()
+            except Exception:
+                lib = None
+        if lib is not None:
+            try:
+                records: list[dict] = []
+                if lib.active_id:
+                    try:
+                        records.append(lib.get(lib.active_id))
+                    except Exception:
+                        pass
+                for rec in lib.list():
+                    if all(r.get("id") != rec.get("id") for r in records):
+                        records.append(rec)
+                for rec in records:
+                    matched = (
+                        (party_id and rec.get("id") == party_id)
+                        or (seed_id and rec.get("seed_id") == seed_id)
+                        or (mod_name and rec.get("mod_name") == mod_name)
+                    )
+                    if matched:
+                        snap_seed = lib.bundle(rec) / "seed"
+                        if snap_seed.is_dir() and snap_seed not in cands:
+                            cands.append(snap_seed)
+            except Exception:
+                pass
+        if mod_name and mod_name != artifact.name:
+            for r in roots:
+                alt = Path(r) / mod_name
+                if (alt / "spoiler.json").is_file() and alt not in cands:
+                    cands.append(alt)
+        return cands
+
     def _load_report(self) -> Dict[str, Any]:
         if not self.state.artifact:
             raise ValueError("No seed open. Generate a game or open a seed folder.")
-        return spoiler_report.load_report(self.state.artifact, [seeds_dir(), ARCHIVE])
+        artifact = Path(self.state.artifact)
+        roots = self._spoiler_search_roots()
+        try:
+            return spoiler_report.load_report(artifact, roots)
+        except FileNotFoundError as first_err:
+            for cand in self._candidate_party_seeds(artifact, roots):
+                try:
+                    return spoiler_report.load_report(cand, roots)
+                except FileNotFoundError:
+                    continue
+            raise first_err
 
     def _notify_err(self, title: str, msg: str) -> None:
         win = self.window()
@@ -407,14 +518,36 @@ class SpoilerPageQt(QWidget):
     def open_spoiler_text(self) -> None:
         try:
             report = self._load_report()
-            p = Path(str(report.get("path") or ""))
-            if p.is_file():
-                open_in_file_manager(p)
+            raw_path = str(report.get("path") or "").strip()
+            if not raw_path:
+                raise FileNotFoundError("No spoiler.json file was found for this seed.")
+            json_path = Path(raw_path)
+            txt_path = (
+                json_path.with_name("spoiler.txt")
+                if json_path.suffix.lower() == ".json"
+                else json_path
+            )
+            if not txt_path.is_file():
+                try:
+                    spoiler_report.write_text(report, txt_path)
+                except OSError:
+                    fallback_dir = state_dir() / "spoilers"
+                    fallback_dir.mkdir(parents=True, exist_ok=True)
+                    tag = str(
+                        report.get("seed_id")
+                        or report.get("seed")
+                        or json_path.parent.name
+                    )[:16] or "seed"
+                    txt_path = fallback_dir / ("spoiler_" + tag + ".txt")
+                    spoiler_report.write_text(report, txt_path)
+            if txt_path.is_file():
+                open_in_file_manager(txt_path)
             else:
                 win = self.window()
+                msg = "No spoiler.txt file was found for this seed."
                 if hasattr(win, "show_notice"):
-                    win.show_notice("info", "No spoiler.txt on disk", "No spoiler.txt file was found for this seed.")
+                    win.show_notice("info", "No spoiler.txt on disk", msg)
                 else:
-                    QMessageBox.information(self, "Spoiler file", "No spoiler.txt file found on disk for this seed.")
+                    QMessageBox.information(self, "Spoiler file", msg)
         except Exception as exc:
             self._notify_err("Open spoiler.txt", str(exc))

@@ -185,6 +185,11 @@ STATIC_TIER_SOURCES = {
     # copy, the double fairy made the single one useless (user report, 0.8.0).
     'HC Great Fairy Reward': ('Magic Meter', 0),
     'DMC Great Fairy Reward': ('Magic Meter', 1),
+    # Bombchu Bowling and Child Market Shooting Gallery rent Bombchus / a Slingshot and only
+    # check the Medium bag in the pouch: won before tier 1, they awarded Medium outright and
+    # skipped tier 1 (user report, 0.8.5).
+    'Market Bombchu Bowling First Prize': ('Bomb Bag', 1),
+    'Market Shooting Gallery Reward': ('Slingshot', 1),
 }
 
 

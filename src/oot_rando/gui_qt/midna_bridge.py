@@ -10,6 +10,7 @@ from typing import Any, Callable, Optional, Tuple
 from oot_rando.paths import data_dir
 
 _LOG = logging.getLogger(__name__)
+_INITIAL_DATA_DIR = data_dir()
 
 
 def midna_stage_root(midna_window: Any = None) -> Path:
@@ -261,10 +262,13 @@ def generate_for_party(
     ap_address: str = "",
     outgoing_address: Optional[str] = None,
     midna_window: Any = None,
+    continuing: bool = False,
+    tracker: Optional[Path] = None,
 ) -> Tuple[dict, str, str]:
-    """Generate a seed in a temporary staging folder, then create and activate its party via Midna bridge."""
+    "Generate a seed in staging, preserve spoiler, and activate its party."
     import tempfile
     from oot_rando.gui.generation_worker import generate_isolated
+    from oot_rando.gui_qt import state as _qt_state
     from oot_rando.path_safety import fs_path
     from oot_rando.party_health import preflight_mods_operation
     from oot_rando.randomizer.artifact import read_artifact
@@ -273,8 +277,12 @@ def generate_for_party(
     settings.validate_supported()
     party_library._name(party_name)
     validate_nup_file(nup)
-    mods_p, saves_p = party_library.preflight_generation(party_name, mods, saves, settings, continuing=False)
-    pf_mods = preflight_mods_operation(mods_p, source_paths=[nup], allow_missing_parents=True)
+    mods_p, saves_p = party_library.preflight_generation(
+        party_name, mods, saves, settings, continuing=continuing
+    )
+    pf_mods = preflight_mods_operation(
+        mods_p, source_paths=[nup], allow_missing_parents=True
+    )
     if not pf_mods["ok"]:
         raise ValueError("; ".join(pf_mods["errors"]))
     staging = data_dir() / "party-generation"
@@ -282,14 +290,35 @@ def generate_for_party(
     pf_stage = preflight_mods_operation(staging, allow_missing_parents=True)
     if not pf_stage["ok"]:
         raise ValueError("; ".join(pf_stage["errors"]))
+    cur_data_gen = data_dir() / "generated"
+    if cur_data_gen != (_INITIAL_DATA_DIR / "generated"):
+        archive_root = cur_data_gen
+    else:
+        archive_root = Path(_qt_state.ARCHIVE)
+    archive_root.mkdir(parents=True, exist_ok=True)
 
     with tempfile.TemporaryDirectory(prefix="g-", dir=fs_path(staging)) as temporary:
         temp_path = Path(temporary)
         from oot_rando.patching.randomize_kokiri import TITLE
         staging_mods = temp_path / TITLE
-        installed = generate_isolated(nup, staging_mods, settings, temp_path / "archive", progress)
-        installed_dir = installed[0] if isinstance(installed, tuple) else installed
+        installed = generate_isolated(
+            nup, staging_mods, settings, archive_root, progress
+        )
+        installed_dir = Path(
+            installed[0] if isinstance(installed, tuple) else installed
+        )
         manifest, _ = read_artifact(installed_dir)
+        meta_names = ("spoiler.json", "spoiler.txt", "checks.json", "manifest.json")
+        has_sp = any(
+            (installed_dir / fn).is_file() for fn in ("spoiler.json", "spoiler.txt")
+        )
+        if has_sp:
+            archive_seed = archive_root / installed_dir.name
+            archive_seed.mkdir(parents=True, exist_ok=True)
+            for fn in meta_names:
+                src_f = installed_dir / fn
+                if src_f.is_file():
+                    shutil.copy2(src_f, archive_seed / fn)
 
         def commit():
             party = party_library.create(
@@ -297,7 +326,9 @@ def generate_for_party(
                 installed_dir,
                 mods_p,
                 saves_p,
+                tracker=tracker,
                 ap_address=ap_address,
+                continue_active=continuing,
             )
             return party_library.activate(party["id"], outgoing_address)
 

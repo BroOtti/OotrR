@@ -1578,34 +1578,68 @@ class NewSeedPageQt(QWidget):
         if settings.full is not None:
             self._apply_full_dict(settings.full)
 
-    def start_regeneration(self, settings: Settings, suggested_party_name: str = "") -> None:
-        self.apply_settings(settings)
+    def start_regeneration(
+        self, settings: Settings, suggested_party_name: str = ""
+    ) -> None:
+        try:
+            if settings.full is not None:
+                self.apply_settings(settings)
+            else:
+                self.seed_edit.setText(settings.seed)
+        except Exception:
+            pass
         self._suggested_party_name = suggested_party_name.strip()
         try:
-            self._start_generate()
+            self._start_generate(override_settings=settings, is_regeneration=True)
         finally:
             self._suggested_party_name = ""
 
-    def _start_generate(self) -> None:
+    def _start_generate(
+        self,
+        _checked: bool = False,
+        *,
+        override_settings: Optional[Settings] = None,
+        is_regeneration: bool = False,
+    ) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
         win = self.window()
         if not self.state.nup or not Path(self.state.nup).is_file():
+            msg_nup = "Choose your OoT Remake .nup file in Setup first."
             if hasattr(win, "show_notice"):
-                win.show_notice("warn", "Game file missing", "Choose your OoT Remake .nup file in Setup first.",
-                                actions=[("Open Setup ›", lambda: win.show_page("setup"))])
+                win.show_notice(
+                    "warn",
+                    "Game file missing",
+                    msg_nup,
+                    actions=[("Open Setup ›", lambda: win.show_page("setup"))],
+                )
             else:
-                QMessageBox.warning(self, "Game file missing", "Choose your OoT Remake .nup file in Setup first.")
+                QMessageBox.warning(self, "Game file missing", msg_nup)
             return
-        if not self.state.mods or not Path(self.state.mods).is_dir():
+        ctx = self.state.party_context
+        effective_mods = (
+            str(ctx["mods"])
+            if (is_regeneration and isinstance(ctx, dict) and ctx.get("mods"))
+            else str(self.state.mods or "")
+        )
+        if not effective_mods or not Path(effective_mods).is_dir():
+            msg_mods = "Choose your Mods folder in Setup first."
             if hasattr(win, "show_notice"):
-                win.show_notice("warn", "Mods folder missing", "Choose your Mods folder in Setup first.",
-                                actions=[("Open Setup ›", lambda: win.show_page("setup"))])
+                win.show_notice(
+                    "warn",
+                    "Mods folder missing",
+                    msg_mods,
+                    actions=[("Open Setup ›", lambda: win.show_page("setup"))],
+                )
             else:
-                QMessageBox.warning(self, "Mods folder missing", "Choose your Mods folder in Setup first.")
+                QMessageBox.warning(self, "Mods folder missing", msg_mods)
             return
         try:
-            settings = self.build_settings()
+            settings = (
+                override_settings
+                if override_settings is not None
+                else self.build_settings()
+            )
             settings.validate_supported()
         except Exception as exc:
             QMessageBox.warning(self, "Invalid settings", str(exc))
@@ -1613,29 +1647,64 @@ class NewSeedPageQt(QWidget):
 
         party_job = None
         pp = self._parties_page
-        if pp is not None and getattr(pp, "_parties_enabled", False) and getattr(pp, "party_library", None) is not None:
+        parties_on = (
+            pp is not None
+            and getattr(pp, "_parties_enabled", False)
+            and getattr(pp, "party_library", None) is not None
+        )
+        if parties_on:
             from PySide6.QtWidgets import QInputDialog
             from oot_rando.gui_qt.midna_bridge import generate_for_party
 
-            default_party = getattr(self, "_suggested_party_name", "") or settings.seed
-            party_name, ok = QInputDialog.getText(self, "New party", "Party name:", text=default_party)
+            default_party = (
+                getattr(self, "_suggested_party_name", "") or settings.seed
+            )
+            party_name, ok = QInputDialog.getText(
+                self, "New party", "Party name:", text=default_party
+            )
             if not ok or not party_name.strip():
                 return
             party_name = party_name.strip()
-            saves_root = pp.resolve_save_destination(Path(self.state.mods), parent=self)
-            if saves_root is None:
-                return
+            lib = pp.party_library
+            continuing = False
+            tracker_path: Optional[Path] = None
+            active_party: Optional[dict] = None
+            if (
+                is_regeneration
+                and lib.active_id
+                and isinstance(ctx, dict)
+                and lib.active_id == ctx.get("id")
+            ):
+                try:
+                    active_party = lib.get(lib.active_id)
+                except Exception:
+                    active_party = dict(ctx)
+                if active_party is not None and active_party.get("saves"):
+                    continuing = True
+                    cand_trk = lib.tracker_dir(lib.active_id) / "tracker.json"
+                    if cand_trk.is_file():
+                        tracker_path = cand_trk
+            if continuing and active_party is not None:
+                saves_root = Path(active_party["saves"])
+                mods_p = Path(active_party.get("mods") or effective_mods)
+            else:
+                mods_p = Path(effective_mods)
+                saves_root = pp.resolve_save_destination(mods_p, parent=self)
+                if saves_root is None:
+                    return
             if self._on_pause_services is not None:
                 try:
                     self._on_pause_services()
                 except Exception:
                     pass
-            lib = pp.party_library
             ap_addr = self.state.ap_address
             out_addr = ap_addr if self.state.party_context else None
-            midna_win = self._get_midna_window() if self._get_midna_window is not None else None
+            midna_win = (
+                self._get_midna_window()
+                if self._get_midna_window is not None
+                else None
+            )
             nup_p = Path(self.state.nup)
-            mods_p = Path(self.state.mods)
 
             def _party_job(progress):
                 return generate_for_party(
@@ -1649,6 +1718,8 @@ class NewSeedPageQt(QWidget):
                     ap_address=ap_addr,
                     outgoing_address=out_addr,
                     midna_window=midna_win,
+                    continuing=continuing,
+                    tracker=tracker_path,
                 )
 
             party_job = _party_job
@@ -1661,7 +1732,13 @@ class NewSeedPageQt(QWidget):
         self.state.busy_changed.emit(True)
         self.state.status_changed.emit("Generating seed " + settings.seed + "…")
 
-        self._worker = _GenerateThread(Path(self.state.nup), Path(self.state.mods), settings, party_job=party_job, parent=self)
+        self._worker = _GenerateThread(
+            Path(self.state.nup),
+            Path(effective_mods),
+            settings,
+            party_job=party_job,
+            parent=self,
+        )
         self._worker.progress.connect(self._on_generate_progress)
         self._worker.finished_ok.connect(self._on_generate_ok)
         self._worker.finished_party.connect(self._on_generate_party_ok)
