@@ -1,13 +1,8 @@
 """Compact OoT file-select style save summary card with real game item icons."""
-import base64
 from collections import Counter
-import io
 import json
-import math
 from pathlib import Path
 
-from oot_rando.paths import resource, state_dir
-from oot_rando.tracker.auto_tracker import TrackerSession, count_starting_bottles, is_bottle_item_or_actor, resolve_bottle_count
 from oot_rando.tracker import game_overlay
 from oot_rando.formats.save_file import load_snapshot
 
@@ -348,7 +343,6 @@ def summarize_party_save(seed_dir, saves_dir):
     seed_path = Path(seed_dir)
     metadata, meta_path = _load_tracking_metadata(seed_path)
     manifest, mf_path = _load_seed_manifest(seed_path)
-    starting_bottles = count_starting_bottles(manifest)
     checks_map = metadata.get("checks") if isinstance(metadata.get("checks"), dict) else {}
     total = len(checks_map)
     tracked = {r.get("item") for r in metadata.get("inventory", []) if isinstance(r, dict) and r.get("item")}

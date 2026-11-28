@@ -6,8 +6,18 @@ from pathlib import Path
 import tkinter as tk
 
 from oot_rando.paths import resource, state_dir
-from oot_rando.tracker import game_overlay
-from oot_rando.tracker.party_save_data import (STONES, MEDALLIONS, SONGS_TOP, SONGS_WARP, SONGS_EXTRA, _STONE_TOKEN_MAP, _MEDALLION_TOKEN_MAP, _SONG_TOKEN_MAP, _SONG_ICON_TOKENS, _SAVE_SUMMARY_CACHE, _apply_string_snapshot_items, _list_party_saves, _sibling_save_mtime_ns, _snapshot_progress_score, _select_party_save, _load_tracking_metadata, _build_grid_and_badges, _empty_summary, clear_save_summary_cache, _load_seed_manifest, summarize_party_save, build_party_summary_from_counts, save_party_card_snapshot, load_party_card_snapshot, reconcile_party_card_summary)
+from oot_rando.tracker import game_overlay  # noqa: F401
+from oot_rando.tracker.party_save_data import (  # noqa: F401
+    STONES, MEDALLIONS, SONGS_TOP, SONGS_WARP, SONGS_EXTRA,
+    _STONE_TOKEN_MAP, _MEDALLION_TOKEN_MAP, _SONG_TOKEN_MAP,
+    _SONG_ICON_TOKENS, _SAVE_SUMMARY_CACHE, _apply_string_snapshot_items,
+    _list_party_saves, _sibling_save_mtime_ns, _snapshot_progress_score,
+    _select_party_save, _load_tracking_metadata, _build_grid_and_badges,
+    _empty_summary, clear_save_summary_cache, _load_seed_manifest,
+    summarize_party_save, build_party_summary_from_counts,
+    save_party_card_snapshot, load_party_card_snapshot,
+    reconcile_party_card_summary,
+)
 
 
 def _load_tk_icon(icon_path: Path, size: int, owned: bool):
@@ -352,7 +362,7 @@ def render_party_save_card(parent, summary, colors, icon_dir=None):
         if q_img is not None:
             canvas.create_image(qx + 15, qy + q_h // 2, image=q_img)
             txt_x = qx + 29
-        lbl = f"{q["label"]} {lvl}/{q.get("max", 1)}" if q.get("max", 1) > 1 else q["label"]
+        lbl = f"{q['label']} {lvl}/{q.get('max', 1)}" if q.get("max", 1) > 1 else q["label"]
         canvas.create_text(txt_x, qy + q_h // 2, text=lbl, anchor="w", fill=q_col, font=("TkDefaultFont", 7, "bold" if owned else "normal"))
 
     return canvas

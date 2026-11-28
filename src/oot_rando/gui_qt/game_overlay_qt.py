@@ -1,7 +1,6 @@
 import ctypes
 # Native PySide6 translucent in-game live item & check tracking HUD for Linux (Wayland/X11) and Windows.
 import json
-import math
 import os
 import shutil
 import subprocess
@@ -582,7 +581,6 @@ class _HudCanvas(QWidget):
         )
 
         rp_txt = str(rupees)
-        rp_fm = p.fontMetrics()
         p.setFont(bold_font)
         rp_tw = p.fontMetrics().horizontalAdvance(rp_txt)
         rp_pm = _resolve_hud_icon("Obj_Rupee_Green", self.search_dirs, stat_ico, rupees > 0)

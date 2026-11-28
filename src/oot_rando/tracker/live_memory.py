@@ -111,30 +111,6 @@ def parse_enums(table, entries, count):
     return parse_scalars(table, entries, count, ENUM_ENTRY_SIZE, ENUM_VAL_OFFSET, signed=False)
 
 
-def parse_scalars(table, entries, count, entry_size, val_offset, signed=True):
-    """{hash: int} from a GameDataMgr open-addressing (hash, index) table and typed entries."""
-    fmt = "<i" if signed else "<I"
-    result = {}
-    max_entries = (len(entries) // entry_size) if entry_size > 0 else 0
-    limit = min(count, max_entries)
-    usable = len(table) - (len(table) % 8)
-    for offset in range(0, usable, 8):
-        key, index = struct.unpack_from("<II", table, offset)
-        if key and index < limit:
-            result[key] = struct.unpack_from(fmt, entries, index * entry_size + val_offset)[0]
-    return result
-
-
-def parse_ints(table, entries, count):
-    """{hash: int} from GameDataMgr Int table (40-byte entries, signed s32 at +28)."""
-    return parse_scalars(table, entries, count, INT_ENTRY_SIZE, INT_VAL_OFFSET, signed=True)
-
-
-def parse_enums(table, entries, count):
-    """{hash: int} from GameDataMgr Enum table (56-byte entries, unsigned u32 at +28)."""
-    return parse_scalars(table, entries, count, ENUM_ENTRY_SIZE, ENUM_VAL_OFFSET, signed=False)
-
-
 def parse_bools(table, entries, count):
     """{hash: bool} from the raw hash table and Bool entries (pure: tested without a game)."""
     result = {}

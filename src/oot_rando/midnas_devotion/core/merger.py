@@ -29,7 +29,6 @@ from oot_rando.midnas_devotion.core.config import (
     AppConfig,
     RSTB_REL,
     StandaloneMod,
-    UI_MERGE_EXTS,
     _norm_path_key,
 )
 from oot_rando.midnas_devotion.core.formats import (

@@ -1,7 +1,6 @@
 # Pre-build file overlap and conflict breakdown dialog for Midna Devotion.
 from typing import Dict, List
 
-from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QFont
 from PySide6.QtWidgets import (
     QCheckBox,

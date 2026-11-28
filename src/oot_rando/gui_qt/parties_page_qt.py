@@ -7,7 +7,6 @@ from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QTimer, Qt, QThread, Signal
 from PySide6.QtWidgets import (
-    QCheckBox,
     QFrame,
     QHBoxLayout,
     QInputDialog,

@@ -31,7 +31,6 @@ from oot_rando.midnas_devotion.core.preflight import (
     PreflightReport,
     inspect_archive,
     install_archive_to_dir,
-    install_archive_variant,
     list_archive_variants,
     run_advanced_checks,
     sanitize_mod_name,

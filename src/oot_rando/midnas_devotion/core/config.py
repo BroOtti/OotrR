@@ -1,6 +1,8 @@
 """Configuration, path discovery, migration, and mod-overlap classification for Midna's Devotion."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import glob
 import json
 import logging

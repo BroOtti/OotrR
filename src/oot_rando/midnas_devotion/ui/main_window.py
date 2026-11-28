@@ -6,6 +6,8 @@ and asynchronous mod-merge execution via ``BuildWorker``.
 """
 from __future__ import annotations
 
+import shutil
+
 import os
 import subprocess
 from datetime import datetime

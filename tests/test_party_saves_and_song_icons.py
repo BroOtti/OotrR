@@ -1,4 +1,3 @@
-import json
 import os
 import sys
 import tempfile
@@ -12,9 +11,8 @@ if str(_SRC) not in sys.path:
 
 from oot_rando.gui.party_save_card import _SONG_ICON_TOKENS
 from oot_rando.parties import PartyLibrary, normalize_save_account_path, validate_save_root
-from oot_rando.patching.randomize_kokiri import BUILD, TITLE
 from oot_rando.paths import resource
-from oot_rando.randomizer.randomizer_core import Settings, settings_identity
+from oot_rando.randomizer.randomizer_core import Settings
 SEED_KIND = "oot_randomizer_seed"
 from oot_rando.tracker.auto_tracker import default_party_save_account
 

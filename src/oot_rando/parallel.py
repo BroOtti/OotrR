@@ -3,7 +3,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import shutil
-from typing import Iterable, Tuple
+from typing import Tuple
 
 
 def cpu_count() -> int:
