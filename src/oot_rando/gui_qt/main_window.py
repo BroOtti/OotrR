@@ -38,8 +38,8 @@ from oot_rando.gui_qt.spoiler_page_qt import SpoilerPageQt
 from oot_rando.gui_qt.state import QtAppState, find_installed_seed_dir
 from oot_rando.gui_qt.theme_qt import FontsQt, build_shell_stylesheet
 from oot_rando.gui_qt.tracker_page_qt import TrackerPageQt
-from oot_rando.paths import open_in_file_manager
-from oot_rando.randomizer.randomizer_services import read_artifact, regeneration_settings
+from oot_rando.native_dialogs import open_in_file_manager
+from oot_rando.randomizer.artifact import read_artifact, regeneration_settings
 
 
 class _QolInstallThread(QThread):
@@ -665,7 +665,7 @@ class RandomizerWindow(QMainWindow):
         try:
             if not self.state.nup or not Path(self.state.nup).is_file():
                 raise ValueError("Select your local .nup file in Setup first.")
-            from oot_rando.randomizer.randomizer_services import validate_mod_directory
+            from oot_rando.randomizer.mods_folder import validate_mod_directory
             mods = validate_mod_directory(self.state.mods)
             if not (intro_skip or fast_chests):
                 raise ValueError("Tick at least one quality-of-life option.")
@@ -711,7 +711,7 @@ class RandomizerWindow(QMainWindow):
             settings.validate_supported()
             if not self.state.nup or not Path(self.state.nup).is_file():
                 raise ValueError("Select the local .nup file in Setup first.")
-            from oot_rando.randomizer.randomizer_services import validate_mod_directory, validate_nup_file
+            from oot_rando.randomizer.mods_folder import validate_mod_directory, validate_nup_file
             validate_nup_file(Path(self.state.nup))
             target_mods = self.state.party_context["mods"] if self.state.party_context else str(Path(self.state.artifact).parent)
             validate_mod_directory(target_mods)

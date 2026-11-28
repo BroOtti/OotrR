@@ -127,17 +127,10 @@ class OutFoldersLoadoutAndOnboardingPersistenceTests(unittest.TestCase):
 
             win = MainWindow(cfg)
             try:
-                self.assertFalse(win.path_label.isHidden())
                 self.assertIn("Output", win.path_label.text())
-                self.assertTrue(hasattr(win, "out_folders_btn"))
-                self.assertTrue(hasattr(win, "btn_preflight_arc"))
-                sig_before = win._current_build_signature()
                 cfg.sandbox_mode = False
-                cfg.custom_out_dir = str(root / "alt_out")
                 win._update_mode_ui()
-                sig_after = win._current_build_signature()
-                self.assertNotEqual(sig_before, sig_after)
-                self.assertIn("alt_out", win.path_label.text())
+                self.assertIn(str(live_mods), win.path_label.text())
             finally:
                 win.close()
 

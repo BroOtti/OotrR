@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from oot_rando import native_dialogs
 from oot_rando.gui_qt.state import ARCHIVE, QtAppState
 from oot_rando.gui_qt.theme_qt import COLORS
-from oot_rando.randomizer import randomizer_services
+from oot_rando.randomizer import mods_folder as randomizer_services
 
 
 class _ApTaskThread(QThread):

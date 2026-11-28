@@ -10,10 +10,8 @@ from PySide6.QtWidgets import (
     QFrame,
     QGridLayout,
     QHBoxLayout,
-    QInputDialog,
     QLabel,
     QLineEdit,
-    QMenu,
     QMessageBox,
     QPushButton,
     QVBoxLayout,
@@ -208,27 +206,6 @@ class SettingsDialog(QDialog):
         auto_lay.addWidget(auto_btn)
         root.addWidget(auto_card)
 
-        preset_bar = QHBoxLayout()
-        preset_bar.setSpacing(8)
-        preset_lbl = QLabel("Out Folder Loadouts:")
-        preset_lbl.setFont(tf)
-        preset_lbl.setStyleSheet("border: none; color: #1f2a24;" if plain else "border: none; color: #eceff1;")
-        self._out_preset_btn = QPushButton("Load Out Preset ▾")
-        self._out_preset_btn.setToolTip("Apply or delete a saved Out Folder Loadout.")
-        self._out_preset_btn.clicked.connect(self._open_out_presets_menu)
-        save_out_preset_btn = QPushButton("+ Save Current Paths as Out Preset…")
-        save_out_preset_btn.setToolTip("Save these folder paths as a named Out Folder Loadout for quick switching.")
-        save_out_preset_btn.clicked.connect(self._save_current_as_out_preset)
-        clear_custom_btn = QPushButton("Use Standard Live Output")
-        clear_custom_btn.setToolTip("Clear any Custom Output Folder override so Live Mode builds into Live Mods Folder.")
-        clear_custom_btn.clicked.connect(lambda: self.edits["custom_out_dir"].setText(""))
-        preset_bar.addWidget(preset_lbl)
-        preset_bar.addWidget(self._out_preset_btn)
-        preset_bar.addWidget(save_out_preset_btn)
-        preset_bar.addWidget(clear_custom_btn)
-        preset_bar.addStretch(1)
-        root.addLayout(preset_bar)
-
         self.rando_sync_lbl = QLabel()
         self.rando_sync_lbl.setWordWrap(True)
         self.rando_sync_lbl.setStyleSheet(
@@ -257,7 +234,6 @@ class SettingsDialog(QDialog):
         fields = [
             ("romfs_dir", "Base Game romfs/ *", "Folder containing Pack/ZsDic.pack.zs (required)", "dir"),
             ("live_mods_dir", "Live Mods Folder *", "Longshot's active mods/ folder (used in Live Mode)", "dir"),
-            ("custom_out_dir", "Custom Output Override", "Optional alternate target folder for merged builds (leave blank to use Live Mods Folder)", "dir"),
             ("backup_dir", "User Mod Library", "Your personal mod stash (UserModLibrary/) for Character, UI, and visual mods", "dir"),
             ("uninstalled_seeds_dir", "Archived / Standalone Seeds", "Optional folder scanned for loose OoT_Randomizer_* seeds (named Party runs live in My Games)", "dir"),
             ("longshot_binary", "Longshot Executable", "Optional binary launched by the 'Play Longshot' button", "file"),
@@ -330,7 +306,6 @@ class SettingsDialog(QDialog):
     def _load_from_cfg(self) -> None:
         self.edits["romfs_dir"].setText(self.cfg.romfs_dir)
         self.edits["live_mods_dir"].setText(self.cfg.live_mods_dir)
-        self.edits["custom_out_dir"].setText(getattr(self.cfg, "custom_out_dir", "") or "")
         self.edits["backup_dir"].setText(self.cfg.backup_dir)
         self.edits["uninstalled_seeds_dir"].setText(self.cfg.uninstalled_seeds_dir)
         self.edits["longshot_binary"].setText(self.cfg.longshot_binary)
@@ -380,56 +355,6 @@ class SettingsDialog(QDialog):
         self.reject()
         if cb is not None:
             cb()
-
-    def _save_current_as_out_preset(self) -> None:
-        name, ok = QInputDialog.getText(self, "Save Out Folder Loadout", "Loadout name (e.g. Longshot Stable, Eden Emulator, Test Export):")
-        if not ok or not name.strip():
-            return
-        cur = self._current_paths_dict()
-        custom_val = cur.get("custom_out_dir", "").strip()
-        live_val = cur.get("live_mods_dir", "").strip()
-        payload = {
-            "mode": "custom" if custom_val else "live",
-            "target_mods_dir": custom_val or live_val,
-            "custom_out_dir": custom_val,
-            "live_mods_dir": live_val,
-            "romfs_dir": cur.get("romfs_dir", "").strip(),
-            "backup_dir": cur.get("backup_dir", "").strip(),
-            "uninstalled_seeds_dir": cur.get("uninstalled_seeds_dir", "").strip(),
-            "longshot_binary": cur.get("longshot_binary", "").strip(),
-            "workspace_dir": cur.get("workspace_dir", "").strip() or default_workspace_dir(),
-        }
-        try:
-            self.cfg.save_out_folder_preset(name.strip(), payload)
-        except Exception as exc:
-            QMessageBox.warning(self, "Could Not Save Loadout", str(exc))
-
-    def _open_out_presets_menu(self) -> None:
-        menu = QMenu(self)
-        presets = self.cfg.list_out_folder_presets()
-        if not presets:
-            empty = menu.addAction("(No saved Out Folder Loadouts yet)")
-            empty.setEnabled(False)
-        else:
-            apply_m = menu.addMenu("Apply Out Folder Loadout")
-            del_m = menu.addMenu("Delete Out Folder Loadout")
-            for pname in sorted(presets.keys(), key=str.casefold):
-                pdata = presets[pname]
-                tgt = str(pdata.get("custom_out_dir") or pdata.get("target_mods_dir") or pdata.get("live_mods_dir") or "")
-                a = apply_m.addAction(f"{pname}  →  {tgt}" if tgt else pname)
-                def _do_apply(_c=False, data=pdata):
-                    for k in ("romfs_dir", "backup_dir", "uninstalled_seeds_dir", "longshot_binary", "workspace_dir", "custom_out_dir"):
-                        if k in self.edits and data.get(k) is not None:
-                            if k in getattr(self.cfg, "rando_synced_keys", set()) and self._embedded:
-                                continue
-                            self.edits[k].setText(str(data.get(k) or ""))
-                    if not self._embedded and data.get("live_mods_dir"):
-                        self.edits["live_mods_dir"].setText(str(data.get("live_mods_dir") or ""))
-                    self._update_badges()
-                a.triggered.connect(_do_apply)
-                d = del_m.addAction(pname)
-                d.triggered.connect(lambda _c=False, n=pname: self.cfg.delete_out_folder_preset(n))
-        menu.exec(self._out_preset_btn.mapToGlobal(self._out_preset_btn.rect().bottomLeft()))
 
     def _current_paths_dict(self) -> Dict[str, str]:
         return {k: e.text().strip() for k, e in self.edits.items()}
@@ -509,14 +434,6 @@ class SettingsDialog(QDialog):
         lbin = os.path.expanduser(self.edits["longshot_binary"].text().strip())
         set_b("longshot_binary", bool(lbin and os.path.isfile(lbin)), warn=not bool(lbin), tip="Optional Longshot executable.")
 
-        cout = os.path.expanduser(self.edits["custom_out_dir"].text().strip())
-        if not cout:
-            set_b("custom_out_dir", True, tip="Standard Live Mods Folder is active (no custom override).")
-        elif os.path.isdir(cout):
-            set_b("custom_out_dir", True, tip="Custom output override folder exists.")
-        else:
-            set_b("custom_out_dir", False, warn=True, tip="Custom output folder will be created on next merge.")
-
         ws = os.path.expanduser(self.edits["workspace_dir"].text().strip())
         set_b("workspace_dir", bool(ws and os.path.isdir(ws)), warn=bool(ws and not os.path.isdir(ws)), tip="Workspace folder for Test Mode & staged mods.")
         if hasattr(self, "create_missing_btn"):
@@ -568,9 +485,6 @@ class SettingsDialog(QDialog):
         self.cfg.romfs_dir = romfs
         if not self._embedded:
             self.cfg.live_mods_dir = _norm_opt(paths_now["live_mods_dir"])
-        self.cfg.custom_out_dir = _norm_opt(paths_now.get("custom_out_dir", ""))
-        if self.cfg.custom_out_dir:
-            self.cfg.sandbox_mode = False
         self.cfg.backup_dir = _norm_opt(paths_now["backup_dir"])
         self.cfg.uninstalled_seeds_dir = _norm_opt(paths_now["uninstalled_seeds_dir"])
         self.cfg.longshot_binary = _norm_opt(self.edits["longshot_binary"].text())

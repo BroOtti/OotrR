@@ -25,7 +25,7 @@ from test_preflight_paths_and_onboarding import _make_fake_seed
 class PartySavesAndSongIconsTests(unittest.TestCase):
     def test_all_13_song_icons_exist_including_scarecrow(self):
         icons_dir = resource("gui", "icons")
-        self.assertFalse((icons_dir / "Song_Scarecrow_Empty.png").exists())
+        self.assertTrue((icons_dir / "Song_Scarecrow_Empty.png").is_file())
         tokens = set(_SONG_ICON_TOKENS.values())
         self.assertEqual(len(tokens), 13)
         for tok in sorted(tokens):
@@ -106,7 +106,7 @@ class PartySavesAndSongIconsTests(unittest.TestCase):
             slot_dir.mkdir(parents=True)
             sav = slot_dir / "progress.sav"
             sav.write_bytes(b"v1")
-            with mock.patch("oot_rando.gui.party_save_card.load_snapshot", return_value={"strings": {"0": "Zeldas Lullaby"}}) as mock_load:
+            with mock.patch("oot_rando.tracker.party_save_data.load_snapshot", return_value={"strings": {"0": "Zeldas Lullaby"}}) as mock_load:
                 s1 = summarize_party_save(seed_dir, saves_dir)
                 self.assertTrue(s1["started"])
                 self.assertEqual(mock_load.call_count, 1)

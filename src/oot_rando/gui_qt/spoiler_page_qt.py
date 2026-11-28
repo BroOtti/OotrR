@@ -23,7 +23,8 @@ from PySide6.QtWidgets import (
 from oot_rando import native_dialogs
 from oot_rando.gui_qt.state import ARCHIVE, QtAppState
 from oot_rando.gui_qt.theme_qt import COLORS
-from oot_rando.paths import open_in_file_manager, seeds_dir
+from oot_rando.native_dialogs import open_in_file_manager
+from oot_rando.paths import seeds_dir
 from oot_rando.randomizer import spoiler_report
 
 MINOR_ITEMS = ('Green Rupee', 'Blue Rupee', 'Red Rupee', 'Purple Rupee', 'Gold Rupee', 'Recovery Heart',

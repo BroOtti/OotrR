@@ -27,8 +27,8 @@ from oot_rando.gui_qt.party_save_card_qt import PartySaveCardWidget
 from oot_rando.gui_qt.state import QtAppState, discover_parties_root
 from oot_rando.parties import PartyLibrary
 from oot_rando.party_health import check_party_health, format_party_health_plain
-from oot_rando.paths import open_in_file_manager
-from oot_rando.randomizer.randomizer_services import is_randomizer_seed, read_artifact
+from oot_rando.native_dialogs import open_in_file_manager
+from oot_rando.randomizer.artifact import is_randomizer_seed, read_artifact
 from oot_rando.tracker.auto_tracker import resolve_party_save_root
 
 _LOG = logging.getLogger(__name__)

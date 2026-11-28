@@ -251,7 +251,7 @@ def resolve_snapshot_inventory(
     """Unified inventory, bottle, rupee, heart, skulltula, and song resolver shared by overlay and party save cards."""
     counts, known = TrackerSession.observed_inventory(snapshot, metadata or {})
     apply_pouch_int_items(snapshot, counts, known)
-    from oot_rando.gui.party_save_card import _apply_string_snapshot_items
+    from oot_rando.tracker.party_save_data import _apply_string_snapshot_items
     _apply_string_snapshot_items(snapshot, counts)
     strings_map = snapshot.get("strings") if isinstance(snapshot, dict) else None
     if isinstance(strings_map, dict):
@@ -895,7 +895,7 @@ class TrackerSession:
 
     def party_card_summary(self):
         """Return a PartySaveCardWidget-compatible summary dict mirroring current tracker state."""
-        from oot_rando.gui.party_save_card import build_party_summary_from_counts
+        from oot_rando.tracker.party_save_data import build_party_summary_from_counts
         tracked = self.tracked_items()
         with self._lock:
             counts, known = Counter(self._inventory[0]), set(self._inventory[1])

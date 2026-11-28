@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 
 from oot_rando.midnas_devotion.core.config import StandaloneMod, UI_MERGE_EXTS, clean_subprocess_env
 from oot_rando.midnas_devotion.core.formats import BARS_EXTS
-from oot_rando.paths import open_in_file_manager
+from oot_rando.native_dialogs import open_in_file_manager
 
 
 def _human_size(num_bytes: int) -> str:

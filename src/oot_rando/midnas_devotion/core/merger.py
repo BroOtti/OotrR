@@ -614,7 +614,7 @@ def run_build(
         )
 
         if (not cfg.sandbox_mode) and (not custom_target) and rando_src and cfg.live_mods_dir and cfg.backup_dir:
-            from oot_rando.randomizer.randomizer_services import is_randomizer_seed
+            from oot_rando.randomizer.artifact import is_randomizer_seed
             os.makedirs(cfg.backup_dir, exist_ok=True)
             for entry_name in sorted(os.listdir(cfg.live_mods_dir)):
                 if entry_name == "Merged_Zelda_Rando" or entry_name.startswith("."):

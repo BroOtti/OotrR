@@ -111,7 +111,7 @@ def run_with_midna_bridge(
     """Prepare live mods/ for a party switch or generation when Midna merged mods exist."""
     from oot_rando.parties import _copy
     from oot_rando.party_health import preflight_mods_operation
-    from oot_rando.randomizer.randomizer_services import conflicting_mods
+    from oot_rando.randomizer.mods_folder import conflicting_mods
 
     party_library._closed()
     target_mods = Path(target_mods)
@@ -267,7 +267,8 @@ def generate_for_party(
     from oot_rando.gui.generation_worker import generate_isolated
     from oot_rando.path_safety import fs_path
     from oot_rando.party_health import preflight_mods_operation
-    from oot_rando.randomizer.randomizer_services import read_artifact, validate_nup_file
+    from oot_rando.randomizer.artifact import read_artifact
+    from oot_rando.randomizer.mods_folder import validate_nup_file
 
     settings.validate_supported()
     party_library._name(party_name)

@@ -26,10 +26,8 @@ from PySide6.QtWidgets import (
 from oot_rando.midnas_devotion.core.config import MANAGED_MOD_NAMES, AppConfig, StandaloneMod
 from oot_rando.native_dialogs import ask_open_file
 from oot_rando.midnas_devotion.core.preflight import (
-    MOD_ARCHIVE_QT_FILTER,
     SUPPORTED_ARCHIVE_EXTS,
     ArchiveHandle,
-    is_supported_archive_path,
     PreflightReport,
     inspect_archive,
     install_archive_to_dir,
@@ -58,7 +56,7 @@ def _extract_archive_paths(mime_data) -> List[str]:
     for url in mime_data.urls():
         if url.isLocalFile():
             p = url.toLocalFile()
-            if is_supported_archive_path(p):
+            if os.path.isfile(p) and os.path.splitext(p)[1].lower() in SUPPORTED_ARCHIVE_EXTS:
                 paths.append(p)
     return paths
 
@@ -341,7 +339,7 @@ class PreflightDialog(QDialog):
         path = ask_open_file(
             "Select Mod Archive",
             start_dir,
-            qt_filter=MOD_ARCHIVE_QT_FILTER,
+            qt_filter="Mod Archives (*.zip *.7z *.rar);;ZIP (*.zip);;7-Zip (*.7z);;RAR (*.rar)",
             qt_parent=self,
         )
         if path:

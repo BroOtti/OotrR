@@ -27,15 +27,15 @@ PACKAGE = Path(__file__).resolve().parents[1] / 'src' / 'oot_rando'
 
 LAYERS = [
     ('formats', 'catalog', 'paths', 'ed25519', 'update_key', 'system', 'versions', 'pc_port',
-     'path_safety', 'native_dialogs', ''),
+     'path_safety', 'native_dialogs', 'parallel', 'desktop_shortcuts', ''),
     ('game',),
     ('logic',),
     ('patching',),
     ('randomizer.full_randomizer',),
     ('archipelago.bridge', 'archipelago.apworld_build', 'archipelago'),
-    ('randomizer', 'party_health'),
+    ('randomizer', 'party_health', 'midnas_devotion.core', 'seed_loadouts'),
     ('tracker', 'archipelago.client', 'archipelago.receive', 'archipelago.reload_test', 'updater', 'parties'),
-    ('gui', '__main__'),
+    ('gui', 'gui_qt', 'midnas_devotion', '__main__'),
 ]
 
 

@@ -11,7 +11,7 @@ from oot_rando.gui.parties_page import PartiesPage
 from oot_rando.patching.randomize_kokiri import BUILD, TITLE
 from oot_rando.party_health import check_party_health, preflight_mods_operation
 from oot_rando.randomizer.randomizer_core import ADAPTER_VERSION, GENERATOR_VERSION, Settings, settings_identity
-from oot_rando.randomizer.randomizer_services import read_artifact
+from oot_rando.randomizer.artifact import read_artifact
 
 
 def _make_port(root: Path) -> Path:
@@ -108,6 +108,22 @@ class _DummyPartiesHost(PartiesPage):
 
     def _midna_stage_root(self) -> Path:
         return self._stage
+
+    def _party_seed_dir(self, party: dict) -> Path:
+        from oot_rando.gui_qt.midna_bridge import party_seed_dir
+        return party_seed_dir(self.party_library, party)
+
+    def _restore_party_merged_mod(self, party: dict) -> bool:
+        from oot_rando.gui_qt.midna_bridge import restore_party_merged_mod
+        return restore_party_merged_mod(self.party_library, party)
+
+    def _run_with_midna_bridge(self, mods, target_manifest, action, *, outgoing=None):
+        from unittest.mock import patch
+        from oot_rando.gui_qt.midna_bridge import run_with_midna_bridge
+        with patch("oot_rando.gui_qt.midna_bridge.midna_stage_root", return_value=self._midna_stage_root()):
+            res, note = run_with_midna_bridge(self.party_library, mods, target_manifest, action, outgoing=outgoing)
+        self._last_midna_switch_note = note
+        return res
 
 
 class LongshotPullRequestChannelTests(unittest.TestCase):

@@ -360,7 +360,7 @@ def find_installed_seed_dir(mods_dir: str) -> Optional[Path]:
     mpath = Path(mods_dir)
     if not mpath.is_dir():
         return None
-    from oot_rando.randomizer.randomizer_services import is_randomizer_seed
+    from oot_rando.randomizer.artifact import is_randomizer_seed
     seeds = []
     try:
         for entry in mpath.iterdir():

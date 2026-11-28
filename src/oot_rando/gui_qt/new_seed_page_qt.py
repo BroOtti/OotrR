@@ -32,7 +32,7 @@ from oot_rando.gui_qt.starting_items_dialog_qt import StartingItemsDialog
 from oot_rando.gui_qt.state import ARCHIVE, QtAppState
 from oot_rando.gui_qt.theme_qt import COLORS
 from oot_rando.logic import rando_options
-from oot_rando.randomizer import randomizer_services, settings_string
+from oot_rando.randomizer import mods_folder as randomizer_services, settings_string
 from oot_rando.randomizer.randomizer_core import GENERATOR_VERSION, Settings
 from oot_rando.seed_loadouts import (
     SeedLoadoutStore,

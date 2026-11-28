@@ -181,7 +181,7 @@ class TestLiveOverlayAndSaveCardSync(unittest.TestCase):
             }
             (seed_dir / "tracking.json").write_text(json.dumps(tracking), encoding="utf-8")
             clear_save_summary_cache()
-            with mock.patch("oot_rando.gui.party_save_card.load_snapshot", return_value=snap_unequipped):
+            with mock.patch("oot_rando.tracker.party_save_data.load_snapshot", return_value=snap_unequipped):
                 card = summarize_party_save(seed_dir, saves_dir)
             self.assertEqual(sum(1 for b in card["bottles"] if b["owned"]), 2)
             self.assertEqual(card["rupees"], 116)

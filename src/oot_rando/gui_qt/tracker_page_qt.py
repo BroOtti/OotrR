@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from oot_rando.gui_qt.home_page import TRACKER_KINDS, StatusDot
 from oot_rando.gui_qt.state import QtAppState
 from oot_rando.gui_qt.theme_qt import COLORS, STATE_COLORS, FontsQt, build_shell_stylesheet
-from oot_rando.randomizer.randomizer_services import read_artifact
+from oot_rando.randomizer.artifact import read_artifact
 from oot_rando.tracker import live_memory
 from oot_rando.tracker.auto_tracker import TrackerSession
 

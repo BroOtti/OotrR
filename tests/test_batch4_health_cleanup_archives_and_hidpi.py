@@ -33,7 +33,7 @@ from oot_rando.parties import PartyLibrary
 from oot_rando.party_health import check_party_health, format_party_health_plain
 from oot_rando.patching.randomize_kokiri import BUILD, TITLE
 from oot_rando.randomizer.randomizer_core import Settings, settings_identity
-from oot_rando.randomizer.randomizer_services import ACCEPTED_GENERATORS, read_artifact
+from oot_rando.randomizer.artifact import ACCEPTED_GENERATORS, read_artifact
 
 
 def _make_seed_folder(seed_dir: Path, seed_name: str = "testseed") -> Path:
@@ -228,8 +228,8 @@ class Batch4HealthCleanupArchivesTests(unittest.TestCase):
 
             win = MainWindow(cfg)
             try:
-                self.assertTrue(hasattr(win, "btn_manage_seeds"))
-                self.assertEqual(win.btn_manage_seeds.text(), "Seeds ▾")
+                self.assertTrue(hasattr(win, "path_label"))
+                self.assertIn("Output", win.path_label.text())
             finally:
                 win.close()
 
