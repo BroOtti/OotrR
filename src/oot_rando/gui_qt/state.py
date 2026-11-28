@@ -1,3 +1,5 @@
+from datetime import datetime
+import re
 # Shared application state for the native PySide6 OoT Randomizer shell.
 import json
 import os
@@ -112,6 +114,7 @@ class QtAppState(QObject):
         self.qol_fast_chests: bool = self.app_state.get("qol_fast_chests", True) is not False
 
         self.artifact: Optional[Path] = None
+        self.artifact_manifest: Optional[Dict[str, Any]] = None
         self.seed_name: str = ""
         self.party_context: Optional[Dict[str, Any]] = None
         self.regen_settings: Any = None
@@ -181,6 +184,26 @@ class QtAppState(QObject):
 
         if changed:
             self.write_app_state(game_file=self.nup, mods_dir=self.mods)
+
+
+    def adventure_name(self):
+        """(name, hash) of the open adventure matching v0.8.5 Home & Sidebar."""
+        rand_pat = re.compile(r"^[0-9a-f]{8,}$", re.IGNORECASE)
+        if self.party_context:
+            return (
+                str(self.party_context.get("name") or ""),
+                self.seed_name if rand_pat.fullmatch(self.seed_name or "") else "",
+            )
+        if not self.artifact:
+            return "", ""
+        if rand_pat.fullmatch(self.seed_name or ""):
+            try:
+                made = datetime.fromtimestamp((Path(self.artifact) / "manifest.json").stat().st_mtime)
+                name = f"Game of {made.day} {made:%b}"
+            except OSError:
+                name = "Seed"
+            return name, self.seed_name
+        return self.seed_name, ""
 
     def hookshot_root(self) -> Optional[Path]:
         mods = Path(self.mods) if self.mods else None

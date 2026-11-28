@@ -1,12 +1,11 @@
-# Classic New seed page ported 1:1 to native PySide6 with categorized Starting Items pop-out.
+# New seed page ported 1:1 to v0.8.5 Mock-up M2 (vertical group tabs, search, changed marks, sticky action bar).
+import json
 import secrets
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QPointF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPolygonF
-import json
-
+from PySide6.QtGui import QBrush, QColor, QKeySequence, QPainter, QPen, QPolygonF, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -20,8 +19,10 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QVBoxLayout,
     QWidget,
@@ -55,7 +56,8 @@ SETTING_GROUPS = (
      ["accessibility", "logic_no_night_tokens_without_suns_song", "game:skulltulas_always_present"]),
     ("Item pool", "What is shuffled and what you start with.",
      ["item_pool_value", "start_inventory_from_pool", "shuffle_kokiri_sword",
-      "shuffle_master_sword", "shuffle_gerudo_card", "shuffle_remake_items", "blue_fire_arrows"]),
+      "shuffle_master_sword", "shuffle_gerudo_card", "shuffle_remake_items", "blue_fire_arrows",
+      "fake_item_traps"]),
     ("Shuffled locations", "Where items can be found.",
      ["shuffle_chests", "chest_matching", "tokensanity", "shuffle_freestanding_items", "shuffle_npc_gifts",
       "shuffle_quest_rewards", "shuffle_boss_rewards", "shuffle_great_fairies", "shuffle_song_items",
@@ -73,6 +75,11 @@ HIDDEN_OPTIONS = ("progressive_order", "progressive_strict", "fast_chests")
 GAME_OPTION_COPY = {
     "open_forest": "Open the way from Kokiri Forest to Hyrule Field",
     "skulltulas_always_present": "Night-only gold skulltulas present day and night",
+}
+
+GAME_OPTION_TIPS = {
+    "open_forest": "Removes Mido from the Kokiri Forest exit so you can reach Hyrule Field immediately.",
+    "skulltulas_always_present": "Makes night-only Gold Skulltulas appear during the day too.",
 }
 
 SKIP_OPTIONS = [
@@ -155,6 +162,7 @@ class _PresetCard(QFrame):
         self.key = key
         self._selected = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(18, 16, 18, 16)
@@ -197,6 +205,13 @@ class _PresetCard(QFrame):
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit(self.key)
         super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.clicked.emit(self.key)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class _GenerateThread(QThread):
@@ -249,6 +264,141 @@ class _GenerateThread(QThread):
             self.finished_err.emit(str(exc))
 
 
+
+class BouncingGoldBar(QWidget):
+    """Mozencaz-styled gold indeterminate bouncing progress bar."""
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(8)
+        self.setMinimumWidth(220)
+        self.setMaximumWidth(280)
+        self._pos = 0.0
+        self._dir = 1.0
+        self._timer = QTimer(self)
+        self._timer.setInterval(16)
+        self._timer.timeout.connect(self._step)
+
+    def start(self) -> None:
+        if not self._timer.isActive():
+            self._timer.start()
+        self.update()
+
+    def stop(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+
+    def _step(self) -> None:
+        self._pos += self._dir * 0.022
+        if self._pos >= 1.0:
+            self._pos = 1.0
+            self._dir = -1.0
+        elif self._pos <= 0.0:
+            self._pos = 0.0
+            self._dir = 1.0
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        w, h = self.width(), self.height()
+        r = h / 2.0
+        painter.setBrush(QColor(COLORS["track_off"]))
+        painter.drawRoundedRect(0, 0, w, h, r, r)
+        pill_w = max(44, int(w * 0.34))
+        travel = max(0, w - pill_w)
+        x = int(self._pos * travel)
+        painter.setBrush(QColor(COLORS["gold"]))
+        painter.drawRoundedRect(x, 0, pill_w, h, r, r)
+
+
+class _GroupTabButton(QFrame):
+    """Left-side M2 vertical group tab with optional change/search badge."""
+
+    clicked = Signal(str)
+
+    def __init__(self, title: str, on_step: Callable[[str, int], None], parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.title = title
+        self._on_step = on_step
+        self._active = False
+        self._hovered = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(10, 7, 10, 7)
+        lay.setSpacing(6)
+
+        self.lbl = QLabel(title, self)
+        self.lbl.setWordWrap(True)
+        lay.addWidget(self.lbl, 1)
+
+        self.badge = QLabel("", self)
+        self.badge.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lay.addWidget(self.badge, 0)
+        self._apply_style()
+
+    def set_state(self, active: bool, badge_text: str = "", is_search_hit: bool = False) -> None:
+        self._active = active
+        self.badge.setText(badge_text)
+        self._is_hit = is_search_hit
+        self._apply_style()
+
+    def _apply_style(self) -> None:
+        if self._active:
+            bg, fg, bfg = COLORS["sidebar"], "#f4eedc", COLORS["gold"]
+            border = COLORS["gold"] if self.hasFocus() else COLORS["sidebar"]
+        else:
+            bg = COLORS["field_hover"] if self._hovered else COLORS["field"]
+            fg = COLORS["text"] if self._hovered else COLORS["muted"]
+            bfg = COLORS["green"] if getattr(self, "_is_hit", False) else COLORS["amber_text"]
+            border = COLORS["gold"] if self.hasFocus() else COLORS["line"]
+        self.setStyleSheet(f"_GroupTabButton {{ background-color: {bg}; border: 1px solid {border}; border-radius: 7px; }}")
+        self.lbl.setStyleSheet(f"color: {fg}; font-weight: {600 if self._active else 500}; background: transparent;")
+        self.badge.setStyleSheet(f"color: {bfg}; font-size: 8.5pt; font-weight: 600; background: transparent;")
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit(self.title)
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        k = event.key()
+        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.clicked.emit(self.title)
+            event.accept()
+            return
+        if k == Qt.Key.Key_Up:
+            self._on_step(self.title, -1)
+            event.accept()
+            return
+        if k == Qt.Key.Key_Down:
+            self._on_step(self.title, 1)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        self._apply_style()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        self._apply_style()
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event) -> None:
+        self._apply_style()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        self._apply_style()
+        super().focusOutEvent(event)
+
+
 class NewSeedPageQt(QWidget):
     seed_generated = Signal(str)
     party_generated = Signal(dict, str, str)
@@ -269,47 +419,55 @@ class NewSeedPageQt(QWidget):
         self._on_pause_services = on_pause_services
         self._worker: Optional[_GenerateThread] = None
         self._updating = False
+        self._is_generating = False
+        self._base_preset: str = "ap_defaults"
+        self._active_group: Optional[str] = None
+        self._changed_count: Dict[str, int] = {}
         self._loadout_store = SeedLoadoutStore()
         self._active_seed_loadout: str = self._loadout_store.active_name()
 
         self._full_values: Dict[str, Any] = dict(rando_options.preset("ap_defaults"))
         self._option_widgets: Dict[str, Tuple[str, Any]] = {}
+        self._setting_rows: Dict[str, Dict[str, Any]] = {}
+        self._group_cards: Dict[str, QFrame] = {}
+        self._group_tabs: Dict[str, _GroupTabButton] = {}
+        self._group_order: List[str] = []
         self._game_cbs: Dict[str, QCheckBox] = {}
         self._skip_cbs: Dict[str, QCheckBox] = {}
         self._key_ring_cbs: Dict[str, QCheckBox] = {}
         self._key_rings_container: Optional[QWidget] = None
+        self._start_tags_host: Optional[QWidget] = None
+        self._start_tags_lay: Optional[QHBoxLayout] = None
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(10)
 
+        # Scrollable main body
         scroll = QScrollArea(self)
         scroll.setObjectName("PageScroll")
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        outer.addWidget(scroll)
+        outer.addWidget(scroll, 1)
 
         body = QWidget(scroll)
         body.setObjectName("PageScrollBody")
         self._lay = QVBoxLayout(body)
-        self._lay.setContentsMargins(0, 0, 6, 16)
-        self._lay.setSpacing(14)
+        self._lay.setContentsMargins(0, 0, 6, 12)
+        self._lay.setSpacing(12)
         scroll.setWidget(body)
 
-        # 0. Seed Generation Loadouts & Optional Mod Loadout Pairing Bar
+        # 0. Seed Generation Loadouts & Mod Pairing Bar (compact)
         loadout_card = QFrame(body)
         loadout_card.setObjectName("Card")
         lo_outer = QVBoxLayout(loadout_card)
-        lo_outer.setContentsMargins(20, 14, 20, 14)
+        lo_outer.setContentsMargins(18, 12, 18, 12)
         lo_outer.setSpacing(6)
 
         lo_row = QHBoxLayout()
         lo_row.setSpacing(8)
-
         lo_hdr = QLabel("SEED LOADOUTS", loadout_card)
         lo_hdr.setObjectName("FieldLabel")
-        lo_hdr.setToolTip(
-            "Save and reuse your favorite randomizer rule sets. Optionally pair a seed loadout with a Midna mod loadout."
-        )
         lo_row.addWidget(lo_hdr)
 
         self._seed_loadout_pills_host = QWidget(loadout_card)
@@ -321,42 +479,21 @@ class NewSeedPageQt(QWidget):
         self.btn_save_seed_loadout = QPushButton("Save", loadout_card)
         self.btn_save_seed_loadout.setObjectName("SecondaryButton")
         self.btn_save_seed_loadout.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_save_seed_loadout.setToolTip("Update the active seed loadout with your current settings.")
         self.btn_save_seed_loadout.clicked.connect(self._save_or_update_seed_loadout)
         lo_row.addWidget(self.btn_save_seed_loadout)
 
         self.btn_new_seed_loadout = QPushButton("+ New Loadout…", loadout_card)
         self.btn_new_seed_loadout.setObjectName("SecondaryButton")
         self.btn_new_seed_loadout.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_new_seed_loadout.setToolTip("Save your current randomizer settings (and starting items) as a named loadout.")
         self.btn_new_seed_loadout.clicked.connect(self._prompt_new_seed_loadout)
         lo_row.addWidget(self.btn_new_seed_loadout)
 
         self.btn_manage_seed_loadouts = QPushButton("Manage ▾", loadout_card)
         self.btn_manage_seed_loadouts.setObjectName("SecondaryButton")
         self.btn_manage_seed_loadouts.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_manage_seed_loadouts.setToolTip(
-            "Apply, rename, duplicate, delete, or pair a seed loadout with a Midna mod loadout."
-        )
         self.btn_manage_seed_loadouts.clicked.connect(self._open_seed_loadouts_menu)
         lo_row.addWidget(self.btn_manage_seed_loadouts)
-
         lo_row.addStretch(1)
-
-        self.btn_import_settings_file = QPushButton("Import file / YAML…", loadout_card)
-        self.btn_import_settings_file.setObjectName("SecondaryButton")
-        self.btn_import_settings_file.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_import_settings_file.setToolTip("Import randomizer settings from a .json file or an Archipelago .yaml/.yml file.")
-        self.btn_import_settings_file.clicked.connect(self._import_settings_or_yaml_file)
-        lo_row.addWidget(self.btn_import_settings_file)
-
-        self.btn_export_settings_file = QPushButton("Export file…", loadout_card)
-        self.btn_export_settings_file.setObjectName("SecondaryButton")
-        self.btn_export_settings_file.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_export_settings_file.setToolTip("Export your current randomizer settings to a .json file or Archipelago .yaml.")
-        self.btn_export_settings_file.clicked.connect(self._export_settings_or_yaml_file)
-        lo_row.addWidget(self.btn_export_settings_file)
-
         lo_outer.addLayout(lo_row)
 
         self.seed_loadout_pair_lbl = QLabel("", loadout_card)
@@ -378,15 +515,19 @@ class NewSeedPageQt(QWidget):
             self._preset_cards[key] = card
         self._lay.addLayout(presets_grid)
 
-        # 2. Seed Name Card
-        seed_card, s_lay = self._make_card(
-            body,
-            "Seed name",
-            "The same seed name and settings reproduce the same game.",
-        )
-        s_row = QHBoxLayout()
-        s_row.setSpacing(8)
+        # 2. Compact Seed Row (v0.8.5 M2)
+        seed_card = QFrame(body)
+        seed_card.setObjectName("Card")
+        s_row = QHBoxLayout(seed_card)
+        s_row.setContentsMargins(20, 12, 20, 12)
+        s_row.setSpacing(10)
+
+        seed_lbl = QLabel("SEED NAME", seed_card)
+        seed_lbl.setObjectName("FieldLabel")
+        s_row.addWidget(seed_lbl)
+
         self.seed_edit = QLineEdit(secrets.token_hex(8), seed_card)
+        self.seed_edit.textChanged.connect(lambda _t: self._update_action_bar())
         s_row.addWidget(self.seed_edit, 1)
 
         rand_btn = QPushButton("Random", seed_card)
@@ -394,96 +535,135 @@ class NewSeedPageQt(QWidget):
         rand_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         rand_btn.clicked.connect(lambda: self.seed_edit.setText(secrets.token_hex(8)))
         s_row.addWidget(rand_btn)
-        s_lay.addLayout(s_row)
-
-        str_row = QHBoxLayout()
-        str_row.setContentsMargins(0, 4, 0, 0)
-        str_lbl = QLabel("Seed string: the seed name and every setting in one text to share.", seed_card)
-        str_lbl.setObjectName("MutedLabel")
-        str_row.addWidget(str_lbl, 1)
-
-        copy_btn = QPushButton("Copy seed string", seed_card)
-        copy_btn.setObjectName("SecondaryButton")
-        copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        copy_btn.clicked.connect(self._copy_seed_string)
-        str_row.addWidget(copy_btn)
 
         paste_btn = QPushButton("Paste a seed string…", seed_card)
         paste_btn.setObjectName("SecondaryButton")
         paste_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         paste_btn.clicked.connect(self._import_seed_string)
-        str_row.addWidget(paste_btn)
-        s_lay.addLayout(str_row)
+        s_row.addWidget(paste_btn)
         self._lay.addWidget(seed_card)
 
-        # 3. Customize toggle row
-        toggle_row = QHBoxLayout()
-        toggle_row.setContentsMargins(4, 0, 4, 0)
-        self.customize_btn = QPushButton("Customize settings  ▸", body)
-        self.customize_btn.setObjectName("LinkButton")
-        self.customize_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.customize_btn.clicked.connect(self._toggle_details)
-        toggle_row.addWidget(self.customize_btn)
+        # 3. M2 Two-Column Settings Area (Left vertical group tabs + Right active group card)
+        m2_area = QHBoxLayout()
+        m2_area.setContentsMargins(0, 0, 0, 0)
+        m2_area.setSpacing(14)
 
-        self.customize_hint = QLabel("", body)
-        self.customize_hint.setObjectName("MutedLabel")
-        toggle_row.addWidget(self.customize_hint)
-        toggle_row.addStretch(1)
-        self._lay.addLayout(toggle_row)
+        nav_col = QWidget(body)
+        nav_col.setFixedWidth(215)
+        self._nav_lay = QVBoxLayout(nav_col)
+        self._nav_lay.setContentsMargins(0, 0, 0, 0)
+        self._nav_lay.setSpacing(4)
 
-        # 4. Collapsible Customize Details
-        self.details_widget = QWidget(body)
-        d_lay = QVBoxLayout(self.details_widget)
-        d_lay.setContentsMargins(0, 0, 0, 0)
-        d_lay.setSpacing(12)
-        self._build_option_groups(d_lay)
-        self.details_widget.hide()
-        self._lay.addWidget(self.details_widget)
+        self.setting_search = QLineEdit(nav_col)
+        self.setting_search.setPlaceholderText("Find a setting   /")
+        self.setting_search.setClearButtonEnabled(True)
+        self.setting_search.textChanged.connect(lambda _t: self._show_setting_group())
+        self._nav_lay.addWidget(self.setting_search)
+        self._nav_lay.addSpacing(4)
 
-        # 5. Generate & Install Card
-        gen_card = QFrame(body)
-        gen_card.setObjectName("Card")
-        g_lay = QVBoxLayout(gen_card)
-        g_lay.setContentsMargins(24, 20, 24, 22)
-        g_lay.setSpacing(10)
+        self._slash_sc = QShortcut(QKeySequence("/"), self)
+        self._slash_sc.activated.connect(self._focus_setting_search)
 
-        g_row = QHBoxLayout()
-        g_row.addStretch(1)
-        g_note = QLabel("Close the game first. The previous seed is archived.", gen_card)
-        g_note.setObjectName("MutedLabel")
-        g_row.addWidget(g_note)
+        m2_area.addWidget(nav_col, 0, Qt.AlignmentFlag.AlignTop)
 
-        self.gen_btn = QPushButton("Generate and install", gen_card)
+        self._groups_host = QWidget(body)
+        self._groups_lay = QVBoxLayout(self._groups_host)
+        self._groups_lay.setContentsMargins(0, 0, 0, 0)
+        self._groups_lay.setSpacing(12)
+        m2_area.addWidget(self._groups_host, 1)
+
+        self._build_option_groups()
+        self._lay.addLayout(m2_area)
+        self._lay.addStretch(1)
+
+        # 4. Sticky Bottom Action Bar (v0.8.5 M2: always visible under settings)
+        action_bar = QFrame(self)
+        action_bar.setObjectName("Card")
+        ab_lay = QHBoxLayout(action_bar)
+        ab_lay.setContentsMargins(20, 12, 20, 12)
+        ab_lay.setSpacing(12)
+
+        ab_left = QVBoxLayout()
+        ab_left.setContentsMargins(0, 0, 0, 0)
+        ab_left.setSpacing(3)
+
+        ab_top = QHBoxLayout()
+        ab_top.setContentsMargins(0, 0, 0, 0)
+        ab_top.setSpacing(8)
+        self._action_preset = QLabel("Classic", action_bar)
+        self._action_preset.setObjectName("ValueLabel")
+        ab_top.addWidget(self._action_preset)
+
+        self._action_changes = QLabel("", action_bar)
+        self._action_changes.setObjectName("ChangedBadge")
+        self._action_changes.hide()
+        ab_top.addWidget(self._action_changes)
+
+        self._action_reset = QPushButton("Reset to Classic", action_bar)
+        self._action_reset.setObjectName("LinkButton")
+        self._action_reset.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._action_reset.clicked.connect(self._reset_to_preset)
+        self._action_reset.hide()
+        ab_top.addWidget(self._action_reset)
+        ab_top.addStretch(1)
+        ab_left.addLayout(ab_top)
+
+        self._action_note = QLabel("", action_bar)
+        self._action_note.setObjectName("SmallLabel")
+        self._action_note.setWordWrap(True)
+        ab_left.addWidget(self._action_note)
+
+
+        ab_lay.addLayout(ab_left, 1)
+
+        copy_btn = QPushButton("Copy seed string", action_bar)
+        copy_btn.setObjectName("SecondaryButton")
+        copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy_btn.clicked.connect(self._copy_seed_string)
+        ab_lay.addWidget(copy_btn)
+
+        self.gen_btn = QPushButton("Generate and install", action_bar)
         self.gen_btn.setObjectName("GoldButton")
         self.gen_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.gen_btn.clicked.connect(self._start_generate)
-        g_row.addWidget(self.gen_btn)
-        g_lay.addLayout(g_row)
+        ab_lay.addWidget(self.gen_btn)
 
-        self.log_box = QPlainTextEdit(gen_card)
+        # Hidden job log kept for compatibility with diagnostics/tests
+        self.log_box = QPlainTextEdit(action_bar)
         self.log_box.setReadOnly(True)
-        self.log_box.setMaximumHeight(120)
-        self.log_box.setStyleSheet(
-            "QPlainTextEdit { background-color: " + COLORS["field"] + "; color: " + COLORS["text"] + "; "
-            "border: 1px solid " + COLORS["line"] + "; border-radius: 6px; padding: 8px; }"
-        )
         self.log_box.hide()
-        g_lay.addWidget(self.log_box)
-        self._lay.addWidget(gen_card)
-        self._lay.addStretch(1)
+
+        outer.addWidget(action_bar)
 
         if self._active_seed_loadout and self._loadout_store.get_loadout(self._active_seed_loadout):
             self._apply_seed_loadout(self._active_seed_loadout, apply_paired_mod=False, silent_status=True)
         else:
             self._apply_preset("ap_defaults")
+        if self._group_order:
+            self._show_setting_group(self._group_order[0])
         self._refresh_seed_loadout_pills()
+        self._update_action_bar()
+
+    def _focus_setting_search(self) -> None:
+        fw = QApplication.focusWidget()
+        if isinstance(fw, (QLineEdit, QPlainTextEdit, QSpinBox)):
+            return
+        self.setting_search.setFocus()
+        self.setting_search.selectAll()
+
+    def _step_setting_group(self, title: str, step: int) -> None:
+        if title not in self._group_order:
+            return
+        nxt = self._group_order[(self._group_order.index(title) + step) % len(self._group_order)]
+        self._show_setting_group(nxt)
+        self._group_tabs[nxt].setFocus()
 
     def _make_card(self, parent: QWidget, heading: str, subtitle: str):
         card = QFrame(parent)
         card.setObjectName("Card")
         lay = QVBoxLayout(card)
         lay.setContentsMargins(24, 18, 24, 20)
-        lay.setSpacing(8)
+        lay.setSpacing(10)
         h = QLabel(heading, card)
         h.setObjectName("CardHeading")
         lay.addWidget(h)
@@ -494,7 +674,36 @@ class NewSeedPageQt(QWidget):
             lay.addWidget(sub)
         return card, lay
 
-    def _build_option_groups(self, parent_lay: QVBoxLayout) -> None:
+    def _add_group_tab(self, title: str) -> None:
+        tab = _GroupTabButton(title, self._step_setting_group, self)
+        tab.clicked.connect(self._show_setting_group)
+        self._nav_lay.addWidget(tab)
+        self._group_tabs[title] = tab
+        self._group_order.append(title)
+
+    def _make_info_toggle(self, parent: QWidget, tip_text: str) -> Tuple[QPushButton, QLabel]:
+        help_lbl = QLabel(tip_text, parent)
+        help_lbl.setObjectName("SmallLabel")
+        help_lbl.setWordWrap(True)
+        help_lbl.setStyleSheet(
+            f"background-color: {COLORS['field']}; color: {COLORS['muted']}; "
+            f"border-left: 3px solid {COLORS['line_strong']}; padding: 6px 10px; border-radius: 4px;"
+        )
+        help_lbl.hide()
+
+        btn = QPushButton("i", parent)
+        btn.setFixedSize(20, 20)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setToolTip("Show help")
+        btn.setStyleSheet(
+            f"QPushButton {{ background-color: {COLORS['field']}; color: {COLORS['muted']}; "
+            f"border: 1px solid {COLORS['line_strong']}; border-radius: 10px; font-weight: 700; font-size: 8.5pt; padding: 0px; }}"
+            f"QPushButton:hover {{ border-color: {COLORS['green']}; color: {COLORS['green']}; }}"
+        )
+        btn.clicked.connect(lambda _=False, h=help_lbl: h.setVisible(not h.isVisible()))
+        return btn, help_lbl
+
+    def _build_option_groups(self) -> None:
         visible: Dict[str, Any] = {}
         for opt in rando_options.OPTIONS:
             if opt.name in HIDDEN_OPTIONS:
@@ -527,69 +736,184 @@ class NewSeedPageQt(QWidget):
         for title, note, names in groups:
             if not names:
                 continue
-            card, c_lay = self._make_card(self.details_widget, title, note)
+            self._add_group_tab(title)
+            card, c_lay = self._make_card(self._groups_host, title, note)
             for name in names:
                 if name.startswith("game:"):
                     key = name[5:]
-                    cb = QCheckBox(GAME_OPTION_COPY.get(key, key), card)
+                    text = GAME_OPTION_COPY.get(key, key)
+                    tip = GAME_OPTION_TIPS.get(key, "")
+                    row_wrap = QWidget(card)
+                    rw_lay = QVBoxLayout(row_wrap)
+                    rw_lay.setContentsMargins(0, 2, 0, 2)
+                    rw_lay.setSpacing(4)
+                    top = QHBoxLayout()
+                    top.setSpacing(8)
+                    cb = QCheckBox(text, row_wrap)
                     cb.setChecked(key == "open_forest" or (key == "skulltulas_always_present" and self.state.skulltulas_always_present))
                     if key == "skulltulas_always_present":
                         cb.toggled.connect(lambda v: self.state.write_app_state(skulltulas_always_present=bool(v)))
                     self._game_cbs[key] = cb
-                    c_lay.addWidget(cb)
+                    top.addWidget(cb, 1)
+                    if tip:
+                        ib, hl = self._make_info_toggle(row_wrap, tip)
+                        top.addWidget(ib)
+                        rw_lay.addLayout(top)
+                        rw_lay.addWidget(hl)
+                    else:
+                        rw_lay.addLayout(top)
+                    c_lay.addWidget(row_wrap)
+                    self._setting_rows["game:" + key] = {
+                        "group": title,
+                        "widget": row_wrap,
+                        "search": (text + " " + tip).casefold(),
+                        "changed_wrap": None,
+                    }
                 else:
-                    self._add_option_row(c_lay, card, visible[name])
-            parent_lay.addWidget(card)
+                    self._add_option_row(c_lay, card, title, visible[name])
+            card.hide()
+            self._group_cards[title] = card
+            self._groups_lay.addWidget(card)
 
-        # Quality of life skips card
+        # Divider before Quality of life & Share these settings
+        div = QFrame(self)
+        div.setObjectName("RuleLine")
+        self._nav_lay.addSpacing(4)
+        self._nav_lay.addWidget(div)
+        self._nav_lay.addSpacing(4)
+
+        # Quality of life group
+        qol_title = "Quality of life"
+        self._add_group_tab(qol_title)
         qol_card, q_lay = self._make_card(
-            self.details_widget,
-            "Quality of life",
-            "Choose each option for your game.",
+            self._groups_host,
+            qol_title,
+            "Choose each option for your game. Turbo A applies to this app.",
         )
         for key, label in SKIP_OPTIONS:
             cb = QCheckBox(label, qol_card)
             cb.setChecked(True)
             self._skip_cbs[key] = cb
             q_lay.addWidget(cb)
+            self._setting_rows["skip:" + key] = {
+                "group": qol_title,
+                "widget": cb,
+                "search": label.casefold(),
+                "changed_wrap": None,
+            }
         self.turbo_qol_cb = QCheckBox("Turbo A: hold A in a dialogue", qol_card)
         self.turbo_qol_cb.setToolTip("While the app is open, holding A advances dialogue rapidly and pressing X skips cutscenes.")
         self.turbo_qol_cb.setChecked(self.state.turbo_enabled)
         self.turbo_qol_cb.toggled.connect(self.state.set_turbo_enabled)
         self.state.state_changed.connect(self._sync_turbo_qol)
         q_lay.addWidget(self.turbo_qol_cb)
-        parent_lay.addWidget(qol_card)
+        self._setting_rows["qol:turbo_a"] = {
+            "group": qol_title,
+            "widget": self.turbo_qol_cb,
+            "search": "turbo a hold a dialogue cutscene skip",
+            "changed_wrap": None,
+        }
+        qol_card.hide()
+        self._group_cards[qol_title] = qol_card
+        self._groups_lay.addWidget(qol_card)
 
-    def _add_option_row(self, parent_lay: QVBoxLayout, card: QWidget, opt: Any) -> None:
+        # Share these settings group (v0.8.5 M2)
+        share_title = "Share these settings"
+        self._add_group_tab(share_title)
+        share_card, sh_lay = self._make_card(
+            self._groups_host,
+            share_title,
+            "A file of these settings, or an Archipelago YAML.",
+        )
+        sh_row = QHBoxLayout()
+        sh_row.setSpacing(8)
+        self.btn_import_settings_file = QPushButton("Import file / YAML…", share_card)
+        self.btn_import_settings_file.setObjectName("SecondaryButton")
+        self.btn_import_settings_file.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_import_settings_file.clicked.connect(self._import_settings_or_yaml_file)
+        sh_row.addWidget(self.btn_import_settings_file)
+
+        self.btn_export_settings_file = QPushButton("Export file / YAML…", share_card)
+        self.btn_export_settings_file.setObjectName("SecondaryButton")
+        self.btn_export_settings_file.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_export_settings_file.clicked.connect(self._export_settings_or_yaml_file)
+        sh_row.addWidget(self.btn_export_settings_file)
+        sh_row.addStretch(1)
+        sh_lay.addLayout(sh_row)
+        share_card.hide()
+        self._group_cards[share_title] = share_card
+        self._groups_lay.addWidget(share_card)
+
+        self._nav_lay.addStretch(1)
+
+    def _make_changed_controls(self, parent: QWidget, opt_name: str) -> QWidget:
+        wrap = QWidget(parent)
+        w_lay = QHBoxLayout(wrap)
+        w_lay.setContentsMargins(0, 0, 0, 0)
+        w_lay.setSpacing(6)
+        badge = QLabel("changed", wrap)
+        badge.setObjectName("ChangedBadge")
+        w_lay.addWidget(badge)
+        rst = QPushButton("Reset", wrap)
+        rst.setObjectName("LinkButton")
+        rst.setCursor(Qt.CursorShape.PointingHandCursor)
+        rst.clicked.connect(lambda _=False, n=opt_name: self._reset_option(n))
+        w_lay.addWidget(rst)
+        wrap.hide()
+        return wrap
+
+    def _add_option_row(self, parent_lay: QVBoxLayout, card: QWidget, group_title: str, opt: Any) -> None:
+        row_wrap = QWidget(card)
+        rw_lay = QVBoxLayout(row_wrap)
+        rw_lay.setContentsMargins(0, 2, 0, 2)
+        rw_lay.setSpacing(5)
+
+        changed_wrap = self._make_changed_controls(row_wrap, opt.name)
+        tip = str(getattr(opt, "help", "") or "").strip()
+        info_btn, help_lbl = self._make_info_toggle(row_wrap, tip) if tip else (None, None)
+
         if opt.kind == "items":
-            row = QHBoxLayout()
-            row.setSpacing(10)
-            lbl = QLabel(opt.label, card)
-            lbl.setToolTip(opt.help or "")
-            row.addWidget(lbl)
-
-            preview = QLabel("None", card)
-            preview.setObjectName("SmallLabel")
-            preview.setWordWrap(True)
-            row.addWidget(preview, 1)
-
-            btn = QPushButton("Choose items…", card)
+            top = QHBoxLayout()
+            top.setSpacing(8)
+            lbl = QLabel(opt.label, row_wrap)
+            lbl.setWordWrap(True)
+            top.addWidget(lbl)
+            if info_btn is not None:
+                top.addWidget(info_btn)
+            top.addWidget(changed_wrap)
+            top.addStretch(1)
+            btn = QPushButton("Choose items…", row_wrap)
             btn.setObjectName("SecondaryButton")
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(self._open_starting_items_dialog)
-            row.addWidget(btn)
-            parent_lay.addLayout(row)
-            self._option_widgets[opt.name] = ("items", preview)
-            return
+            top.addWidget(btn)
+            rw_lay.addLayout(top)
 
-        if opt.kind == "list":
-            container = QWidget(card)
-            c_lay = QVBoxLayout(container)
-            c_lay.setContentsMargins(0, 4, 0, 2)
-            c_lay.setSpacing(6)
-            lbl = QLabel(opt.label, container)
-            lbl.setToolTip(opt.help or "")
-            c_lay.addWidget(lbl)
+            self._start_tags_host = QWidget(row_wrap)
+            self._start_tags_lay = QHBoxLayout(self._start_tags_host)
+            self._start_tags_lay.setContentsMargins(0, 0, 0, 0)
+            self._start_tags_lay.setSpacing(6)
+            rw_lay.addWidget(self._start_tags_host)
+
+            preview = QLabel("None", row_wrap)
+            preview.setObjectName("SmallLabel")
+            preview.setWordWrap(True)
+            rw_lay.addWidget(preview)
+            if help_lbl is not None:
+                rw_lay.addWidget(help_lbl)
+            self._option_widgets[opt.name] = ("items", preview)
+        elif opt.kind == "list":
+            top = QHBoxLayout()
+            top.setSpacing(8)
+            lbl = QLabel(opt.label, row_wrap)
+            lbl.setWordWrap(True)
+            top.addWidget(lbl)
+            if info_btn is not None:
+                top.addWidget(info_btn)
+            top.addWidget(changed_wrap)
+            top.addStretch(1)
+            rw_lay.addLayout(top)
+
             grid = QGridLayout()
             grid.setHorizontalSpacing(14)
             grid.setVerticalSpacing(4)
@@ -597,60 +921,109 @@ class NewSeedPageQt(QWidget):
             for idx, (val, text, reason) in enumerate(opt.values):
                 if reason is not None:
                     continue
-                cb = QCheckBox(text, container)
+                cb = QCheckBox(text, row_wrap)
                 cb.toggled.connect(lambda _=False, n=opt.name: self._on_list_changed(n))
                 grid.addWidget(cb, idx // 2, idx % 2)
                 cbs[val] = cb
-            c_lay.addLayout(grid)
-            parent_lay.addWidget(container)
+            rw_lay.addLayout(grid)
+            if help_lbl is not None:
+                rw_lay.addWidget(help_lbl)
             if opt.name == "key_rings_list":
-                self._key_rings_container = container
+                self._key_rings_container = row_wrap
             self._key_ring_cbs = cbs
             self._option_widgets[opt.name] = ("list", cbs)
-            return
-
-        if opt.kind == "bool":
-            cb = QCheckBox(opt.label, card)
-            cb.setToolTip(opt.help or "")
+        elif opt.kind == "bool":
+            top = QHBoxLayout()
+            top.setSpacing(8)
+            cb = QCheckBox(opt.label, row_wrap)
             cb.toggled.connect(lambda v, n=opt.name: self._on_option_changed(n, bool(v)))
-            parent_lay.addWidget(cb)
+            top.addWidget(cb, 1)
+            top.addWidget(changed_wrap)
+            if info_btn is not None:
+                top.addWidget(info_btn)
+            rw_lay.addLayout(top)
+            if help_lbl is not None:
+                rw_lay.addWidget(help_lbl)
             self._option_widgets[opt.name] = ("bool", cb)
-            return
-
-        row = QHBoxLayout()
-        row.setSpacing(12)
-        lbl = QLabel(opt.label, card)
-        lbl.setToolTip(opt.help or "")
-        row.addWidget(lbl, 1)
-
-        if opt.kind == "int":
-            spin = QSpinBox(card)
-            min_v = max(1, int(opt.minimum)) if opt.name == "chicken_count" else int(opt.minimum)
-            spin.setRange(min_v, int(opt.maximum))
-            spin.setFixedWidth(90)
-            spin.valueChanged.connect(lambda v, n=opt.name: self._on_option_changed(n, int(v)))
-            row.addWidget(spin)
-            self._option_widgets[opt.name] = ("int", spin)
         else:
-            combo = QComboBox(card)
-            combo.setMinimumWidth(240)
-            for val, text, reason in opt.values:
-                if reason is not None:
-                    continue
-                if opt.name == "spiritual_stones" and val == "door":
-                    continue
-                combo.addItem(text, val)
-            combo.currentIndexChanged.connect(
-                lambda _idx, n=opt.name, c=combo: self._on_option_changed(n, c.currentData())
-            )
-            row.addWidget(combo)
-            self._option_widgets[opt.name] = ("choice", combo)
-        parent_lay.addLayout(row)
+            top = QHBoxLayout()
+            top.setSpacing(10)
+            lbl = QLabel(opt.label, row_wrap)
+            lbl.setWordWrap(True)
+            top.addWidget(lbl, 1)
+            top.addWidget(changed_wrap)
+            if info_btn is not None:
+                top.addWidget(info_btn)
 
-    def _toggle_details(self) -> None:
-        showing = not self.details_widget.isVisible()
-        self.details_widget.setVisible(showing)
-        self.customize_btn.setText("Customize settings  ▾" if showing else "Customize settings  ▸")
+            if opt.kind == "int":
+                spin = QSpinBox(row_wrap)
+                min_v = max(1, int(opt.minimum)) if opt.name == "chicken_count" else int(opt.minimum)
+                spin.setRange(min_v, int(opt.maximum))
+                spin.setFixedWidth(90)
+                spin.valueChanged.connect(lambda v, n=opt.name: self._on_option_changed(n, int(v)))
+                top.addWidget(spin)
+                self._option_widgets[opt.name] = ("int", spin)
+            else:
+                combo = QComboBox(row_wrap)
+                combo.setMinimumWidth(230)
+                for val, text, reason in opt.values:
+                    if reason is not None:
+                        continue
+                    if opt.name == "spiritual_stones" and val == "door":
+                        continue
+                    combo.addItem(text, val)
+                combo.currentIndexChanged.connect(
+                    lambda _idx, n=opt.name, c=combo: self._on_option_changed(n, c.currentData())
+                )
+                top.addWidget(combo)
+                self._option_widgets[opt.name] = ("choice", combo)
+            rw_lay.addLayout(top)
+            if help_lbl is not None:
+                rw_lay.addWidget(help_lbl)
+
+        parent_lay.addWidget(row_wrap)
+        self._setting_rows[opt.name] = {
+            "group": group_title,
+            "widget": row_wrap,
+            "search": (opt.label + " " + opt.name + " " + tip).casefold(),
+            "changed_wrap": changed_wrap,
+        }
+
+    def _show_setting_group(self, title: Optional[str] = None) -> None:
+        if title is not None:
+            self._active_group = title
+            if self.setting_search.text():
+                self.setting_search.blockSignals(True)
+                self.setting_search.setText("")
+                self.setting_search.blockSignals(False)
+
+        query = self.setting_search.text().strip().casefold()
+        hits: Dict[str, int] = {}
+        for name, rec in self._setting_rows.items():
+            match = (not query) or (query in rec["search"])
+            if match:
+                hits[rec["group"]] = hits.get(rec["group"], 0) + 1
+            if name == "key_rings_list":
+                val = str(self._full_values.get("key_rings") or "").strip().lower()
+                rec["widget"].setVisible(match and val == "choose")
+            else:
+                rec["widget"].setVisible(match)
+
+        for g_title, card in self._group_cards.items():
+            if query:
+                shown = bool(hits.get(g_title)) or (query in g_title.casefold())
+            else:
+                shown = g_title == self._active_group
+            card.setVisible(shown)
+
+        for g_title, tab in self._group_tabs.items():
+            on = (not query) and (g_title == self._active_group)
+            if query:
+                h = hits.get(g_title, 0)
+                tab.set_state(on, str(h) if h else "", is_search_hit=True)
+            else:
+                ch = self._changed_count.get(g_title, 0)
+                tab.set_state(on, f"{ch} changed" if ch else "", is_search_hit=False)
 
     def _open_starting_items_dialog(self) -> None:
         current = dict(self._full_values.get("start_inventory_from_pool") or {})
@@ -659,18 +1032,47 @@ class NewSeedPageQt(QWidget):
             chosen = dlg.selected_items()
             self._full_values["start_inventory_from_pool"] = chosen
             self._refresh_starting_items_preview()
-            self._update_preset_highlight()
+            self._update_changes_and_presets()
+
+    def _remove_starting_item(self, item_name: str) -> None:
+        items = dict(self._full_values.get("start_inventory_from_pool") or {})
+        items.pop(item_name, None)
+        self._full_values["start_inventory_from_pool"] = items
+        self._refresh_starting_items_preview()
+        self._update_changes_and_presets()
 
     def _refresh_starting_items_preview(self) -> None:
         entry = self._option_widgets.get("start_inventory_from_pool")
         if entry is None:
             return
         preview_lbl = entry[1]
-        items = self._full_values.get("start_inventory_from_pool") or {}
-        if not items:
-            preview_lbl.setText("None")
-        else:
-            preview_lbl.setText(rando_options.format_items(items))
+        items = dict(self._full_values.get("start_inventory_from_pool") or {})
+        if self._start_tags_lay is not None and self._start_tags_host is not None:
+            while self._start_tags_lay.count():
+                it = self._start_tags_lay.takeAt(0)
+                w = it.widget()
+                if w is not None:
+                    w.deleteLater()
+            shown = list(items.items())[:8]
+            for item_name, qty in shown:
+                label = f"{item_name} ×{qty}" if int(qty) > 1 else str(item_name)
+                chip = QPushButton(label + "  ×", self._start_tags_host)
+                chip.setCursor(Qt.CursorShape.PointingHandCursor)
+                chip.setStyleSheet(
+                    f"QPushButton {{ background-color: {COLORS['green_soft']}; color: {COLORS['green_dark']}; "
+                    f"border: 1px solid {COLORS['line_strong']}; border-radius: 10px; padding: 2px 9px; font-size: 8.5pt; font-weight: 600; }}"
+                    f"QPushButton:hover {{ background-color: {COLORS['red_soft']}; color: {COLORS['red']}; }}"
+                )
+                chip.clicked.connect(lambda _=False, n=item_name: self._remove_starting_item(n))
+                self._start_tags_lay.addWidget(chip)
+            if len(items) > 8:
+                more = QLabel(f"+{len(items) - 8} more", self._start_tags_host)
+                more.setObjectName("SmallLabel")
+                self._start_tags_lay.addWidget(more)
+            self._start_tags_lay.addStretch(1)
+            self._start_tags_host.setVisible(bool(items))
+        preview_lbl.setText("None" if not items else "")
+        preview_lbl.setVisible(not items)
 
     def _sync_key_rings_visibility(self) -> None:
         if self._key_rings_container is None:
@@ -684,7 +1086,7 @@ class NewSeedPageQt(QWidget):
         self._full_values[name] = value
         if name == "key_rings":
             self._sync_key_rings_visibility()
-        self._update_preset_highlight()
+        self._update_changes_and_presets()
 
     def _on_list_changed(self, name: str) -> None:
         if self._updating:
@@ -694,13 +1096,24 @@ class NewSeedPageQt(QWidget):
             return
         cbs = entry[1]
         self._full_values[name] = tuple(val for val, cb in cbs.items() if cb.isChecked())
-        self._update_preset_highlight()
+        self._update_changes_and_presets()
 
     def _apply_preset(self, key: str) -> None:
+        self._base_preset = key
         self._active_seed_loadout = ""
         self._loadout_store.set_active_name("")
         self._apply_full_dict(rando_options.preset(key))
         self._refresh_seed_loadout_pills()
+
+    def _reset_to_preset(self) -> None:
+        self._apply_full_dict(rando_options.preset(self._base_preset))
+
+    def _reset_option(self, name: str) -> None:
+        base = rando_options.validate(rando_options.preset(self._base_preset))
+        if name in base:
+            vals = dict(self._full_values)
+            vals[name] = base[name]
+            self._apply_full_dict(vals)
 
     def _apply_full_dict(self, values: Dict[str, Any]) -> None:
         self._updating = True
@@ -726,9 +1139,12 @@ class NewSeedPageQt(QWidget):
         finally:
             self._updating = False
         self._sync_key_rings_visibility()
-        self._update_preset_highlight()
+        self._update_changes_and_presets()
 
     def _update_preset_highlight(self) -> None:
+        self._update_changes_and_presets()
+
+    def _update_changes_and_presets(self) -> None:
         try:
             current_vals = rando_options.validate(self._full_values)
         except Exception:
@@ -739,9 +1155,43 @@ class NewSeedPageQt(QWidget):
             if p_vals == current_vals:
                 matched = key
                 break
+        if matched:
+            self._base_preset = matched
         for key, card in self._preset_cards.items():
-            card.set_selected(key == matched)
-        self.customize_hint.setText("" if matched else "Custom settings")
+            card.set_selected(key == self._base_preset)
+
+        base = rando_options.validate(rando_options.preset(self._base_preset))
+        counts: Dict[str, int] = {}
+        for name, rec in self._setting_rows.items():
+            cw = rec.get("changed_wrap")
+            if cw is None or name not in base or name == "fast_chests":
+                continue
+            changed = current_vals.get(name) != base.get(name)
+            cw.setVisible(changed)
+            if changed:
+                counts[rec["group"]] = counts.get(rec["group"], 0) + 1
+        self._changed_count = counts
+        self._show_setting_group()
+        self._update_action_bar()
+
+    def _update_action_bar(self) -> None:
+        if not hasattr(self, "_action_preset"):
+            return
+        names = {k: title for k, title, _ in PRESET_CARDS}
+        base_title = names.get(self._base_preset, "Custom")
+        changed = sum(self._changed_count.values())
+        self._action_preset.setText(base_title)
+        if changed:
+            self._action_changes.setText(f"+ {changed} change" + ("s" if changed > 1 else ""))
+            self._action_reset.setText(f"Reset to {base_title}")
+            self._action_changes.show()
+            self._action_reset.show()
+        else:
+            self._action_changes.hide()
+            self._action_reset.hide()
+        if not self._is_generating:
+            seed = self.seed_edit.text().strip() or "?"
+            self._action_note.setText(f"Seed {seed} · Close the game first; the previous seed is archived.")
 
     def build_settings(self) -> Settings:
         seed_text = self.seed_edit.text().strip() or secrets.token_hex(8)
@@ -1138,11 +1588,20 @@ class NewSeedPageQt(QWidget):
     def _start_generate(self) -> None:
         if self._worker is not None and self._worker.isRunning():
             return
+        win = self.window()
         if not self.state.nup or not Path(self.state.nup).is_file():
-            QMessageBox.warning(self, "Game file missing", "Choose your OoT Remake .nup file in Setup first.")
+            if hasattr(win, "show_notice"):
+                win.show_notice("warn", "Game file missing", "Choose your OoT Remake .nup file in Setup first.",
+                                actions=[("Open Setup ›", lambda: win.show_page("setup"))])
+            else:
+                QMessageBox.warning(self, "Game file missing", "Choose your OoT Remake .nup file in Setup first.")
             return
         if not self.state.mods or not Path(self.state.mods).is_dir():
-            QMessageBox.warning(self, "Mods folder missing", "Choose your Mods folder in Setup first.")
+            if hasattr(win, "show_notice"):
+                win.show_notice("warn", "Mods folder missing", "Choose your Mods folder in Setup first.",
+                                actions=[("Open Setup ›", lambda: win.show_page("setup"))])
+            else:
+                QMessageBox.warning(self, "Mods folder missing", "Choose your Mods folder in Setup first.")
             return
         try:
             settings = self.build_settings()
@@ -1193,9 +1652,11 @@ class NewSeedPageQt(QWidget):
 
             party_job = _party_job
 
+        self._is_generating = True
         self.log_box.clear()
-        self.log_box.show()
         self.gen_btn.setEnabled(False)
+        self.gen_btn.setText("Generating…")
+
         self.state.busy_changed.emit(True)
         self.state.status_changed.emit("Generating seed " + settings.seed + "…")
 
@@ -1213,25 +1674,33 @@ class NewSeedPageQt(QWidget):
         self.log_box.appendPlainText(text)
         self.state.status_changed.emit(text)
 
-    def _on_generate_ok(self, installed_dir: str) -> None:
+    def _finish_generate_ui(self) -> None:
+        self._is_generating = False
         self.state.busy_changed.emit(False)
         self.gen_btn.setEnabled(True)
+        self.gen_btn.setText("Generate and install")
+        self._update_action_bar()
+
+    def _on_generate_ok(self, installed_dir: str) -> None:
+        self._finish_generate_ui()
         self.log_box.appendPlainText("Done! Installed to: " + installed_dir)
         self.state.status_changed.emit("Seed generated and installed.")
         self.seed_generated.emit(installed_dir)
 
     def _on_generate_party_ok(self, party: dict, seed_dir: str, note: str) -> None:
-        self.state.busy_changed.emit(False)
-        self.gen_btn.setEnabled(True)
+        self._finish_generate_ui()
         self.log_box.appendPlainText("Done! Party ready: " + str(party.get("name", "")))
         self.party_generated.emit(party, seed_dir, note)
 
     def _on_generate_err(self, message: str) -> None:
-        self.state.busy_changed.emit(False)
-        self.gen_btn.setEnabled(True)
+        self._finish_generate_ui()
         self.log_box.appendPlainText("Error: " + message)
         self.state.status_changed.emit("Generation failed.")
-        QMessageBox.warning(self, "Generation failed", message)
+        win = self.window()
+        if hasattr(win, "show_notice"):
+            win.show_notice("error", "Generation failed", message)
+        else:
+            QMessageBox.warning(self, "Generation failed", message)
 
     def _sync_turbo_qol(self) -> None:
         if hasattr(self, "turbo_qol_cb"):

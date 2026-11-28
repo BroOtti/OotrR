@@ -92,31 +92,6 @@ class PartiesPageQt(QWidget):
         self._body_lay.setSpacing(12)
         scroll.setWidget(body)
 
-        # Opt-in card
-        opt_card = QFrame(body)
-        opt_card.setObjectName("Card")
-        o_lay = QVBoxLayout(opt_card)
-        o_lay.setContentsMargins(24, 20, 24, 22)
-        o_lay.setSpacing(8)
-
-        o_title = QLabel("Keep each adventure with its save", opt_card)
-        o_title.setObjectName("CardHeading")
-        o_lay.addWidget(o_title)
-
-        o_sub = QLabel(
-            "Optional and off by default. When on, every generated seed is kept with its own save in a named game "
-            "that you can switch between. When off, seeds are installed directly in the mods folder as before.",
-            opt_card,
-        )
-        o_sub.setObjectName("MutedLabel")
-        o_sub.setWordWrap(True)
-        o_lay.addWidget(o_sub)
-
-        self.enable_cb = QCheckBox("Enable My Games", opt_card)
-        self.enable_cb.setChecked(self._parties_enabled)
-        self.enable_cb.toggled.connect(self._toggle_parties)
-        o_lay.addWidget(self.enable_cb)
-        self._body_lay.addWidget(opt_card)
 
         # Actions bar
         self.actions_bar = QWidget(body)
@@ -919,6 +894,18 @@ class PartiesPageQt(QWidget):
             else "Delete " + pname + "?" + chr(10) + chr(10)
             + "Its stored seed and save snapshot will be moved to the reversible .deleted backup folder."
         )
+        win = self.window()
+        if hasattr(win, "show_notice"):
+            win.show_notice(
+                "warn",
+                f"Delete {pname}?",
+                prompt,
+                actions=[
+                    ("Delete", lambda: (win.clear_notices(), self._confirm_delete_party(ident, pname, is_active, party))),
+                    ("Cancel", win.clear_notices),
+                ],
+            )
+            return
         reply = QMessageBox.question(
             self,
             "Delete adventure",
@@ -927,6 +914,11 @@ class PartiesPageQt(QWidget):
             QMessageBox.StandardButton.No,
         )
         if reply != QMessageBox.StandardButton.Yes:
+            return
+        self._confirm_delete_party(ident, pname, is_active, party)
+
+    def _confirm_delete_party(self, ident: str, pname: str, is_active: bool, party: dict) -> None:
+        if self.party_library is None:
             return
 
         if not is_active:

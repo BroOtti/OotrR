@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -30,13 +30,13 @@ from oot_rando.gui_qt.app_icon import (
 from oot_rando.gui_qt.help_page_qt import HelpPageQt
 from oot_rando.gui_qt.home_page import HomePage
 from oot_rando.gui_qt.multiworld_page_qt import MultiworldPageQt
-from oot_rando.gui_qt.new_seed_page_qt import NewSeedPageQt, TriforceSpinnerWidget
+from oot_rando.gui_qt.new_seed_page_qt import BouncingGoldBar, NewSeedPageQt, TriforceSpinnerWidget
 from oot_rando.gui_qt.parties_page_qt import PartiesPageQt
 from oot_rando.gui_qt.setup_page import SetupPage
 from oot_rando.gui_qt.sidebar import Sidebar
 from oot_rando.gui_qt.spoiler_page_qt import SpoilerPageQt
 from oot_rando.gui_qt.state import QtAppState, find_installed_seed_dir
-from oot_rando.gui_qt.theme_qt import FontsQt, build_shell_stylesheet
+from oot_rando.gui_qt.theme_qt import FontsQt, Notice, Toast, build_shell_stylesheet, grouped_hash, install_wheel_guard
 from oot_rando.gui_qt.tracker_page_qt import TrackerPageQt
 from oot_rando.native_dialogs import open_in_file_manager
 from oot_rando.randomizer.artifact import read_artifact, regeneration_settings
@@ -143,8 +143,17 @@ class RandomizerWindow(QMainWindow):
 
         self._seed_chip = QLabel("No seed open", self._header)
         self._seed_chip.setObjectName("SeedChip")
+        self._seed_chip.hide()
         hdr_lay.addWidget(self._seed_chip, 0, Qt.AlignmentFlag.AlignTop)
         self._content_lay.addWidget(self._header)
+
+        # Inline notice banner strip (v0.8.5: replaces modal error/warn popups)
+        self._notice_host = QWidget(self._content)
+        self._notice_lay = QVBoxLayout(self._notice_host)
+        self._notice_lay.setContentsMargins(0, 0, 0, 12)
+        self._notice_lay.setSpacing(8)
+        self._notice_host.hide()
+        self._content_lay.addWidget(self._notice_host)
 
         # Classic Randomizer stacked pages
         self.stack = QStackedWidget(self._content)
@@ -161,15 +170,27 @@ class RandomizerWindow(QMainWindow):
         self._launch_longshot_btn.setToolTip("Launch Longshot directly from any tab.")
         self._launch_longshot_btn.clicked.connect(self._launch_longshot)
         b_lay.addWidget(self._launch_longshot_btn)
+
+        # Static progress & Triforce strip right beside Launch Longshot
+        self._footer_progress_wrap = QWidget(self._bottom)
+        fp_lay = QHBoxLayout(self._footer_progress_wrap)
+        fp_lay.setContentsMargins(6, 0, 0, 0)
+        fp_lay.setSpacing(10)
+        self._footer_progress = BouncingGoldBar(self._footer_progress_wrap)
+        fp_lay.addWidget(self._footer_progress)
+        self._triforce_spinner = TriforceSpinnerWidget(22, self._footer_progress_wrap)
+        fp_lay.addWidget(self._triforce_spinner)
+        self._footer_progress_wrap.hide()
+        b_lay.addWidget(self._footer_progress_wrap)
+
         b_lay.addStretch(1)
         self._status_lbl = QLabel("Choose your game, then prepare your run.", self._bottom)
         self._status_lbl.setObjectName("StatusLabel")
         self._status_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         b_lay.addWidget(self._status_lbl)
-        self._triforce_spinner = TriforceSpinnerWidget(22, self._bottom)
-        b_lay.addWidget(self._triforce_spinner)
         self._content_lay.addWidget(self._bottom)
 
+        self._is_busy = False
         self._pages: Dict[str, Tuple[QWidget, str, str]] = {}
         self._midna_window = None
         self._midna_theme_id = "mozencaz"
@@ -185,7 +206,11 @@ class RandomizerWindow(QMainWindow):
         self._turbo_timer.timeout.connect(self._sync_turbo_status)
         self._turbo_timer.start()
 
+        self._wheel_guard = install_wheel_guard(self)
+        self.toast = Toast(self, self.fonts)
         self._register_pages()
+        self._bind_nav_shortcuts()
+        self._update_adventure_card()
         self.show_page("home")
         QTimer.singleShot(80, self._restore_last_artifact)
         QTimer.singleShot(140, self._start_turbo)
@@ -316,6 +341,7 @@ class RandomizerWindow(QMainWindow):
             on_open_seed=self._open_seed_folder_dialog,
             on_open_folder=self._open_current_folder,
             on_regenerate=self._handle_regenerate,
+            on_see_available=lambda: (self.tracker_page.set_filter("available"), self.show_page("tracker")),
             parent=self.stack,
         )
         self._add_page("home", "Home", "Welcome", "Your adventure at a glance.", self.home_page)
@@ -380,6 +406,7 @@ class RandomizerWindow(QMainWindow):
             on_reload_tracker=lambda: self.tracker_page.load_tracker(),
             on_install_qol=self._install_qol_only,
             normalize_mods_dir=self._normalize_chosen_mods_dir,
+            on_toggle_parties=self._on_parties_enabled_changed,
             parent=self.stack,
         )
         self._add_page("setup", "Setup", "Setup", "Where your game lives. Set once.", self.setup_page)
@@ -387,14 +414,71 @@ class RandomizerWindow(QMainWindow):
         self.spoiler_page = SpoilerPageQt(self.state, parent=self.stack)
         self._add_page("spoiler", "Spoiler", "Spoiler", "Every reward of the open seed. Reveal only if you want to know.", self.spoiler_page)
 
-        self.help_page = HelpPageQt(self.state, parent=self.stack)
+        self.help_page = HelpPageQt(self.state, on_navigate=self.show_page, parent=self.stack)
         self._add_page("help", "Help", "Help", "How the application works, step by step.", self.help_page)
 
-    def _on_busy_changed(self, busy: bool) -> None:
-        if busy:
+
+    def _bind_nav_shortcuts(self) -> None:
+        self._nav_shortcuts = []
+        for idx in range(1, 10):
+            sc = QShortcut(QKeySequence(f"Ctrl+{idx}"), self)
+            sc.activated.connect(lambda i=idx - 1: self._jump_to_visible_page(i))
+            self._nav_shortcuts.append(sc)
+
+    def _jump_to_visible_page(self, index: int) -> None:
+        keys = self.sidebar.visible_keys()
+        if 0 <= index < len(keys):
+            self.show_page(keys[index])
+
+    def show_notice(self, kind: str, title: str, text: str = "", actions=()) -> None:
+        self.clear_notices()
+        banner = Notice(kind, title, text=text, actions=actions, on_close=self.clear_notices, parent=self._notice_host)
+        self._notice_lay.addWidget(banner)
+        self._notice_host.show()
+
+    def clear_notices(self) -> None:
+        while self._notice_lay.count():
+            item = self._notice_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self._notice_host.hide()
+
+    def show_toast(self, text: str, action=None, delay: int = 6000) -> None:
+        self.toast.show_message(text, action=action, delay=delay)
+
+    def _update_adventure_card(self) -> None:
+        name, seed_hash = self.state.adventure_name()
+        if name:
+            self.sidebar.set_adventure("Current adventure", name, detail=grouped_hash(seed_hash), action=lambda: self.show_page("home"))
+        else:
+            self.sidebar.set_adventure("No adventure yet", "Create a seed to start", detail="", action=lambda: self.show_page("newseed"))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if hasattr(self, "toast") and self.toast.isVisible():
+            self.toast.reposition()
+
+    def _on_parties_enabled_changed(self, enabled: bool) -> None:
+        self.parties_page._toggle_parties(bool(enabled))
+        self.sidebar.set_visible("parties", bool(enabled))
+        if not enabled and self.sidebar.current == "parties":
+            self.show_page("home")
+
+    def _sync_footer_status(self) -> None:
+        self._status_lbl.show()
+        if self._is_busy:
+            self._footer_progress_wrap.show()
+            self._footer_progress.start()
             self._triforce_spinner.start()
         else:
+            self._footer_progress.stop()
             self._triforce_spinner.stop()
+            self._footer_progress_wrap.hide()
+
+    def _on_busy_changed(self, busy: bool) -> None:
+        self._is_busy = bool(busy)
+        self._sync_footer_status()
 
     def _prompt_longshot_channel(self, channels: list, default_channel: Optional[str] = None) -> Optional[dict]:
         if not channels:
@@ -608,11 +692,12 @@ class RandomizerWindow(QMainWindow):
             manifest, _cat = read_artifact(directory)
         except Exception as exc:
             if not silent:
-                QMessageBox.warning(self, "Open seed", str(exc))
+                self.show_notice("error", "Could not open seed", str(exc))
             return
 
         self.state.party_context = dict(party) if party else None
         self.state.artifact = Path(directory)
+        self.state.artifact_manifest = dict(manifest)
         seed_txt = str(manifest.get("settings", {}).get("seed") or str(manifest.get("seed_id", ""))[:12])
         self.state.seed_name = seed_txt[:28]
         self.state.regen_settings = regeneration_settings(manifest)
@@ -632,6 +717,7 @@ class RandomizerWindow(QMainWindow):
         self.tracker_page.load_tracker(manual_directory=manual_dir)
         self.multiworld_page.set_seed_manifest(manifest)
         self.spoiler_page.reset_spoiler()
+        self._update_adventure_card()
         self.state.state_changed.emit()
 
         if self.sidebar.current == "home":
@@ -856,6 +942,7 @@ class RandomizerWindow(QMainWindow):
     def _on_party_deactivated(self, _ident: str) -> None:
         self.state.party_context = None
         self.state.artifact = None
+        self.state.artifact_manifest = None
         self.state.seed_name = ""
         self.state.regen_settings = None
         self.state.tracker = None
@@ -982,6 +1069,7 @@ class RandomizerWindow(QMainWindow):
                 self._midna_window.schedule_startup_onboarding(delay_ms=120)
             return
 
+        self.clear_notices()
         widget, title, subtitle = self._pages[key]
         self._mode_stack.setCurrentWidget(self._content)
         self.stack.setCurrentWidget(widget)
@@ -989,8 +1077,11 @@ class RandomizerWindow(QMainWindow):
         self.sidebar.select(key)
         if key == "home":
             title = "Welcome back" if self.state.artifact else "Welcome"
+        elif key == "multiworld":
+            self.multiworld_page._update_controls()
         self._title_lbl.setText(title)
         self._subtitle_lbl.setText(subtitle)
+        self._sync_footer_status()
 
     def closeEvent(self, event) -> None:
         if self._midna_window is not None and getattr(self._midna_window, "worker", None) is not None:

@@ -1,6 +1,9 @@
-# Classic Multiworld (Archipelago) page ported 1:1 to native PySide6.
+# Multiworld page ported 1:1 to v0.8.5 (locked step 3, post-connect log, settings-tied YAML export, step badges).
+import hashlib
+import json
+from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, List, Optional, Tuple
 
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
@@ -18,9 +21,11 @@ from PySide6.QtWidgets import (
 )
 
 from oot_rando import native_dialogs
-from oot_rando.gui_qt.state import ARCHIVE, QtAppState
+from oot_rando.gui_qt.help_page_qt import StepBadge
+from oot_rando.gui_qt.home_page import StatusDot
+from oot_rando.gui_qt.state import QtAppState
 from oot_rando.gui_qt.theme_qt import COLORS
-from oot_rando.randomizer import mods_folder as randomizer_services
+from oot_rando.logic import rando_options
 
 
 class _ApTaskThread(QThread):
@@ -67,6 +72,7 @@ class MultiworldPageQt(QWidget):
         self._ap_client: Any = None
         self._ap_log_seen: int = 0
         self._worker: Optional[_ApTaskThread] = None
+        self._step_cards: List[Tuple[QFrame, StepBadge]] = []
 
         self.ap_changed.connect(self._render_client)
 
@@ -96,11 +102,11 @@ class MultiworldPageQt(QWidget):
         )
         s1_row = QHBoxLayout()
         s1_row.setSpacing(14)
-        exp_btn = QPushButton("Export my YAML…", body)
-        exp_btn.setObjectName("SecondaryButton")
-        exp_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        exp_btn.clicked.connect(self._export_yaml)
-        s1_row.addWidget(exp_btn)
+        self.export_btn = QPushButton("Export my YAML…", body)
+        self.export_btn.setObjectName("SecondaryButton")
+        self.export_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.export_btn.clicked.connect(self._export_yaml)
+        s1_row.addWidget(self.export_btn)
 
         apw_btn = QPushButton("Host needs the apworld?", body)
         apw_btn.setObjectName("LinkButton")
@@ -109,6 +115,11 @@ class MultiworldPageQt(QWidget):
         s1_row.addWidget(apw_btn)
         s1_row.addStretch(1)
         s1_lay.addLayout(s1_row)
+
+        self.export_info_lbl = QLabel("", body)
+        self.export_info_lbl.setWordWrap(True)
+        self.export_info_lbl.hide()
+        s1_lay.addWidget(self.export_info_lbl)
 
         # Step 2
         s2_lay = self._add_step_card(
@@ -132,43 +143,68 @@ class MultiworldPageQt(QWidget):
             "Connect to the server",
             "Checks you find in game are sent to the server.",
         )
+        self.ap_lock_lbl = QLabel("Locked until the seed of the patch is installed (step 2).", body)
+        self.ap_lock_lbl.setObjectName("MutedLabel")
+        self.ap_lock_lbl.setWordWrap(True)
+        s3_lay.addWidget(self.ap_lock_lbl)
+
+        self.ap_connect_host = QWidget(body)
+        c_lay = QVBoxLayout(self.ap_connect_host)
+        c_lay.setContentsMargins(0, 0, 0, 0)
+        c_lay.setSpacing(10)
+
+        st_row = QHBoxLayout()
+        st_row.setSpacing(8)
+        self.ap_dot = StatusDot("off", self.ap_connect_host)
+        st_row.addWidget(self.ap_dot)
+        self.status_lbl = QLabel("Ready to connect: checks found in game are sent to the server.", self.ap_connect_host)
+        self.status_lbl.setObjectName("ValueLabel")
+        self.status_lbl.setWordWrap(True)
+        st_row.addWidget(self.status_lbl, 1)
+        c_lay.addLayout(st_row)
+
         conn_row = QHBoxLayout()
         conn_row.setSpacing(10)
-
         self.addr_edit = self._add_labeled_edit(conn_row, "SERVER", self.state.ap_address, stretch=2)
         self.slot_edit = self._add_labeled_edit(conn_row, "SLOT", "", stretch=1)
         self.pass_edit = self._add_labeled_edit(conn_row, "PASSWORD", "", stretch=1, password=True)
 
-        self.connect_btn = QPushButton("Connect", body)
+        self.connect_btn = QPushButton("Connect", self.ap_connect_host)
         self.connect_btn.setObjectName("GoldButton")
         self.connect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.connect_btn.clicked.connect(self._toggle_connect)
         conn_row.addWidget(self.connect_btn, 0, Qt.AlignmentFlag.AlignBottom)
-        s3_lay.addLayout(conn_row)
+        c_lay.addLayout(conn_row)
 
-        self.status_lbl = QLabel("Open a seed generated from an Archipelago patch to connect.", body)
-        self.status_lbl.setObjectName("SmallLabel")
-        self.status_lbl.setWordWrap(True)
-        s3_lay.addWidget(self.status_lbl)
+        # Log and chat appear only once connected (v0.8.5)
+        self.ap_live_host = QWidget(self.ap_connect_host)
+        live_lay = QVBoxLayout(self.ap_live_host)
+        live_lay.setContentsMargins(0, 4, 0, 0)
+        live_lay.setSpacing(8)
 
-        self.log_box = QPlainTextEdit(body)
+        self.log_box = QPlainTextEdit(self.ap_live_host)
         self.log_box.setReadOnly(True)
-        self.log_box.setMinimumHeight(160)
-        s3_lay.addWidget(self.log_box)
+        self.log_box.setMinimumHeight(150)
+        live_lay.addWidget(self.log_box)
 
         chat_row = QHBoxLayout()
         chat_row.setSpacing(8)
-        self.chat_edit = QLineEdit(body)
+        self.chat_edit = QLineEdit(self.ap_live_host)
         self.chat_edit.setPlaceholderText("Send a chat message or !hint…")
         self.chat_edit.returnPressed.connect(self._send_chat)
         chat_row.addWidget(self.chat_edit, 1)
 
-        send_btn = QPushButton("Send", body)
+        send_btn = QPushButton("Send", self.ap_live_host)
         send_btn.setObjectName("SecondaryButton")
         send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         send_btn.clicked.connect(self._send_chat)
         chat_row.addWidget(send_btn)
-        s3_lay.addLayout(chat_row)
+        live_lay.addLayout(chat_row)
+        self.ap_live_host.hide()
+        c_lay.addWidget(self.ap_live_host)
+
+        self.ap_connect_host.hide()
+        s3_lay.addWidget(self.ap_connect_host)
 
         lay.addStretch(1)
         self._update_controls()
@@ -180,14 +216,9 @@ class MultiworldPageQt(QWidget):
         outer.setContentsMargins(24, 18, 24, 20)
         outer.setSpacing(16)
 
-        badge = QLabel(num, card)
-        badge.setFixedSize(28, 28)
-        badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setStyleSheet(
-            "background-color: " + COLORS["green_soft"] + "; color: " + COLORS["green"] + "; "
-            "font-weight: 700; border: 1px solid " + COLORS["line"] + "; border-radius: 14px;"
-        )
+        badge = StepBadge(num, card)
         outer.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
+        self._step_cards.append((card, badge))
 
         col = QVBoxLayout()
         col.setSpacing(8)
@@ -216,6 +247,14 @@ class MultiworldPageQt(QWidget):
         row.addLayout(col, stretch)
         return edit
 
+    def _multiworld_signature(self) -> Optional[str]:
+        try:
+            values = rando_options.validate(self._get_full_values())
+        except Exception:
+            return None
+        text = json.dumps([values, bool(self._get_open_forest())], sort_keys=True, default=str)
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
     def set_seed_manifest(self, manifest: Optional[dict]) -> None:
         self.stop_client()
         ap = (manifest or {}).get("settings", {}).get("archipelago") if isinstance(manifest, dict) else None
@@ -224,7 +263,7 @@ class MultiworldPageQt(QWidget):
             slot = str(ap.get("player_name") or ap.get("slot") or "")
             if slot and not self.slot_edit.text().strip():
                 self.slot_edit.setText(slot)
-            self.status_lbl.setText("Archipelago seed ready. Enter your server address and click Connect.")
+            self.status_lbl.setText("Ready to connect: checks found in game are sent to the server.")
         else:
             self._ap_manifest = None
             self.status_lbl.setText("Open a seed generated from an Archipelago patch to connect.")
@@ -248,8 +287,52 @@ class MultiworldPageQt(QWidget):
 
     def _update_controls(self) -> None:
         connected = self._ap_client is not None
+        unlocked = bool(self._ap_manifest or connected)
         self.connect_btn.setText("Disconnect" if connected else "Connect")
-        self.connect_btn.setEnabled(connected or self._ap_manifest is not None)
+        self.connect_btn.setEnabled(unlocked)
+
+        record = self.state.app_state.get("ap_yaml_export")
+        record = record if isinstance(record, dict) else None
+        sig = self._multiworld_signature()
+        exported = bool(record) and sig is not None and record.get("settings") == sig
+        if record:
+            if exported:
+                self.export_info_lbl.setText(
+                    f"✓ Exported for {record.get('player', '?')} · {record.get('date', '')}"
+                )
+                self.export_info_lbl.setStyleSheet(f"color: {COLORS['green']}; font-size: 9pt; background: transparent;")
+            else:
+                self.export_info_lbl.setText(
+                    f"Settings changed since the export of {record.get('date', '')}: export again."
+                )
+                self.export_info_lbl.setStyleSheet(f"color: {COLORS['muted']}; font-size: 9pt; background: transparent;")
+            self.export_info_lbl.show()
+        elif self.state.app_state.get("ap_yaml_exported"):
+            self.export_info_lbl.setText(
+                "A YAML was exported before this version, without a record of its settings: "
+                "export again to keep track of them."
+            )
+            self.export_info_lbl.setStyleSheet(f"color: {COLORS['muted']}; font-size: 9pt; background: transparent;")
+            self.export_info_lbl.show()
+        else:
+            self.export_info_lbl.hide()
+
+        done = [exported or bool(self._ap_manifest), bool(self._ap_manifest), connected]
+        current = next((i for i, v in enumerate(done) if not v), None)
+        for idx, (_card, badge) in enumerate(self._step_cards):
+            badge.set_state("done" if done[idx] else ("on" if idx == current else "off"), str(idx + 1))
+
+        self.export_btn.setObjectName("GoldButton" if current == 0 else "SecondaryButton")
+        self.export_btn.style().unpolish(self.export_btn)
+        self.export_btn.style().polish(self.export_btn)
+        self.patch_btn.setObjectName("GoldButton" if current == 1 else "SecondaryButton")
+        self.patch_btn.style().unpolish(self.patch_btn)
+        self.patch_btn.style().polish(self.patch_btn)
+
+        self.ap_lock_lbl.setVisible(not unlocked)
+        self.ap_connect_host.setVisible(unlocked)
+        self.ap_live_host.setVisible(connected)
+        self.ap_dot.set_state("ok" if connected else "off")
 
     def _toggle_connect(self) -> None:
         if self._ap_client is not None:
@@ -338,10 +421,25 @@ class MultiworldPageQt(QWidget):
             )
             if chosen:
                 Path(chosen).write_text(text, encoding="utf-8")
-                self.state.write_app_state(ap_yaml_exported=True)
+                self.state.write_app_state(
+                    ap_yaml_exported=True,
+                    ap_yaml_export={
+                        "player": player,
+                        "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                        "settings": self._multiworld_signature(),
+                    },
+                )
+                self._update_controls()
                 self.state.status_changed.emit("Multiworld YAML exported.")
+                win = self.window()
+                if hasattr(win, "show_toast"):
+                    win.show_toast("Multiworld YAML exported.")
         except Exception as exc:
-            QMessageBox.warning(self, "Export YAML", str(exc))
+            win = self.window()
+            if hasattr(win, "show_notice"):
+                win.show_notice("error", "Export YAML failed", str(exc))
+            else:
+                QMessageBox.warning(self, "Export YAML", str(exc))
 
     def _build_apworld(self) -> None:
         from oot_rando.archipelago.apworld_build import build_apworld

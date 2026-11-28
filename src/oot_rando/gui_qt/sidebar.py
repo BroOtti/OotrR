@@ -1,8 +1,8 @@
-"""Classic fixed-width vertical left sidebar matching OoT Randomizer 1:1."""
-from typing import Callable, Dict, Optional, Set
+"""Classic fixed-width vertical left sidebar matching OoT Randomizer v0.8.5 1:1."""
+from typing import Callable, Dict, List, Optional, Set
 
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPainter, QPixmap, QPolygonF
+from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPixmap, QPolygonF
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from oot_rando.gui_qt.theme_qt import COLORS, MIDNA_DARK_SIDEBAR, NAV_ICONS, FontsQt
@@ -44,6 +44,7 @@ class SidebarRow(QFrame):
         text: str,
         fonts: FontsQt,
         on_click: Callable[[], None],
+        on_move: Optional[Callable[[str, int], None]] = None,
         is_action: bool = False,
         icon_pixmap: Optional[QPixmap] = None,
         parent: Optional[QWidget] = None,
@@ -53,9 +54,12 @@ class SidebarRow(QFrame):
         self.is_action = is_action
         self._fonts = fonts
         self._on_click = on_click
+        self._on_move = on_move
         self._hovered = False
         self._selected = False
+        self._last_palette: Dict[str, str] = {}
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         lay = QHBoxLayout(self)
         lay.setContentsMargins(0, 0, 8, 0)
@@ -89,14 +93,42 @@ class SidebarRow(QFrame):
             self._on_click()
         super().mousePressEvent(event)
 
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        k = event.key()
+        if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self._on_click()
+            event.accept()
+            return
+        if k == Qt.Key.Key_Down and self._on_move is not None:
+            self._on_move(self.key, 1)
+            event.accept()
+            return
+        if k == Qt.Key.Key_Up and self._on_move is not None:
+            self._on_move(self.key, -1)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusInEvent(self, event) -> None:
+        if self._last_palette:
+            self.apply_palette(self._last_palette)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        if self._last_palette:
+            self.apply_palette(self._last_palette)
+        super().focusOutEvent(event)
+
     def enterEvent(self, event) -> None:
         self._hovered = True
-        self.apply_palette(self._last_palette)
+        if self._last_palette:
+            self.apply_palette(self._last_palette)
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
         self._hovered = False
-        self.apply_palette(self._last_palette)
+        if self._last_palette:
+            self.apply_palette(self._last_palette)
         super().leaveEvent(event)
 
     def set_selected(self, selected: bool, palette: Dict[str, str]) -> None:
@@ -112,20 +144,91 @@ class SidebarRow(QFrame):
             font = self._fonts.make(self._fonts.strong if self._selected else self._fonts.ui, 10, bold=self._selected)
         else:
             bg = p["active_bg"] if self._selected else (p["hover_bg"] if self._hovered else p["bg"])
-            fg = "#ffffff" if self._selected else p["fg"]
+            fg = "#fbf6e6" if self._selected else p["fg"]
             bar_color = p["accent"] if self._selected else bg
             font = self._fonts.make(self._fonts.strong if self._selected else self._fonts.ui, 10, bold=self._selected)
 
-        self.setStyleSheet(f"SidebarRow {{ background-color: {bg}; border-radius: 4px; }}")
-        self.bar.setStyleSheet(f"background-color: {bar_color}; margin-top: 6px; margin-bottom: 6px;")
+        border = p["accent"] if self.hasFocus() else bg
+        self.setStyleSheet(f"SidebarRow {{ background-color: {bg}; border: 2px solid {border}; border-radius: 5px; }}")
+        self.bar.setStyleSheet(f"background-color: {bar_color}; margin-top: 5px; margin-bottom: 5px; border: none;")
         icon_fg = p["accent"] if (self._selected or self.is_action) else fg
-        self.icon_lbl.setStyleSheet(f"background: transparent; color: {icon_fg};")
+        self.icon_lbl.setStyleSheet(f"background: transparent; color: {icon_fg}; border: none;")
         self.text_lbl.setFont(font)
-        self.text_lbl.setStyleSheet(f"background: transparent; color: {fg};")
+        self.text_lbl.setStyleSheet(f"background: transparent; color: {fg}; border: none;")
+
+
+class AdventureCard(QFrame):
+    """Bottom sidebar card showing the current adventure and grouped seed hash."""
+
+    def __init__(self, fonts: FontsQt, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self._fonts = fonts
+        self._action: Optional[Callable[[], None]] = None
+        self._palette: Dict[str, str] = {}
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(2)
+
+        self.title_lbl = QLabel("NO ADVENTURE YET", self)
+        self.title_lbl.setFont(fonts.make(fonts.strong, 8, bold=True))
+        lay.addWidget(self.title_lbl)
+
+        self.name_lbl = QLabel("Create a seed to start", self)
+        self.name_lbl.setFont(fonts.make(fonts.strong, 10, bold=True))
+        self.name_lbl.setWordWrap(True)
+        lay.addWidget(self.name_lbl)
+
+        self.detail_lbl = QLabel("", self)
+        self.detail_lbl.setFont(fonts.make(fonts.mono, 9))
+        self.detail_lbl.hide()
+        lay.addWidget(self.detail_lbl)
+
+    def set_adventure(self, title: str, name: str, detail: str = "", action: Optional[Callable[[], None]] = None) -> None:
+        self.title_lbl.setText(str(title or "").upper())
+        self.name_lbl.setText(str(name or ""))
+        d = str(detail or "").strip()
+        self.detail_lbl.setText(d)
+        self.detail_lbl.setVisible(bool(d))
+        self._action = action
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._action is not None:
+            self._action()
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space) and self._action is not None:
+            self._action()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def focusInEvent(self, event) -> None:
+        if self._palette:
+            self.apply_palette(self._palette)
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        if self._palette:
+            self.apply_palette(self._palette)
+        super().focusOutEvent(event)
+
+    def apply_palette(self, p: Dict[str, str]) -> None:
+        self._palette = p
+        border = p["accent"] if self.hasFocus() else p["hover_bg"]
+        self.setStyleSheet(
+            f"AdventureCard {{ background-color: {p['hover_bg']}; border: 2px solid {border}; border-radius: 6px; }}"
+        )
+        self.title_lbl.setStyleSheet(f"background: transparent; color: {p['muted']}; border: none;")
+        self.name_lbl.setStyleSheet(f"background: transparent; color: {p['brand_fg']}; border: none;")
+        self.detail_lbl.setStyleSheet(f"background: transparent; color: {p['fg']}; border: none;")
 
 
 class Sidebar(QFrame):
-    """Dark green navigation column with the Triforce mark and optional Dark Midna sync."""
+    """Dark green navigation column with Triforce mark, focusable menu, and Adventure Card."""
 
     def __init__(
         self,
@@ -138,6 +241,8 @@ class Sidebar(QFrame):
         self.fonts = fonts
         self.on_select = on_select
         self.items: Dict[str, SidebarRow] = {}
+        self.order: List[str] = []
+        self.hidden: Set[str] = set()
         self.current: Optional[str] = None
         self._midna_active = False
         self._action_keys: Set[str] = set()
@@ -149,7 +254,7 @@ class Sidebar(QFrame):
 
         brand = QWidget(self)
         brand_lay = QHBoxLayout(brand)
-        brand_lay.setContentsMargins(20, 28, 20, 28)
+        brand_lay.setContentsMargins(20, 26, 20, 24)
         brand_lay.setSpacing(12)
 
         self._mark = TriforceMark(COLORS["gold"], brand)
@@ -179,13 +284,20 @@ class Sidebar(QFrame):
         self._nav_container = QWidget(self)
         self._nav_layout = QVBoxLayout(self._nav_container)
         self._nav_layout.setContentsMargins(12, 0, 12, 0)
-        self._nav_layout.setSpacing(2)
+        self._nav_layout.setSpacing(1)
         self._layout.addWidget(self._nav_container, 1)
+
+        adv_wrap = QWidget(self)
+        adv_lay = QVBoxLayout(adv_wrap)
+        adv_lay.setContentsMargins(14, 10, 14, 0)
+        self.adventure = AdventureCard(fonts, adv_wrap)
+        adv_lay.addWidget(self.adventure)
+        self._layout.addWidget(adv_wrap)
 
         self.footer = QLabel(footer, self)
         self.footer.setFont(fonts.make(fonts.ui, 9))
         self.footer.setWordWrap(True)
-        self.footer.setStyleSheet("padding: 12px 20px 20px 26px;")
+        self.footer.setStyleSheet("padding: 8px 20px 18px 26px;")
         self._layout.addWidget(self.footer)
 
         self._apply_theme()
@@ -206,20 +318,59 @@ class Sidebar(QFrame):
             "brand_fg": "#f4eedc",
         }
 
+    def set_adventure(self, title: str, name: str, detail: str = "", action: Optional[Callable[[], None]] = None) -> None:
+        self.adventure.set_adventure(title, name, detail=detail, action=action)
+
     def add(self, key: str, text: str) -> None:
-        row = SidebarRow(key, text, self.fonts, lambda k=key: self.on_select(k), is_action=False, parent=self._nav_container)
+        row = SidebarRow(
+            key, text, self.fonts,
+            on_click=lambda k=key: self.on_select(k),
+            on_move=self.move_focus,
+            is_action=False,
+            parent=self._nav_container,
+        )
         row.apply_palette(self._palette())
         self._nav_layout.addWidget(row)
         self.items[key] = row
+        self.order.append(key)
 
     def add_action(self, key: str, text: str, command: Callable[[], None], icon_pixmap: Optional[QPixmap] = None) -> None:
-        row = SidebarRow(key, text, self.fonts, command, is_action=True, icon_pixmap=icon_pixmap, parent=self._nav_container)
+        row = SidebarRow(
+            key, text, self.fonts,
+            on_click=command,
+            on_move=self.move_focus,
+            is_action=True,
+            icon_pixmap=icon_pixmap,
+            parent=self._nav_container,
+        )
         row.apply_palette(self._palette())
         self._nav_layout.addSpacing(4)
         self._nav_layout.addWidget(row)
         self._nav_layout.addSpacing(2)
         self.items[key] = row
+        self.order.append(key)
         self._action_keys.add(key)
+
+    def visible_keys(self) -> List[str]:
+        return [k for k in self.order if k not in self.hidden]
+
+    def move_focus(self, key: str, step: int) -> None:
+        shown = self.visible_keys()
+        if key not in shown or not shown:
+            return
+        nxt = shown[(shown.index(key) + step) % len(shown)]
+        self.items[nxt].setFocus()
+
+    def set_visible(self, key: str, visible: bool) -> None:
+        row = self.items.get(key)
+        if row is None:
+            return
+        if visible:
+            self.hidden.discard(key)
+            row.setVisible(True)
+        else:
+            self.hidden.add(key)
+            row.setVisible(False)
 
     def gap(self) -> None:
         self._nav_layout.addStretch(1)
@@ -246,6 +397,7 @@ class Sidebar(QFrame):
         self._brand_title.setStyleSheet("background: transparent; color: " + p["brand_fg"] + ";")
         self._brand_sub.setStyleSheet("background: transparent; color: " + p["muted"] + ";")
         self._menu_lbl.setStyleSheet("background: transparent; color: " + p["muted"] + ";")
-        self.footer.setStyleSheet("background: transparent; color: " + p["muted"] + "; padding: 12px 20px 20px 26px;")
+        self.adventure.apply_palette(p)
+        self.footer.setStyleSheet("background: transparent; color: " + p["muted"] + "; padding: 8px 20px 18px 26px;")
         for key, row in self.items.items():
             row.set_selected(key == self.current, p)

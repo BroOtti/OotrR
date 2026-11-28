@@ -1,10 +1,9 @@
-# Classic Tracker page ported 1:1 to native PySide6 with live background polling and Qt pop-out window.
-import sys
+# Tracker page ported 1:1 to v0.8.5 (mismatched-save banner, Locations/Keys/Souls switch, zone bars, 1040px fit).
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtGui import QBrush, QColor, QIcon, QKeyEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QFrame,
@@ -12,17 +11,26 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
     QPushButton,
+    QStackedWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
+from oot_rando import native_dialogs
 from oot_rando.gui_qt.home_page import TRACKER_KINDS, StatusDot
 from oot_rando.gui_qt.state import QtAppState
-from oot_rando.gui_qt.theme_qt import COLORS, STATE_COLORS, FontsQt, build_shell_stylesheet
+from oot_rando.gui_qt.theme_qt import (
+    COLORS,
+    STATE_COLORS,
+    STATE_MARKS,
+    FontsQt,
+    Notice,
+    Segmented,
+    build_shell_stylesheet,
+)
 from oot_rando.randomizer.artifact import read_artifact
 from oot_rando.tracker import live_memory
 from oot_rando.tracker.auto_tracker import TrackerSession
@@ -30,10 +38,37 @@ from oot_rando.tracker.auto_tracker import TrackerSession
 STATE_LABELS = {
     "available": "Available",
     "partial": "Partial",
-    "blocked": "Not yet",
+    "blocked": "Blocked",
     "unknown": "Unknown",
     "done": "Done",
 }
+
+_ZONE_BAR_CACHE: Dict[Tuple[int, int], QIcon] = {}
+
+
+def _zone_bar_icon(done: int, total: int, width: int = 48, height: int = 8) -> QIcon:
+    """Cached rounded progress bar drawn before each zone name."""
+    filled = round(width * done / total) if total else 0
+    if done and not filled:
+        filled = 1
+    key = (filled, width)
+    cached = _ZONE_BAR_CACHE.get(key)
+    if cached is not None:
+        return cached
+    pm = QPixmap(width, height)
+    pm.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(COLORS["track_off"]))
+    painter.drawRoundedRect(0, 0, width, height, 4, 4)
+    if filled > 0:
+        painter.setBrush(QColor(COLORS["green"]))
+        painter.drawRoundedRect(0, 0, max(4, min(width, filled)), height, 4, 4)
+    painter.end()
+    icon = QIcon(pm)
+    _ZONE_BAR_CACHE[key] = icon
+    return icon
 
 
 class _FilterChip(QFrame):
@@ -44,6 +79,7 @@ class _FilterChip(QFrame):
         self.key = key
         self._active = False
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 7, 12, 8)
@@ -53,8 +89,12 @@ class _FilterChip(QFrame):
         self.count_lbl.setObjectName("CardHeading")
         lay.addWidget(self.count_lbl)
 
-        self.name_lbl = QLabel(label, self)
+        mark = STATE_MARKS.get(key, "")
+        display = f"{mark}  {label}" if mark else label
+        self.name_lbl = QLabel(display, self)
         self.name_lbl.setObjectName("SmallLabel")
+        if key in STATE_COLORS:
+            self.name_lbl.setStyleSheet(f"color: {STATE_COLORS[key]}; font-size: 9pt; font-weight: 600; background: transparent;")
         lay.addWidget(self.name_lbl)
 
         self.set_active(False)
@@ -66,19 +106,31 @@ class _FilterChip(QFrame):
         self._active = bool(active)
         if active:
             self.setStyleSheet(
-                "_FilterChip { background-color: " + COLORS["green_soft"] + "; "
-                "border: 1px solid " + COLORS["green"] + "; border-radius: 8px; }"
+                "_FilterChip { background-color: " + COLORS["sidebar"] + "; "
+                "border: 1px solid " + COLORS["sidebar"] + "; border-radius: 8px; }"
             )
+            self.count_lbl.setStyleSheet("color: #f4eedc; font-size: 12pt; font-weight: 700; background: transparent;")
+            self.name_lbl.setStyleSheet("color: " + COLORS["gold"] + "; font-size: 9pt; font-weight: 600; background: transparent;")
         else:
             self.setStyleSheet(
                 "_FilterChip { background-color: " + COLORS["field"] + "; "
                 "border: 1px solid " + COLORS["line"] + "; border-radius: 8px; }"
             )
+            self.count_lbl.setStyleSheet("color: " + COLORS["text"] + "; font-size: 12pt; font-weight: 600; background: transparent;")
+            fg = STATE_COLORS.get(self.key, COLORS["muted"])
+            self.name_lbl.setStyleSheet(f"color: {fg}; font-size: 9pt; font-weight: 600; background: transparent;")
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
             self.clicked.emit(self.key)
         super().mousePressEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+            self.clicked.emit(self.key)
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class _TrackerRefreshThread(QThread):
@@ -117,6 +169,7 @@ class _TrackerPopoutDialog(QDialog):
         self.tree.setColumnCount(3)
         self.tree.setHeaderLabels(["Zone / location", "State", "Type"])
         self.tree.setAlternatingRowColors(True)
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
         hdr = self.tree.header()
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         hdr.resizeSection(1, 90)
@@ -141,9 +194,14 @@ class TrackerPageQt(QWidget):
         self.fonts = fonts
         self._on_open_setup = on_open_setup
         self._filter = "all"
+        self._view = "locations"
         self._refresh_worker: Optional[_TrackerRefreshThread] = None
         self._last_signature: Any = None
         self._zone_open: Dict[str, bool] = {}
+        self._souls_open: Dict[str, bool] = {}
+        self._keys_shown: Any = None
+        self._souls_shown: Any = None
+        self._notice_key: Optional[str] = None
         self._popout: Optional[_TrackerPopoutDialog] = None
         self._hud: Any = None
         self._last_hud_sig: Any = None
@@ -168,11 +226,11 @@ class TrackerPageQt(QWidget):
         change_btn.clicked.connect(self._on_open_setup)
         bar.addWidget(change_btn)
 
-        self.hud_btn = hud_btn = QPushButton("In-game overlay", self)
-        hud_btn.setObjectName("LinkButton")
-        hud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        hud_btn.clicked.connect(self._toggle_hud)
-        bar.addWidget(hud_btn)
+        self.hud_btn = QPushButton("In-game overlay", self)
+        self.hud_btn.setObjectName("LinkButton")
+        self.hud_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hud_btn.clicked.connect(self._toggle_hud)
+        bar.addWidget(self.hud_btn)
 
         pop_btn = QPushButton("Pop-out window", self)
         pop_btn.setObjectName("LinkButton")
@@ -188,32 +246,56 @@ class TrackerPageQt(QWidget):
         c_lay.setContentsMargins(20, 16, 20, 16)
         c_lay.setSpacing(10)
 
-        # Filter chips + Search row
-        top_row = QHBoxLayout()
-        top_row.setSpacing(6)
-        self._chips: Dict[str, _FilterChip] = {}
-        for key, label in (
-            ("available", "Available"),
-            ("blocked", "Not yet"),
-            ("done", "Done"),
-            ("all", "All"),
-        ):
-            chip = _FilterChip(key, label, card)
-            chip.clicked.connect(self.set_filter)
-            top_row.addWidget(chip)
-            self._chips[key] = chip
+        # Mismatched-save / missing-save inline banner host (v0.8.5)
+        self._notice_host = QWidget(card)
+        self._notice_lay = QVBoxLayout(self._notice_host)
+        self._notice_lay.setContentsMargins(0, 0, 0, 2)
+        self._notice_lay.setSpacing(0)
+        self._notice_host.hide()
+        c_lay.addWidget(self._notice_host)
 
+        # View switch (Locations / Keys / Souls) + Search row
+        top_row = QHBoxLayout()
+        top_row.setSpacing(10)
+
+        self.view_switch = Segmented(
+            [("locations", "Locations"), ("keys", "Keys"), ("souls", "Souls")],
+            self.set_tracker_view,
+            value="locations",
+            parent=card,
+        )
+        self.view_switch.set_choice_visible("keys", False)
+        self.view_switch.set_choice_visible("souls", False)
+        top_row.addWidget(self.view_switch)
         top_row.addStretch(1)
-        s_lbl = QLabel("Search", card)
-        s_lbl.setObjectName("SmallLabel")
-        top_row.addWidget(s_lbl)
 
         self.search_edit = QLineEdit(card)
-        self.search_edit.setPlaceholderText("Filter checks or zones…")
-        self.search_edit.setFixedWidth(210)
+        self.search_edit.setPlaceholderText("Search a location, a reward…")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.setFixedWidth(240)
         self.search_edit.textChanged.connect(self.render_tracker)
         top_row.addWidget(self.search_edit)
         c_lay.addLayout(top_row)
+
+        # 5 Filter counters with state marks (visible in Locations view)
+        self._filters_host = QWidget(card)
+        f_row = QHBoxLayout(self._filters_host)
+        f_row.setContentsMargins(0, 0, 0, 0)
+        f_row.setSpacing(6)
+        self._chips: Dict[str, _FilterChip] = {}
+        for key, label in (
+            ("available", "Available"),
+            ("blocked", "Blocked"),
+            ("unknown", "Unknown"),
+            ("done", "Done"),
+            ("all", "All"),
+        ):
+            chip = _FilterChip(key, label, self._filters_host)
+            chip.clicked.connect(self.set_filter)
+            f_row.addWidget(chip)
+            self._chips[key] = chip
+        f_row.addStretch(1)
+        c_lay.addWidget(self._filters_host)
 
         # Empty state label
         self.empty_lbl = QLabel(
@@ -225,20 +307,59 @@ class TrackerPageQt(QWidget):
         self.empty_lbl.setContentsMargins(20, 48, 20, 48)
         c_lay.addWidget(self.empty_lbl)
 
-        # Tree widget
-        self.tree = QTreeWidget(card)
+        # Views stack: Locations, Keys, Souls
+        self._views_stack = QStackedWidget(card)
+
+        # Locations Tree (1040px-fitted columns with ellipsis)
+        self.tree = QTreeWidget(self._views_stack)
         self.tree.setColumnCount(4)
         self.tree.setHeaderLabels(["Zone / location", "State", "Reward", "Type"])
         self.tree.setAlternatingRowColors(True)
         self.tree.setRootIsDecorated(True)
+        self.tree.setTextElideMode(Qt.TextElideMode.ElideRight)
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         hdr = self.tree.header()
+        hdr.setStretchLastSection(False)
         hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        hdr.resizeSection(1, 110)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        hdr.resizeSection(3, 130)
-        self.tree.hide()
-        c_lay.addWidget(self.tree, 1)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Interactive)
+        hdr.resizeSection(1, 108)
+        hdr.resizeSection(3, 118)
+        self._views_stack.addWidget(self.tree)
+
+        # Keys Tree
+        self.keys_tree = QTreeWidget(self._views_stack)
+        self.keys_tree.setColumnCount(3)
+        self.keys_tree.setHeaderLabels(["Dungeon", "Small keys", "Boss key"])
+        self.keys_tree.setAlternatingRowColors(True)
+        self.keys_tree.setRootIsDecorated(False)
+        self.keys_tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        khdr = self.keys_tree.header()
+        khdr.setStretchLastSection(False)
+        khdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        khdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        khdr.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive)
+        khdr.resizeSection(1, 140)
+        khdr.resizeSection(2, 110)
+        self._views_stack.addWidget(self.keys_tree)
+
+        # Souls Tree
+        self.souls_tree = QTreeWidget(self._views_stack)
+        self.souls_tree.setColumnCount(2)
+        self.souls_tree.setHeaderLabels(["Zone / soul", "State"])
+        self.souls_tree.setAlternatingRowColors(True)
+        self.souls_tree.setRootIsDecorated(True)
+        self.souls_tree.setTextElideMode(Qt.TextElideMode.ElideRight)
+        shdr = self.souls_tree.header()
+        shdr.setStretchLastSection(False)
+        shdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        shdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Interactive)
+        shdr.resizeSection(1, 130)
+        self._views_stack.addWidget(self.souls_tree)
+
+        self._views_stack.hide()
+        c_lay.addWidget(self._views_stack, 1)
 
         # Footer row
         foot = QHBoxLayout()
@@ -269,7 +390,6 @@ class TrackerPageQt(QWidget):
         self._was_live_connected = False
         self._last_disk_save_sig = None
 
-        # Periodic save / live-memory poll
         self._poll_timer = QTimer(self)
         self._poll_timer.setInterval(1500)
         self._poll_timer.timeout.connect(self._tick)
@@ -278,12 +398,81 @@ class TrackerPageQt(QWidget):
         self.set_filter("all")
 
     def set_filter(self, key: str) -> None:
+        if key in ("keys", "souls"):
+            self.set_tracker_view(key)
+            return
         if key not in self._chips:
             return
         self._filter = key
         for k, chip in self._chips.items():
             chip.set_active(k == key)
+        self.set_tracker_view("locations")
+
+    def set_tracker_view(self, view: str) -> None:
+        self._view = view
+        self.view_switch.set_value(view)
+        self._filters_host.setVisible(view == "locations")
+        if view == "keys":
+            self._views_stack.setCurrentWidget(self.keys_tree)
+        elif view == "souls":
+            self._views_stack.setCurrentWidget(self.souls_tree)
+        else:
+            self._views_stack.setCurrentWidget(self.tree)
         self.render_tracker()
+
+    def _pick_another_save(self) -> None:
+        initial = str(Path(self.state.save_path).parent) if self.state.save_path else ""
+        chosen = native_dialogs.ask_open_file(
+            title="Choose a save file",
+            initialdir=initial,
+            filetypes=[("Save files", "*.sav *.bin *.*")],
+            qt_parent=self,
+        )
+        if chosen:
+            self.state.set_auto_save(False)
+            self.state.set_save_path(chosen)
+            self.load_tracker()
+
+    def _clear_tracker_notice(self) -> None:
+        while self._notice_lay.count():
+            item = self._notice_lay.takeAt(0)
+            w = item.widget()
+            if w is not None:
+                w.deleteLater()
+        self._notice_host.hide()
+
+    def _update_tracker_notice(self) -> None:
+        tracker = self.state.tracker
+        link = getattr(tracker, "link", None) if tracker is not None else None
+        key = "other" if link == "other" else ("none" if link == "none" and not self.state.save_path else None)
+        if key == self._notice_key:
+            return
+        self._notice_key = key
+        self._clear_tracker_notice()
+        if key is None:
+            return
+        if key == "other":
+            title = "This save belongs to another seed"
+            text = (
+                "Every location stays Unknown until the tracker reads a save of this seed. "
+                "Start a new game with this seed and save once, or pick the right save."
+            )
+        else:
+            title = "No save of this seed yet"
+            text = "Start a new game with this seed and save once: the tracker finds the save by itself."
+        banner = Notice(
+            "warn",
+            title,
+            text=text,
+            actions=[
+                ("Pick another save…", self._pick_another_save),
+                ("Open Setup", self._on_open_setup),
+            ],
+            on_close=self._notice_host.hide,
+            parent=self._notice_host,
+        )
+        self._notice_lay.addWidget(banner)
+        self._notice_host.show()
 
     def load_tracker(self, manual_directory: Optional[Path] = None) -> None:
         self.state.tracker = None
@@ -294,46 +483,43 @@ class TrackerPageQt(QWidget):
         self._last_mirror_sig = None
         self._was_live_connected = False
         self._last_disk_save_sig = None
-
-        if not self.state.artifact or not Path(self.state.artifact).is_dir():
-            self.conn_lbl.setText("Open a seed to start tracking.")
+        self._keys_shown = None
+        self._souls_shown = None
+        self._notice_key = None
+        self._clear_tracker_notice()
+        if not self.state.artifact:
+            self.state.connection_status = "Tracker not connected"
+            self.conn_lbl.setText(self.state.connection_status)
             self.sync_dot.set_state("off")
             self.render_tracker()
             self.state.state_changed.emit()
             return
-
         try:
-            _manifest, catalogue = read_artifact(self.state.artifact)
-            self.state.current_checks = list(catalogue.get("checks") or [])
-            live = live_memory.LiveGameData() if live_memory.supported() else None
-            self.state.tracker = TrackerSession(
+            _manifest, catalog = read_artifact(self.state.artifact)
+            self.state.current_checks = list(catalog.get("checks") or [])
+            session = TrackerSession(
                 self.state.artifact,
-                self.state.slot,
-                save_path=self.state.save_path,
-                live=live,
+                self.state.slot or "My game",
+                save_path=self.state.save_path or None,
                 manual_directory=manual_directory,
             )
-            if self.state.save_path and Path(self.state.save_path).is_file():
-                self.state.connection_status = "Reading at the latest save"
-                self.sync_dot.set_state("ok")
-            else:
-                self.state.connection_status = "Choose a progress.sav file in Setup to enable automatic tracking."
-                self.sync_dot.set_state("warn")
-            self.conn_lbl.setText(self.state.connection_status)
-            self.render_tracker()
+            self.state.tracker = session
             self.refresh_tracker()
         except Exception as exc:
             self.state.connection_status = "Tracker error: " + str(exc)
             self.conn_lbl.setText(self.state.connection_status)
             self.sync_dot.set_state("warn")
             self.render_tracker()
+            self.state.state_changed.emit()
 
     def _tick(self) -> None:
+        if self.state.tracker is None:
+            return
         if self.state.auto_save:
-            if self.state.follow_newest_save():
-                self.state.state_changed.emit()
-        if self.state.tracker is not None:
-            self.refresh_tracker()
+            self.state.follow_newest_save()
+            if self.state.save_path and str(self.state.tracker.save_path or "") != self.state.save_path:
+                self.state.tracker.save_path = Path(self.state.save_path)
+        self.refresh_tracker()
 
     def refresh_tracker(self) -> None:
         tracker = self.state.tracker
@@ -341,7 +527,6 @@ class TrackerPageQt(QWidget):
             return
         if self._refresh_worker is not None and self._refresh_worker.isRunning():
             return
-        tracker.save_path = self.state.save_path
         self._refresh_worker = _TrackerRefreshThread(tracker, self)
         self._refresh_worker.finished_refresh.connect(self._on_refresh_done)
         self._refresh_worker.start()
@@ -361,26 +546,35 @@ class TrackerPageQt(QWidget):
         self.state.connection_status = label + (" · " + when if when else "")
         self.conn_lbl.setText(self.state.connection_status)
         live_ok = bool(getattr(tracker, "live_connected", False))
-        linked = bool(self.state.save_path) and Path(self.state.save_path).is_file()
+        link = getattr(tracker, "link", None)
+        linked = link == "linked"
         self.sync_dot.set_state("ok" if (linked or live_ok) else "warn")
+        self._update_tracker_notice()
 
         want_ms = 500 if ((self._hud is not None and self._hud.enabled) or live_ok) else 1500
         if self._poll_timer.interval() != want_ms:
             self._poll_timer.setInterval(want_ms)
 
         states = {chk["id"]: tracker.check_state(chk["id"]) for chk in self.state.current_checks}
-        sig = tuple((cid, tuple(sorted(st.items()))) for cid, st in states.items())
+        sig = (
+            tuple((cid, tuple(sorted(st.items()))) for cid, st in states.items()),
+            link,
+        )
         if sig != self._last_signature:
             self._last_signature = sig
             self.state.check_states = states
             self.render_tracker()
             self.state.state_changed.emit()
+        else:
+            self._render_keys()
+            self._render_souls()
+            self._place_view_tabs()
 
         inv, _readable, _tracked = tracker.inventory()
         keys = tracker.keys()
         mirror_sig = (sig, tuple(sorted(inv.items())), tuple(str(k) for k in keys), live_ok)
         disk_sig = None
-        if linked:
+        if self.state.save_path and Path(self.state.save_path).is_file():
             try:
                 sp = Path(self.state.save_path)
                 st_info = sp.stat()
@@ -421,8 +615,21 @@ class TrackerPageQt(QWidget):
             reg = top.data(0, Qt.ItemDataRole.UserRole)
             if isinstance(reg, str):
                 self._zone_open[reg] = top.isExpanded()
+        for i in range(self.souls_tree.topLevelItemCount()):
+            top = self.souls_tree.topLevelItem(i)
+            reg = top.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(reg, str):
+                self._souls_open[reg] = top.isExpanded()
 
     def _set_all_expanded(self, expanded: bool) -> None:
+        if self._view == "souls":
+            for i in range(self.souls_tree.topLevelItemCount()):
+                top = self.souls_tree.topLevelItem(i)
+                top.setExpanded(expanded)
+                reg = top.data(0, Qt.ItemDataRole.UserRole)
+                if isinstance(reg, str):
+                    self._souls_open[reg] = expanded
+            return
         for i in range(self.tree.topLevelItemCount()):
             top = self.tree.topLevelItem(i)
             top.setExpanded(expanded)
@@ -430,20 +637,88 @@ class TrackerPageQt(QWidget):
             if isinstance(reg, str):
                 self._zone_open[reg] = expanded
 
+    def _render_keys(self) -> None:
+        tracker = self.state.tracker
+        rows = tracker.keys() if tracker and hasattr(tracker, "keys") else []
+        small = [s for _, s, _ in rows if s]
+        found, total = sum(s[0] for s in small), sum(s[1] for s in small)
+        self.view_switch.set_choice_text("keys", f"Keys  {found}/{total}" if small else "Keys")
+        if not rows:
+            self._keys_shown = None
+            self.keys_tree.clear()
+            return
+        if rows == self._keys_shown and self.keys_tree.topLevelItemCount() > 0:
+            return
+        self._keys_shown = rows
+        self.keys_tree.clear()
+        done_brush = QBrush(QColor(STATE_COLORS["available"]))
+        for dungeon, sm, boss in rows:
+            sm_txt = f"{sm[0]} / {sm[1]}" if sm else ""
+            boss_txt = "" if boss is None else ("Yes" if boss else "No")
+            item = QTreeWidgetItem([str(dungeon), sm_txt, boss_txt])
+            complete = (sm is None or sm[0] >= sm[1]) and boss is not False
+            if complete:
+                for col in range(3):
+                    item.setForeground(col, done_brush)
+            self.keys_tree.addTopLevelItem(item)
+
+    def _render_souls(self) -> None:
+        tracker = self.state.tracker
+        zones = tracker.souls() if tracker and hasattr(tracker, "souls") else []
+        owned = {name for _, entries in zones for name, has in entries if has}
+        names = {name for _, entries in zones for name, _ in entries}
+        self.view_switch.set_choice_text("souls", f"Souls  {len(owned)}/{len(names)}" if names else "Souls")
+        if not zones:
+            self._souls_shown = None
+            self.souls_tree.clear()
+            return
+        if zones == self._souls_shown and self.souls_tree.topLevelItemCount() > 0:
+            return
+        self._save_expanded_zones()
+        self._souls_shown = zones
+        self.souls_tree.clear()
+        owned_brush = QBrush(QColor(STATE_COLORS["available"]))
+        missing_brush = QBrush(QColor(STATE_COLORS["blocked"]))
+        for zone, entries in zones:
+            cnt = sum(1 for _, has in entries if has)
+            node = QTreeWidgetItem([str(zone), f"{cnt} / {len(entries)}"])
+            node.setData(0, Qt.ItemDataRole.UserRole, str(zone))
+            node.setIcon(0, _zone_bar_icon(cnt, len(entries)))
+            self.souls_tree.addTopLevelItem(node)
+            node.setExpanded(self._souls_open.get(str(zone), False))
+            for name, has in entries:
+                child = QTreeWidgetItem([str(name), "Found" if has else "Missing"])
+                brush = owned_brush if has else missing_brush
+                child.setForeground(0, brush)
+                child.setForeground(1, brush)
+                node.addChild(child)
+
+    def _place_view_tabs(self) -> None:
+        has_keys = bool(self._keys_shown)
+        has_souls = bool(self._souls_shown)
+        self.view_switch.set_choice_visible("keys", has_keys)
+        self.view_switch.set_choice_visible("souls", has_souls)
+        if (self._view == "keys" and not has_keys) or (self._view == "souls" and not has_souls):
+            self.set_tracker_view("locations")
+
     def render_tracker(self) -> None:
         tracker = self.state.tracker
         if tracker is None:
             self.tree.clear()
-            self.tree.hide()
+            self.keys_tree.clear()
+            self.souls_tree.clear()
+            self._views_stack.hide()
             self.empty_lbl.show()
             for chip in self._chips.values():
                 chip.set_count("–")
+            self.view_switch.set_choice_visible("keys", False)
+            self.view_switch.set_choice_visible("souls", False)
             self.summary_lbl.setText("Open a seed to show its locations.")
             return
 
         self._save_expanded_zones()
         self.empty_lbl.hide()
-        self.tree.show()
+        self._views_stack.show()
         self.tree.clear()
 
         states = self.state.check_states or {
@@ -455,12 +730,20 @@ class TrackerPageQt(QWidget):
         done_n = 0
         avail_n = 0
         blocked_n = 0
+        unknown_n = 0
+        zone_totals: Dict[str, List[int]] = {}
         for chk in self.state.current_checks:
+            reg = str(chk.get("region") or "Other")
+            zt = zone_totals.setdefault(reg, [0, 0])
+            zt[1] += 1
             st = states.get(chk["id"], {})
             if st.get("completed"):
                 done_n += 1
+                zt[0] += 1
             elif st.get("access") == "available":
                 avail_n += 1
+            elif st.get("access") == "unknown":
+                unknown_n += 1
             else:
                 blocked_n += 1
 
@@ -469,9 +752,11 @@ class TrackerPageQt(QWidget):
             "done": done_n,
             "available": avail_n,
             "blocked": blocked_n,
+            "unknown": unknown_n,
         }
         self._chips["available"].set_count(str(avail_n))
         self._chips["blocked"].set_count(str(blocked_n))
+        self._chips["unknown"].set_count(str(unknown_n))
         self._chips["done"].set_count(str(done_n))
         self._chips["all"].set_count(str(total))
 
@@ -488,7 +773,9 @@ class TrackerPageQt(QWidget):
 
             if self._filter == "available" and not (not completed and access == "available"):
                 continue
-            if self._filter == "blocked" and (completed or access == "available"):
+            if self._filter == "blocked" and (completed or access in ("available", "unknown")):
+                continue
+            if self._filter == "unknown" and (completed or access != "unknown"):
                 continue
             if self._filter == "done" and not completed:
                 continue
@@ -502,13 +789,17 @@ class TrackerPageQt(QWidget):
                 continue
 
             if region not in zone_nodes:
-                node = QTreeWidgetItem([region, "", "", ""])
+                z_done, z_tot = zone_totals.get(region, [0, 0])
+                node = QTreeWidgetItem([region, f"{z_done} / {z_tot}", "", ""])
                 node.setData(0, Qt.ItemDataRole.UserRole, region)
+                node.setIcon(0, _zone_bar_icon(z_done, z_tot))
                 self.tree.addTopLevelItem(node)
                 node.setExpanded(bool(query) or self._zone_open.get(region, False))
                 zone_nodes[region] = node
 
-            child = QTreeWidgetItem([name, STATE_LABELS.get(tag, tag), reward, kind])
+            mark = STATE_MARKS.get(tag, "")
+            state_txt = f"{mark}  {STATE_LABELS.get(tag, tag)}" if mark else STATE_LABELS.get(tag, tag)
+            child = QTreeWidgetItem([name, state_txt, reward, kind])
             child.setData(0, Qt.ItemDataRole.UserRole, ("check", cid))
             brush = QBrush(QColor(STATE_COLORS.get(tag, COLORS["text"])))
             for col in range(4):
@@ -516,13 +807,12 @@ class TrackerPageQt(QWidget):
             zone_nodes[region].addChild(child)
             shown += 1
 
-        for region, node in zone_nodes.items():
-            node.setText(0, region + "   (" + str(node.childCount()) + ")")
-
         self.summary_lbl.setText(
-            str(done_n) + " / " + str(total) + " completed · "
-            + str(avail_n) + " available · " + str(shown) + " shown (double-click to toggle manual checks)"
+            f"{done_n} / {total} completed · {avail_n} available · {shown} shown (double-click to toggle manual checks)"
         )
+        self._render_keys()
+        self._render_souls()
+        self._place_view_tabs()
         self._update_popout(states)
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, _col: int) -> None:
@@ -569,7 +859,7 @@ class TrackerPageQt(QWidget):
                 tree.addTopLevelItem(n)
                 n.setExpanded(True)
                 zones[region] = n
-            c = QTreeWidgetItem([name, "Available", kind])
+            c = QTreeWidgetItem([name, f"{STATE_MARKS['available']}  Available", kind])
             brush = QBrush(QColor(STATE_COLORS["available"]))
             for col in range(3):
                 c.setForeground(col, brush)
@@ -648,7 +938,3 @@ class TrackerPageQt(QWidget):
         active = self._hud.toggle()
         self.hud_btn.setText("Hide overlay" if active else "In-game overlay")
         self._poll_timer.setInterval(500 if active else 2000)
-        self._last_hud_sig = None
-        self._update_hud()
-        if not active:
-            self.hud_status_lbl.setText("Overlay hidden")
