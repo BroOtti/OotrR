@@ -1,8 +1,8 @@
 """Classic fixed-width vertical left sidebar matching OoT Randomizer v0.8.5 1:1."""
 from typing import Callable, Dict, List, Optional, Set
 
-from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QKeyEvent, QPainter, QPixmap, QPolygonF
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QKeyEvent, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from oot_rando.gui_qt.theme_qt import COLORS, MIDNA_DARK_SIDEBAR, NAV_ICONS, FontsQt
@@ -35,6 +35,72 @@ class TriforceMark(QWidget):
         for pts in tris:
             poly = QPolygonF([QPointF(x, y) for x, y in pts])
             painter.drawPolygon(poly)
+
+
+
+class _NavGlyph(QWidget):
+    """Vector menu icon matching upstream theme.nav_glyph 1:1 for Linux/Wayland."""
+
+    def __init__(self, key: str, color: str, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.key = key
+        self._color = QColor(color)
+        self.setFixedSize(28, 22)
+
+    def set_color(self, color: str) -> None:
+        c = QColor(color)
+        if c != self._color:
+            self._color = c
+            self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.translate(5.0, 2.0)
+        pen = QPen(self._color, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+
+        k = self.key
+        if k == "home":
+            p.drawPolygon(QPolygonF([
+                QPointF(2, 8), QPointF(9, 2), QPointF(16, 8), QPointF(16, 16), QPointF(2, 16),
+            ]))
+        elif k == "parties":
+            for y in (3.0, 8.0, 13.0):
+                p.drawRect(QRectF(3.0, y, 12.0, 3.0))
+        elif k == "newseed":
+            pen.setWidthF(1.8)
+            p.setPen(pen)
+            p.drawLine(QPointF(9, 2), QPointF(9, 16))
+            p.drawLine(QPointF(2, 9), QPointF(16, 9))
+        elif k == "tracker":
+            pen.setWidthF(1.8)
+            p.setPen(pen)
+            p.drawPolyline(QPolygonF([QPointF(2, 9), QPointF(6, 13), QPointF(15, 4)]))
+        elif k == "multiworld":
+            p.drawEllipse(QRectF(2.0, 2.0, 14.0, 14.0))
+            p.drawEllipse(QRectF(6.0, 2.0, 6.0, 14.0))
+            pen.setWidthF(1.2)
+            p.setPen(pen)
+            p.drawLine(QPointF(2, 9), QPointF(16, 9))
+        elif k == "setup":
+            p.drawEllipse(QRectF(4.0, 4.0, 10.0, 10.0))
+            p.setBrush(self._color)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QRectF(7.0, 7.0, 4.0, 4.0))
+        elif k == "spoiler":
+            p.drawEllipse(QRectF(1.0, 5.0, 16.0, 8.0))
+            p.setBrush(self._color)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawEllipse(QRectF(7.0, 7.0, 4.0, 4.0))
+        else:
+            p.drawEllipse(QRectF(2.0, 2.0, 14.0, 14.0))
+            f = QFont(self.font())
+            f.setPointSize(8)
+            f.setBold(True)
+            p.setFont(f)
+            p.drawText(QRectF(2.0, 2.0, 14.0, 14.0), Qt.AlignmentFlag.AlignCenter, "?")
 
 
 class SidebarRow(QFrame):
@@ -70,19 +136,26 @@ class SidebarRow(QFrame):
         self.bar.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
         lay.addWidget(self.bar)
 
-        self.icon_lbl = QLabel(self)
-        self.icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._nav_glyph: Optional[_NavGlyph] = None
+        self.icon_lbl: Optional[QLabel] = None
         if icon_pixmap is not None and not icon_pixmap.isNull():
+            self.icon_lbl = QLabel(self)
+            self.icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
             self.icon_lbl.setPixmap(icon_pixmap)
             self.icon_lbl.setContentsMargins(8, 7, 5, 7)
-        else:
-            glyph = NAV_ICONS.get(key, "") if fonts.has_icons else ""
-            self.icon_lbl.setText(glyph)
-            if fonts.has_icons:
-                self.icon_lbl.setFont(fonts.make(fonts.icons, 12))
-            self.icon_lbl.setFixedWidth(32 if glyph else 14)
+            lay.addWidget(self.icon_lbl)
+        elif fonts.has_icons and NAV_ICONS.get(key):
+            self.icon_lbl = QLabel(NAV_ICONS[key], self)
+            self.icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.icon_lbl.setFont(fonts.make(fonts.icons, 12))
+            self.icon_lbl.setFixedWidth(32)
             self.icon_lbl.setContentsMargins(8, 8, 4, 8)
-        lay.addWidget(self.icon_lbl)
+            lay.addWidget(self.icon_lbl)
+        else:
+            self._nav_glyph = _NavGlyph(key, COLORS["sidebar_text"], self)
+            lay.addSpacing(6)
+            lay.addWidget(self._nav_glyph, 0, Qt.AlignmentFlag.AlignVCenter)
+            lay.addSpacing(2)
 
         self.text_lbl = QLabel(text, self)
         self.text_lbl.setContentsMargins(2, 9, 4, 9)
@@ -152,7 +225,10 @@ class SidebarRow(QFrame):
         self.setStyleSheet(f"SidebarRow {{ background-color: {bg}; border: 2px solid {border}; border-radius: 5px; }}")
         self.bar.setStyleSheet(f"background-color: {bar_color}; margin-top: 5px; margin-bottom: 5px; border: none;")
         icon_fg = p["accent"] if (self._selected or self.is_action) else fg
-        self.icon_lbl.setStyleSheet(f"background: transparent; color: {icon_fg}; border: none;")
+        if self._nav_glyph is not None:
+            self._nav_glyph.set_color(icon_fg)
+        elif self.icon_lbl is not None:
+            self.icon_lbl.setStyleSheet(f"background: transparent; color: {icon_fg}; border: none;")
         self.text_lbl.setFont(font)
         self.text_lbl.setStyleSheet(f"background: transparent; color: {fg}; border: none;")
 
