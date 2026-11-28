@@ -180,6 +180,46 @@ class _LayerShellBridge:
             pass
 
 
+def _kwin_game_tokens() -> List[str]:
+    from oot_rando.pc_port import KNOWN_NAMES
+    from oot_rando.system import plain_name
+
+    tokens = {"longshot", "hookshot", "ocarina"}
+    for name in KNOWN_NAMES:
+        pn = plain_name(name)
+        if pn:
+            tokens.add(pn)
+    for exe in live_memory.emulator_exes():
+        pn = plain_name(exe)
+        if pn:
+            tokens.add(pn)
+    return sorted(tokens)
+
+
+def _win32_emulator_window_open(win: Any, emulators: Any) -> bool:
+    wanted = {str(e).lower() for e in (emulators or ()) if e}
+    if not wanted:
+        return False
+    matched = [False]
+    names: Dict[int, bool] = {}
+
+    def visit(hwnd: int, _lparam: int) -> bool:
+        if win.user32.IsWindowVisible(hwnd):
+            pid = win.pid(hwnd)
+            if pid not in names:
+                exe = win.exe(pid)
+                names[pid] = bool(exe and Path(exe).name.lower() in wanted)
+            if names[pid]:
+                rect = win.client_rect(hwnd)
+                if rect and rect[2] > 0 and rect[3] > 0:
+                    matched[0] = True
+                    return False
+        return True
+
+    win.user32.EnumWindows(win.enum_proc(visit), 0)
+    return matched[0]
+
+
 def _apply_kwin_keep_above(window_title: str, offset_x: int = 16, offset_y: int = 16) -> None:
     if not sys.platform.startswith("linux"):
         return
@@ -188,16 +228,22 @@ def _apply_kwin_keep_above(window_title: str, offset_x: int = 16, offset_y: int 
     qdbus_bin = shutil.which("qdbus6") or shutil.which("qdbus")
     if not qdbus_bin:
         return
+    tokens_json = json.dumps(_kwin_game_tokens())
     js = (
         "var wins = workspace.windowList ? workspace.windowList() : workspace.clientList();"
+        "var tokens = " + tokens_json + ";"
         "var hud = null, game = null;"
         "for (var i = 0; i < wins.length; ++i) {"
         "  var w = wins[i];"
         "  var cap = String(w.caption || '');"
+        "  var capLow = cap.toLowerCase();"
         "  var cls = String(w.resourceClass || '').toLowerCase();"
         "  var rname = String(w.resourceName || '').toLowerCase();"
-        "  if (cap.indexOf(" + json.dumps(window_title) + ") !== -1) { hud = w; }"
-        "  if (cls.indexOf('longshot') !== -1 || rname.indexOf('longshot') !== -1 || cap.toLowerCase().indexOf('longshot') !== -1 || cap.toLowerCase().indexOf('ocarina') !== -1) { game = w; }"
+        "  if (cap.indexOf(" + json.dumps(window_title) + ") !== -1) { hud = w; continue; }"
+        "  for (var t = 0; t < tokens.length; ++t) {"
+        "    var tok = tokens[t];"
+        "    if (cls.indexOf(tok) !== -1 || rname.indexOf(tok) !== -1 || capLow.indexOf(tok) !== -1) { game = w; break; }"
+        "  }"
         "}"
         "if (hud) {"
         "  hud.keepAbove = true;"
@@ -734,7 +780,7 @@ class QtGameHud(QWidget):
         hdr.addWidget(self.keys_btn)
 
         self.mode_btn = QPushButton("Pin", self.panel)
-        self.mode_btn.setToolTip("Toggle Pin (always visible) vs Auto (only visible while Longshot is running)")
+        self.mode_btn.setToolTip("Toggle Pin (always visible) vs Auto (only visible while the game or emulator is running)")
         self.mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mode_btn.clicked.connect(self._toggle_auto_mode)
         hdr.addWidget(self.mode_btn)
@@ -829,16 +875,24 @@ class QtGameHud(QWidget):
             return False
 
     def _game_running_now(self) -> bool:
+        tracker = getattr(self.state, "tracker", None) if self.state is not None else None
+        if tracker is not None and getattr(tracker, "live_connected", False):
+            return True
         if sys.platform.startswith("linux"):
             try:
-                return bool(live_memory.linux_port_pids())
+                own = os.getpid()
+                if live_memory.linux_port_pids(own=own):
+                    return True
+                return bool(live_memory.linux_emulator_pids(live_memory.emulator_exes(), own=own))
             except Exception:
                 return False
         if os.name == "nt":
             try:
                 win = game_overlay._Win32()
                 hwnd, _pid = win.find_game()
-                return bool(hwnd)
+                if hwnd:
+                    return True
+                return _win32_emulator_window_open(win, live_memory.emulator_exes())
             except Exception:
                 return False
         return False
@@ -1110,7 +1164,7 @@ class QtGameHud(QWidget):
         if self.auto_follow_game and not game_up:
             if self.isVisible():
                 self.hide()
-            self.status = "Overlay waiting for Longshot / Hookshot to start (click Pin to keep visible)"
+            self.status = "Overlay waiting for the game or emulator to start (click Pin to keep visible)"
             return
 
         if not self.isVisible():

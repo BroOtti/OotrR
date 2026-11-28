@@ -562,11 +562,12 @@ class TrackerPageQt(QWidget):
         try:
             _manifest, catalog = read_artifact(self.state.artifact)
             self.state.current_checks = list(catalog.get("checks") or [])
+            live = live_memory.LiveGameData() if live_memory.supported() else None
             session = TrackerSession(
                 self.state.artifact,
                 self.state.slot or "My game",
-                save_path=self.state.save_path or None,
-                live=live_memory.LiveGameData(),
+                save_path=self.state.save_path or "",
+                live=live,
                 manual_directory=manual_directory,
             )
             self.state.tracker = session
@@ -583,8 +584,9 @@ class TrackerPageQt(QWidget):
             return
         if self.state.auto_save:
             self.state.follow_newest_save()
-            if self.state.save_path and str(self.state.tracker.save_path or "") != self.state.save_path:
-                self.state.tracker.save_path = Path(self.state.save_path)
+        cur_save = self.state.save_path or ""
+        if str(self.state.tracker.save_path or "") != cur_save:
+            self.state.tracker.save_path = Path(cur_save) if cur_save else ""
         self.refresh_tracker()
 
     def refresh_tracker(self) -> None:

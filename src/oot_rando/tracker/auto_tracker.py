@@ -607,7 +607,7 @@ class TrackerSession:
         self.manifest, catalogue = read_artifact(directory)
         self.seed_id, self.slot = self.manifest['seed_id'], slot
         self.checks = catalogue['checks']
-        self.save_path = str(save_path)
+        self.save_path = '' if save_path is None else str(save_path)
         self.manual = ManualTracker(manual_directory if manual_directory is not None else state_dir() / 'tracker',
                                     self.seed_id, slot, [c['id'] for c in self.checks])
         self.metadata = None
@@ -955,10 +955,19 @@ class TrackerSession:
                     token = ("live-only", snapshot["sha256"], live_digest)
                 resolved_path = ""
             else:
-                snapshot = load_snapshot(path)
+                missing_disk_save = False
+                try:
+                    snapshot = load_snapshot(path)
+                except FileNotFoundError:
+                    if self.live is None:
+                        raise
+                    snapshot = {'bool': {}}
+                    missing_disk_save = True
                 if not marker or snapshot['bool'].get(int(marker)) is not True:
                     live_snap, live_digest = self._live_only_snapshot(marker)
                     if live_snap is None:
+                        if missing_disk_save:
+                            raise FileNotFoundError(path)
                         with self._lock:
                             self._link = 'other'
                         return self._failure('This save is not linked to this seed. Start a new game with this seed.', reset=True)

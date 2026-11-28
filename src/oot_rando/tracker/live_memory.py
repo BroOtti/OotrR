@@ -773,14 +773,14 @@ class LiveGameData:
                 manager, INT_MGR_OFFSET, INT_ENTRY_SIZE, INT_VAL_OFFSET, signed=True, probe=INT_PROBE
             )
             digest.update(raw_ints)
-        except LiveUnavailable as error:
+        except (LiveUnavailable, OverflowError) as error:
             snapshot['int_status'] = str(error)
         try:
             snapshot['enum'], raw_enums = self._scalar_table(
                 manager, ENUM_MGR_OFFSET, ENUM_ENTRY_SIZE, ENUM_VAL_OFFSET, signed=False, probe=ENUM_PROBE
             )
             digest.update(raw_enums)
-        except LiveUnavailable as error:
+        except (LiveUnavailable, OverflowError) as error:
             snapshot['enum_status'] = str(error)
         snapshot['sha256'] = digest.hexdigest()
         return snapshot
