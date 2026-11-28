@@ -1,4 +1,5 @@
 """Regression tests for 3-channel Longshot updates, party migration, 3-tier dedupe, and 7-Zip fallbacks."""
+import _src_path  # noqa: F401  (src on sys.path)
 import json
 import os
 import tempfile

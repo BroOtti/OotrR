@@ -1,4 +1,7 @@
 """Regression tests for Midna's Devotion UI helper logic (themes, preflight rows, mod file labels)."""
+import _src_path  # noqa: F401  (src on sys.path)
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import unittest
 
 

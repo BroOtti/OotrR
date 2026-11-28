@@ -1,4 +1,5 @@
 """Regression tests for Midna's Devotion core modules (config, formats, merger, preflight)."""
+import _src_path  # noqa: F401  (src on sys.path)
 import json
 import os
 import struct

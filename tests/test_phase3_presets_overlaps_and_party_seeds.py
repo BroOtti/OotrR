@@ -1,4 +1,7 @@
 # Unit tests for Midna loadout presets, overlap breakdown, and party titles in seed labels.
+import _src_path  # noqa: F401  (src on sys.path)
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import json
 import tempfile
 import unittest

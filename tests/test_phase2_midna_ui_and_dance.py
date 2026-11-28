@@ -1,4 +1,7 @@
 """Tests for Phase 2 Midna dance states, embedded party banner queuing, and quick folder targets."""
+import _src_path  # noqa: F401  (src on sys.path)
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import unittest
 from types import SimpleNamespace
 from unittest import mock

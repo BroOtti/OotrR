@@ -1,4 +1,7 @@
 """Tests for Longshot pull request channel, per-party Merged_Zelda_Rando archive, and party health/preflight."""
+import _src_path  # noqa: F401  (src on sys.path)
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import hashlib
 import json
 import shutil

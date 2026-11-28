@@ -1,3 +1,4 @@
+import _src_path  # noqa: F401  (src on sys.path)
 import os
 import unittest
 from collections import Counter

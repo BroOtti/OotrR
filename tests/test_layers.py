@@ -18,6 +18,8 @@ dodge a cycle is still a dependency). Layers, lowest first:
 A new upward import is a design error: move the shared code down instead
 (names of the game go to ``catalog``).
 """
+import os
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import _src_path  # noqa: F401
 import ast
 from pathlib import Path
