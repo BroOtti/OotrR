@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
-from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QPushButton, QSlider, QVBoxLayout, QWidget
 
 from oot_rando.gui.party_save_card import _icon_search_dirs
 from oot_rando.gui_qt.state import QtAppState
@@ -247,6 +247,9 @@ class _HudCanvas(QWidget):
         self.model: Dict[str, Any] = game_overlay.overlay_model({}, set(), set(), [], {})
         self.scale_factor: float = 1.0
         self.search_dirs: List[Path] = [Path(d) for d in _icon_search_dirs(state_dir() / "icons")]
+        self.show_songs: bool = True
+        self.show_keys: bool = True
+        self.bg_opacity: int = 0
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._recompute_size()
 
@@ -256,6 +259,18 @@ class _HudCanvas(QWidget):
         self.search_dirs = search_dirs
         self._recompute_size()
         self.update()
+
+    def set_sections(self, show_songs: bool, show_keys: bool) -> None:
+        self.show_songs = bool(show_songs)
+        self.show_keys = bool(show_keys)
+        self._recompute_size()
+        self.update()
+
+    def set_bg_opacity(self, pct: int) -> None:
+        val = max(0, min(90, int(pct)))
+        if val != self.bg_opacity:
+            self.bg_opacity = val
+            self.update()
 
     def _metrics(self) -> Tuple[int, int, int, int]:
         s = self.scale_factor
@@ -269,8 +284,8 @@ class _HudCanvas(QWidget):
         cell, gap, pad, line = self._metrics()
         s = self.scale_factor
         cells = self.model.get("cells") or []
-        songs = self.model.get("songs") or []
-        keys = self.model.get("keys") or []
+        songs = (self.model.get("songs") or []) if self.show_songs else []
+        keys = (self.model.get("keys") or []) if self.show_keys else []
         cols = max([len(row) for row in cells] + [len(keys)] + [9])
         w = 2 * pad + cols * cell + max(0, cols - 1) * gap
         rows = len(cells)
@@ -311,6 +326,14 @@ class _HudCanvas(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+
+        if self.bg_opacity > 0:
+            bg_alpha = int(round(self.bg_opacity * 2.55))
+            bd_alpha = min(130, int(round(self.bg_opacity * 1.6)))
+            rad = max(4.0, 7.0 * self.scale_factor)
+            p.setBrush(QColor(12, 22, 18, bg_alpha))
+            p.setPen(QPen(QColor(217, 177, 59, bd_alpha), 1.0))
+            p.drawRoundedRect(QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0), rad, rad)
 
         text_c = QColor(getattr(game_overlay, "TEXT", "#f5f5f5"))
         shadow_c = QColor(getattr(game_overlay, "SHADOW", "#101010"))
@@ -406,7 +429,7 @@ class _HudCanvas(QWidget):
             y += cell + gap
 
         # Floating borderless songs row (preserves song tracking in Mozencaz style)
-        songs = self.model.get("songs") or []
+        songs = (self.model.get("songs") or []) if self.show_songs else []
         if songs:
             flat_songs = [sg for srow in songs for sg in srow]
             split_at = len(songs[0]) if len(songs) > 1 else -1
@@ -440,7 +463,7 @@ class _HudCanvas(QWidget):
             y += scell + gap
 
         # Dungeon keys row: abbr top-left, boss key icon top-right, small key count bottom-center
-        keys = self.model.get("keys") or []
+        keys = (self.model.get("keys") or []) if self.show_keys else []
         if keys:
             x = pad
             bk_sz = max(10, int(round(13 * s)))
@@ -509,6 +532,52 @@ class _HudCanvas(QWidget):
         self._draw_outlined_text(
             p, QRectF(gs_x, y, w * 0.45, line), str(skulls),
             QColor("#e6c253") if skulls > 0 else missing_c, shadow_c, bold_font,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        )
+
+        # Heart Pieces (x/4) centered between Gold Skulltulas and Rupees
+        hp = max(0, int(self.model.get("heart_pieces") or 0)) % 4
+        hp_txt = f"{hp}/4"
+        p.setFont(bold_font)
+        hp_tw = p.fontMetrics().horizontalAdvance(hp_txt)
+        hp_ico = float(stat_ico)
+        hp_gap = max(3.0, 3.0 * s)
+        hp_total_w = hp_ico + hp_gap + hp_tw
+        hp_x = (w - hp_total_w) / 2.0
+        hp_y = y + (line - hp_ico) / 2.0
+
+        hp_path = QPainterPath()
+        cx_h = hp_x + hp_ico * 0.5
+        hp_path.moveTo(cx_h, hp_y + hp_ico * 0.92)
+        hp_path.cubicTo(hp_x + hp_ico * 0.02, hp_y + hp_ico * 0.58, hp_x, hp_y + hp_ico * 0.14, hp_x + hp_ico * 0.28, hp_y + hp_ico * 0.08)
+        hp_path.cubicTo(hp_x + hp_ico * 0.42, hp_y + hp_ico * 0.05, cx_h, hp_y + hp_ico * 0.22, cx_h, hp_y + hp_ico * 0.28)
+        hp_path.cubicTo(cx_h, hp_y + hp_ico * 0.22, hp_x + hp_ico * 0.58, hp_y + hp_ico * 0.05, hp_x + hp_ico * 0.72, hp_y + hp_ico * 0.08)
+        hp_path.cubicTo(hp_x + hp_ico, hp_y + hp_ico * 0.14, hp_x + hp_ico * 0.98, hp_y + hp_ico * 0.58, cx_h, hp_y + hp_ico * 0.92)
+        hp_path.closeSubpath()
+
+        p.save()
+        p.setClipPath(hp_path)
+        p.fillRect(QRectF(hp_x, hp_y, hp_ico, hp_ico), QColor(52, 58, 64, 195))
+        half_h = hp_ico * 0.5
+        quads = (
+            QRectF(hp_x + half_h, hp_y, half_h + 1.0, half_h),
+            QRectF(hp_x + half_h, hp_y + half_h, half_h + 1.0, half_h + 1.0),
+            QRectF(hp_x, hp_y + half_h, half_h, half_h + 1.0),
+            QRectF(hp_x, hp_y, half_h, half_h),
+        )
+        for q_idx in range(hp):
+            p.fillRect(quads[q_idx], QColor("#e8566a"))
+        p.setPen(QPen(QColor(16, 16, 16, 180), max(0.8, 0.9 * s)))
+        p.drawLine(QPointF(cx_h, hp_y), QPointF(cx_h, hp_y + hp_ico))
+        p.drawLine(QPointF(hp_x, hp_y + half_h), QPointF(hp_x + hp_ico, hp_y + half_h))
+        p.restore()
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(QColor("#f5d6db") if hp > 0 else missing_c, max(1.0, 1.1 * s)))
+        p.drawPath(hp_path)
+
+        self._draw_outlined_text(
+            p, QRectF(hp_x + hp_ico + hp_gap, y, hp_tw + 6.0, line), hp_txt,
+            QColor("#f2798a") if hp > 0 else missing_c, shadow_c, bold_font,
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
         )
 
@@ -592,6 +661,10 @@ class QtGameHud(QWidget):
             "QPushButton { color: #f4eedc; background: rgba(255, 255, 255, 18); "
             "border: 1px solid rgba(217, 177, 59, 80); border-radius: 4px; font-size: 8pt; font-weight: 700; padding: 1px 5px; }"
             "QPushButton:hover { background: rgba(217, 177, 59, 90); color: #ffffff; }"
+            "QPushButton:checked { background: rgba(162, 226, 184, 55); color: #a2e2b8; border-color: rgba(162, 226, 184, 150); }"
+            "QSlider::groove:horizontal { height: 4px; background: rgba(255, 255, 255, 45); border-radius: 2px; }"
+            "QSlider::sub-page:horizontal { background: #d9b13b; border-radius: 2px; }"
+            "QSlider::handle:horizontal { width: 10px; height: 10px; margin: -3px 0; border-radius: 5px; background: #f4eedc; border: 1px solid #d9b13b; }"
         )
         outer.addWidget(self.panel)
 
@@ -637,6 +710,30 @@ class QtGameHud(QWidget):
         hdr.addWidget(self.rupee_val_lbl)
 
         hdr.addStretch(1)
+
+        self.opacity_slider = QSlider(Qt.Orientation.Horizontal, self.panel)
+        self.opacity_slider.setRange(0, 90)
+        self.opacity_slider.setSingleStep(5)
+        self.opacity_slider.setPageStep(10)
+        self.opacity_slider.setFixedWidth(48)
+        self.opacity_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.opacity_slider.setToolTip("Overlay background opacity (0% = fully transparent)")
+        self.opacity_slider.valueChanged.connect(self._on_opacity_changed)
+        hdr.addWidget(self.opacity_slider)
+
+        self.songs_btn = QPushButton("Songs", self.panel)
+        self.songs_btn.setCheckable(True)
+        self.songs_btn.setToolTip("Show or hide the Songs row on the overlay")
+        self.songs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.songs_btn.toggled.connect(self._on_songs_toggled)
+        hdr.addWidget(self.songs_btn)
+
+        self.keys_btn = QPushButton("Keys", self.panel)
+        self.keys_btn.setCheckable(True)
+        self.keys_btn.setToolTip("Show or hide the Dungeon Keys row on the overlay")
+        self.keys_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.keys_btn.toggled.connect(self._on_keys_toggled)
+        hdr.addWidget(self.keys_btn)
 
         self.mode_btn = QPushButton("Pin", self.panel)
         self.mode_btn.setToolTip("Toggle Pin (always visible) vs Auto (only visible while Longshot is running)")
@@ -689,7 +786,10 @@ class QtGameHud(QWidget):
         self.gs_val_lbl.hide()
         self.rupee_icon_lbl.hide()
         self.rupee_val_lbl.hide()
-        self._hover_controls = [self.live_dot, self.mode_btn, self.mon_btn, self.corner_btn, minus_btn, plus_btn, close_btn]
+        self._hover_controls = [self.live_dot, self.opacity_slider, self.songs_btn, self.keys_btn, self.mode_btn, self.mon_btn, self.corner_btn, minus_btn, plus_btn, close_btn]
+        if self.state is not None and hasattr(self.state, "hud_sections_changed"):
+            self.state.hud_sections_changed.connect(self._sync_sections_from_state)
+        self._sync_sections_from_state()
         self._set_controls_hovered(False)
 
     def _load_prefs(self) -> None:
@@ -750,6 +850,44 @@ class QtGameHud(QWidget):
         self._sync_mode_btn()
         self._save_prefs()
         self._sync_visibility()
+
+    def _on_songs_toggled(self, checked: bool) -> None:
+        if self.state is not None and hasattr(self.state, "set_hud_show_songs"):
+            self.state.set_hud_show_songs(checked)
+        else:
+            self.canvas.set_sections(checked, self.canvas.show_keys)
+            self.adjustSize()
+
+    def _on_keys_toggled(self, checked: bool) -> None:
+        if self.state is not None and hasattr(self.state, "set_hud_show_keys"):
+            self.state.set_hud_show_keys(checked)
+        else:
+            self.canvas.set_sections(self.canvas.show_songs, checked)
+            self.adjustSize()
+
+    def _on_opacity_changed(self, value: int) -> None:
+        if self.state is not None and hasattr(self.state, "set_hud_bg_opacity"):
+            self.state.set_hud_bg_opacity(value)
+        else:
+            self.canvas.set_bg_opacity(value)
+
+    def _sync_sections_from_state(self) -> None:
+        show_songs = bool(getattr(self.state, "hud_show_songs", True))
+        show_keys = bool(getattr(self.state, "hud_show_keys", True))
+        for btn, val in ((self.songs_btn, show_songs), (self.keys_btn, show_keys)):
+            btn.blockSignals(True)
+            btn.setChecked(val)
+            btn.blockSignals(False)
+        self.canvas.set_sections(show_songs, show_keys)
+        bg_op = max(0, min(90, int(getattr(self.state, "hud_bg_opacity", 0) or 0))) if self.state is not None else self.canvas.bg_opacity
+        self.opacity_slider.blockSignals(True)
+        self.opacity_slider.setValue(bg_op)
+        self.opacity_slider.blockSignals(False)
+        self.canvas.set_bg_opacity(bg_op)
+        self.adjustSize()
+        if self.isVisible() and self._is_wayland():
+            self._ls_applied_pos = None
+            self._apply_wayland_layer_shell()
 
     def _sync_mode_btn(self) -> None:
         self.mode_btn.setText("Auto" if self.auto_follow_game else "Pin")
@@ -866,7 +1004,7 @@ class QtGameHud(QWidget):
             app.screenRemoved.connect(self._on_screens_changed)
         screens = QGuiApplication.screens() if app is not None else []
         if hasattr(self, "mon_btn"):
-            self.mon_btn.setVisible(len(screens) > 1)
+            self.mon_btn.setVisible(bool(getattr(self, "_controls_hovered", False)) and len(screens) > 1)
             cur = getattr(self, "_bound_screen", None) or self._resolve_target_screen()
             if cur is not None and screens:
                 try:
@@ -1078,11 +1216,15 @@ class QtGameHud(QWidget):
 
 
     def _set_controls_hovered(self, hovered: bool) -> None:
+        from PySide6.QtGui import QGuiApplication
+        self._controls_hovered = bool(hovered)
         self._ctrl_bar.setProperty("idle", "false" if hovered else "true")
         self._ctrl_bar.style().unpolish(self._ctrl_bar)
         self._ctrl_bar.style().polish(self._ctrl_bar)
+        app = QGuiApplication.instance()
+        multi = len(QGuiApplication.screens()) > 1 if app is not None else False
         for w in self._hover_controls:
-            w.setVisible(hovered)
+            w.setVisible(hovered and multi if w is self.mon_btn else hovered)
 
     def enterEvent(self, event) -> None:
         self._set_controls_hovered(True)

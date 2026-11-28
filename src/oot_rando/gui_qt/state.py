@@ -94,6 +94,7 @@ class QtAppState(QObject):
     status_changed = Signal(str)
     busy_changed = Signal(bool)
     turbo_toggled = Signal(bool)
+    hud_sections_changed = Signal()
 
     def __init__(self, parent: Optional[QObject] = None) -> None:
         super().__init__(parent)
@@ -102,6 +103,9 @@ class QtAppState(QObject):
         self.nup: str = str(self.app_state.get("game_file") or self.app_state.get("nup") or "")
         self.mods: str = str(self.app_state.get("mods_dir") or self.app_state.get("mods") or "")
         self.auto_save: bool = self.app_state.get("auto_save", True) is not False
+        self.hud_show_songs: bool = self.app_state.get("hud_show_songs", True) is not False
+        self.hud_show_keys: bool = self.app_state.get("hud_show_keys", True) is not False
+        self.hud_bg_opacity: int = max(0, min(90, int(self.app_state.get("hud_bg_opacity", 0) or 0)))
         self.save_path: str = str(self.app_state.get("save_path") or "") if not self.auto_save else ""
         self.slot: str = str(self.app_state.get("slot") or "My game")
         self.extra_emulators: str = str(self.app_state.get("extra_emulators") or "")
@@ -272,6 +276,30 @@ class QtAppState(QObject):
     def set_experimental_updates(self, enabled: bool) -> None:
         self.experimental_updates = bool(enabled)
         self.write_app_state(experimental_updates=self.experimental_updates)
+
+    def set_hud_show_songs(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if val == self.hud_show_songs:
+            return
+        self.hud_show_songs = val
+        self.write_app_state(hud_show_songs=self.hud_show_songs)
+        self.hud_sections_changed.emit()
+
+    def set_hud_show_keys(self, enabled: bool) -> None:
+        val = bool(enabled)
+        if val == self.hud_show_keys:
+            return
+        self.hud_show_keys = val
+        self.write_app_state(hud_show_keys=self.hud_show_keys)
+        self.hud_sections_changed.emit()
+
+    def set_hud_bg_opacity(self, pct: int) -> None:
+        val = max(0, min(90, int(pct)))
+        if val == self.hud_bg_opacity:
+            return
+        self.hud_bg_opacity = val
+        self.write_app_state(hud_bg_opacity=self.hud_bg_opacity)
+        self.hud_sections_changed.emit()
         self.state_changed.emit()
 
     def _find_newest_save_path(self) -> Optional[Path]:

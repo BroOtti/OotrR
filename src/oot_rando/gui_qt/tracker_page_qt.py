@@ -6,12 +6,14 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QKeyEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
+    QSlider,
     QStackedWidget,
     QTreeWidget,
     QTreeWidgetItem,
@@ -378,11 +380,60 @@ class TrackerPageQt(QWidget):
         col_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         col_btn.clicked.connect(lambda: self._set_all_expanded(False))
         foot.addWidget(col_btn)
+
+        sec_lbl = QLabel("Overlay:", card)
+        sec_lbl.setObjectName("SmallLabel")
+        foot.addWidget(sec_lbl)
+
+        self.hud_songs_cb = QCheckBox("Songs", card)
+        self.hud_songs_cb.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hud_songs_cb.setToolTip("Show or hide the Songs row on the in-game overlay")
+        self.hud_songs_cb.toggled.connect(self.state.set_hud_show_songs)
+        foot.addWidget(self.hud_songs_cb)
+
+        self.hud_keys_cb = QCheckBox("Keys", card)
+        self.hud_keys_cb.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hud_keys_cb.setToolTip("Show or hide the Dungeon Keys row on the in-game overlay")
+        self.hud_keys_cb.toggled.connect(self.state.set_hud_show_keys)
+        foot.addWidget(self.hud_keys_cb)
+
+        bg_lbl = QLabel("Bg:", card)
+        bg_lbl.setObjectName("SmallLabel")
+        foot.addWidget(bg_lbl)
+
+        self.hud_opacity_slider = QSlider(Qt.Orientation.Horizontal, card)
+        self.hud_opacity_slider.setRange(0, 90)
+        self.hud_opacity_slider.setSingleStep(5)
+        self.hud_opacity_slider.setPageStep(10)
+        self.hud_opacity_slider.setFixedWidth(72)
+        self.hud_opacity_slider.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hud_opacity_slider.setToolTip("In-game overlay background opacity (0% = fully transparent)")
+        self.hud_opacity_slider.valueChanged.connect(self.state.set_hud_bg_opacity)
+        foot.addWidget(self.hud_opacity_slider)
+
+        self.hud_opacity_lbl = QLabel("0%", card)
+        self.hud_opacity_lbl.setObjectName("SmallLabel")
+        self.hud_opacity_lbl.setFixedWidth(30)
+        foot.addWidget(self.hud_opacity_lbl)
+
+        self.state.hud_sections_changed.connect(self._sync_hud_section_cbs)
+        self._sync_hud_section_cbs()
         c_lay.addLayout(foot)
 
+        status_row = QHBoxLayout()
+        status_row.setContentsMargins(0, 0, 0, 0)
         self.hud_status_lbl = QLabel("", card)
         self.hud_status_lbl.setObjectName("SmallLabel")
-        c_lay.addWidget(self.hud_status_lbl)
+        status_row.addWidget(self.hud_status_lbl, 1)
+        self.hud_dot_legend_lbl = QLabel(
+            "Overlay dot: <span style='color:#5ce08e;'>●</span> Green = live RAM (instant) "
+            "· <span style='color:#e0b84c;'>●</span> Yellow = save file (updates on save)",
+            card,
+        )
+        self.hud_dot_legend_lbl.setObjectName("SmallLabel")
+        self.hud_dot_legend_lbl.setTextFormat(Qt.TextFormat.RichText)
+        status_row.addWidget(self.hud_dot_legend_lbl)
+        c_lay.addLayout(status_row)
 
         lay.addWidget(card, 1)
 
@@ -396,6 +447,20 @@ class TrackerPageQt(QWidget):
         self._poll_timer.start()
 
         self.set_filter("all")
+
+    def _sync_hud_section_cbs(self) -> None:
+        for cb, val in (
+            (self.hud_songs_cb, bool(getattr(self.state, "hud_show_songs", True))),
+            (self.hud_keys_cb, bool(getattr(self.state, "hud_show_keys", True))),
+        ):
+            cb.blockSignals(True)
+            cb.setChecked(val)
+            cb.blockSignals(False)
+        bg_op = max(0, min(90, int(getattr(self.state, "hud_bg_opacity", 0) or 0)))
+        self.hud_opacity_slider.blockSignals(True)
+        self.hud_opacity_slider.setValue(bg_op)
+        self.hud_opacity_slider.blockSignals(False)
+        self.hud_opacity_lbl.setText(f"{bg_op}%")
 
     def set_filter(self, key: str) -> None:
         if key in ("keys", "souls"):
@@ -501,6 +566,7 @@ class TrackerPageQt(QWidget):
                 self.state.artifact,
                 self.state.slot or "My game",
                 save_path=self.state.save_path or None,
+                live=live_memory.LiveGameData(),
                 manual_directory=manual_directory,
             )
             self.state.tracker = session

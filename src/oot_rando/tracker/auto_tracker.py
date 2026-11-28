@@ -318,6 +318,15 @@ def resolve_snapshot_inventory(
     max_life_raw = int(ints_map.get(MAX_LIFE_INT_HASH, 0) or 0) if isinstance(ints_map, dict) else 0
     life_hearts = (max_life_raw // 4) if max_life_raw >= 12 else 0
     counts["Hearts"] = max(check_hearts, life_hearts)
+    if isinstance(ints_map, dict) and HEART_PIECE_INT_HASH in ints_map:
+        try:
+            hp_rem = max(0, int(ints_map[HEART_PIECE_INT_HASH])) % 4
+        except (TypeError, ValueError):
+            hp_rem = 0
+        counts["Heart Pieces"] = hp_rem
+        known.add("Heart Pieces")
+    else:
+        counts["Heart Pieces"] = max(0, int(counts.get("Piece of Heart", 0) or 0)) % 4
     rupee_val = snapshot_rupees(snapshot)
     if rupee_val is not None:
         counts["Rupees"] = rupee_val
@@ -682,6 +691,7 @@ class TrackerSession:
         with self._lock:
             counts, known = self._inventory
             tracked = {rule['item'] for rule in (self.metadata or {}).get('inventory', [])}
+            tracked |= (set(known) & set(POUCH_ITEM_INT_LEVELS.keys()))
             return dict(counts), set(known), tracked
 
     def keys(self):
