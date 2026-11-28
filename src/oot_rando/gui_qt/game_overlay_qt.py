@@ -56,8 +56,8 @@ def _resolve_hud_icon(token: Optional[str], search_dirs: List[Path], size: int, 
     pm = pm.scaled(size, size, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
     if not owned:
         img = pm.toImage().convertToFormat(QImage.Format.Format_ARGB32)
-        lum_scale = 0.44 if ghost_unowned else 0.62
-        alpha_scale = 0.22 if ghost_unowned else 0.34
+        lum_scale = 0.72 if ghost_unowned else 0.80
+        alpha_scale = 0.42 if ghost_unowned else 0.50
         for y in range(img.height()):
             for x in range(img.width()):
                 col = img.pixelColor(x, y)
@@ -240,6 +240,8 @@ def _apply_kwin_keep_above(window_title: str, offset_x: int = 16, offset_y: int 
 
 
 class _HudCanvas(QWidget):
+    """Mozencaz v0.8.5 borderless HUD renderer with outlined text and floating icons."""
+
     def __init__(self, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.model: Dict[str, Any] = game_overlay.overlay_model({}, set(), set(), [], {})
@@ -255,212 +257,290 @@ class _HudCanvas(QWidget):
         self._recompute_size()
         self.update()
 
-    def _recompute_size(self) -> None:
+    def _metrics(self) -> Tuple[int, int, int, int]:
         s = self.scale_factor
-        cell = int(round(32 * s))
-        gap = max(2, int(round(4 * s)))
-        cols = 9
-        rows = len(self.model.get("cells") or []) or 4
+        cell = max(16, int(round(26 * s)))
+        gap = max(2, int(round(2 * s)))
+        pad = max(2, int(round(3 * s)))
+        line = max(12, int(round(15 * s)))
+        return cell, gap, pad, line
+
+    def _recompute_size(self) -> None:
+        cell, gap, pad, line = self._metrics()
+        s = self.scale_factor
+        cells = self.model.get("cells") or []
         songs = self.model.get("songs") or []
         keys = self.model.get("keys") or []
-        w = cols * cell + (cols - 1) * gap + int(round(12 * s))
-        h = rows * cell + (rows - 1) * gap + int(round(8 * s))
+        cols = max([len(row) for row in cells] + [len(keys)] + [9])
+        w = 2 * pad + cols * cell + max(0, cols - 1) * gap
+        rows = len(cells)
+        h = 2 * pad + rows * (cell + gap)
         if songs:
-            ox = int(round(6 * s))
-            avail_w = w - 2 * ox
             flat_songs = [sg for srow in songs for sg in srow]
             n_songs = max(1, len(flat_songs))
-            sgap = max(2, int(round(2.5 * s)))
-            ggap = max(5, int(round(7 * s))) if len(songs) > 1 and len(songs[0]) < n_songs else sgap
+            avail_w = w - 2 * pad
+            sgap = max(2, int(round(2 * s)))
+            ggap = max(4, int(round(6 * s))) if len(songs) > 1 and len(songs[0]) < n_songs else sgap
             total_gaps = max(0, n_songs - 1) * sgap + (ggap - sgap if len(songs) > 1 else 0)
-            scell = max(18, int((avail_w - total_gaps) // n_songs))
-            h += int(round(7 * s)) + scell
+            scell = max(14, int((avail_w - total_gaps) // n_songs))
+            h += scell + gap + max(2, int(round(2 * s)))
         if keys:
-            k_rows = (len(keys) + 7) // 8
-            kh = int(round(28 * s))
-            h += int(round(7 * s)) + k_rows * kh + max(0, k_rows - 1) * gap
-        self.setFixedSize(max(180, w), max(110, h))
+            h += cell + gap
+        text_lines = 2 + bool(self.model.get("souls"))  # GS/Rupees + optional Souls + Checks
+        h += max(3, int(round(4 * s))) + text_lines * line
+        self.setFixedSize(max(160, w), max(90, h))
+
+    @staticmethod
+    def _draw_outlined_text(
+        p: QPainter,
+        rect: QRectF,
+        text: str,
+        color: QColor,
+        shadow: QColor,
+        font: QFont,
+        flags: Qt.AlignmentFlag,
+    ) -> None:
+        p.setFont(font)
+        p.setPen(shadow)
+        for ox, oy in ((-1, 0), (1, 0), (0, -1), (0, 1), (1, 1)):
+            p.drawText(rect.translated(ox, oy), flags, text)
+        p.setPen(color)
+        p.drawText(rect, flags, text)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
-        s = self.scale_factor
-        cell = int(round(32 * s))
-        gap = max(2, int(round(4 * s)))
-        icon_px = max(16, int(round(24 * s)))
-        ox = int(round(6 * s))
-        oy = int(round(4 * s))
-        avail_w = self.width() - 2 * ox
+        text_c = QColor(getattr(game_overlay, "TEXT", "#f5f5f5"))
+        shadow_c = QColor(getattr(game_overlay, "SHADOW", "#101010"))
+        accent_c = QColor(getattr(game_overlay, "ACCENT", "#f0c850"))
+        missing_c = QColor(getattr(game_overlay, "MISSING_FG", "#9aa4ad"))
+        unknown_c = QColor(getattr(game_overlay, "UNKNOWN_FG", "#6e7780"))
+        boss_icon_name = getattr(game_overlay, "BOSS_KEY_ICON", "Item_Dungeon_BossKey")
 
-        badge_font = QFont()
-        badge_font.setPointSizeF(max(6.5, 7.5 * s))
-        badge_font.setBold(True)
+        cell, gap, pad, line = self._metrics()
+        s = self.scale_factor
+        w = self.width()
 
         abbr_font = QFont()
-        abbr_font.setPointSizeF(max(6.5, 7.5 * s))
+        abbr_font.setPointSizeF(max(6.5, 8.0 * s))
         abbr_font.setBold(True)
 
-        key_lbl_font = QFont()
-        key_lbl_font.setPointSizeF(max(6.0, 6.8 * s))
-        key_lbl_font.setBold(True)
+        level_font = QFont()
+        level_font.setPointSizeF(max(6.0, 7.2 * s))
+        level_font.setBold(True)
 
-        key_cnt_font = QFont()
-        key_cnt_font.setPointSizeF(max(6.0, 7.0 * s))
-        key_cnt_font.setBold(True)
+        small_font = QFont()
+        small_font.setPointSizeF(max(5.8, 6.6 * s))
+        small_font.setBold(True)
 
+        bold_font = QFont()
+        bold_font.setPointSizeF(max(7.5, 9.0 * s))
+        bold_font.setBold(True)
+
+        y = pad
         cells = self.model.get("cells") or []
-        for r_idx, row in enumerate(cells):
-            y = oy + r_idx * (cell + gap)
-            for c_idx, item in enumerate(row):
-                x = ox + c_idx * (cell + gap)
-                owned = item.get("state") == "owned"
-                col_hex = str(item.get("colour") or "#7da6d8")
-                shape = item.get("shape")
+        for row in cells:
+            x = pad
+            for entry in row:
+                state = str(entry.get("state") or "missing")
+                owned = state == "owned"
+                col_hex = str(entry.get("colour") or "#7da6d8")
+                shape = entry.get("shape")
                 rect = QRectF(x, y, cell, cell)
 
-                bg = QColor(24, 32, 42, 205) if owned else QColor(16, 20, 26, 130)
-                border = QColor(col_hex) if owned else QColor(255, 255, 255, 34)
-                p.setPen(QPen(border, 1.4 if owned else 1.0))
-                p.setBrush(QBrush(bg))
-                p.drawRoundedRect(rect, 5.0 * s, 5.0 * s)
-
-                pm = _resolve_hud_icon(item.get("icon"), self.search_dirs, icon_px, owned)
-                cx = x + cell / 2.0
-                cy = y + cell / 2.0
-
+                pm = (
+                    _resolve_hud_icon(entry.get("icon"), self.search_dirs, cell, owned)
+                    if entry.get("icon") and state != "unknown"
+                    else QPixmap()
+                )
                 if not pm.isNull():
-                    p.drawPixmap(int(round(cx - pm.width() / 2.0)), int(round(cy - pm.height() / 2.0)), pm)
-                elif shape == "stone":
-                    r_gem = cell * 0.34
-                    fill = QColor(col_hex) if owned else QColor(90, 98, 108, 95)
-                    out = QColor("#ffffff") if owned else QColor(140, 148, 158, 90)
-                    p.setPen(QPen(out, 1.2))
-                    p.setBrush(QBrush(fill))
-                    gem = QPolygonF([
-                        QPointF(cx, cy - r_gem),
-                        QPointF(cx + r_gem * 0.92, cy - r_gem * 0.18),
-                        QPointF(cx + r_gem * 0.62, cy + r_gem * 0.92),
-                        QPointF(cx - r_gem * 0.62, cy + r_gem * 0.92),
-                        QPointF(cx - r_gem * 0.92, cy - r_gem * 0.18),
-                    ])
-                    p.drawPolygon(gem)
-                    p.setFont(abbr_font)
-                    p.setPen(QColor("#ffffff") if owned else QColor(190, 196, 204, 120))
-                    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(item.get("abbr") or "")[:2])
-                elif shape == "medallion":
-                    r_med = cell * 0.33
-                    fill = QColor(col_hex) if owned else QColor(90, 98, 108, 95)
-                    out = QColor("#ffffff") if owned else QColor(140, 148, 158, 90)
-                    p.setPen(QPen(out, 1.3))
-                    p.setBrush(QBrush(fill))
-                    p.drawEllipse(QPointF(cx, cy), r_med, r_med)
-                    p.setFont(abbr_font)
-                    p.setPen(QColor("#ffffff") if owned else QColor(190, 196, 204, 120))
-                    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(item.get("abbr") or "")[:2])
+                    p.drawPixmap(
+                        int(round(x + (cell - pm.width()) / 2.0)),
+                        int(round(y + (cell - pm.height()) / 2.0)),
+                        pm,
+                    )
+                    lvl = int(entry.get("level") or 0)
+                    max_lvls = int(entry.get("levels") or 1)
+                    if owned and max_lvls > 1 and lvl >= 1:
+                        lrect = QRectF(x, y, cell - max(1.0, s), cell)
+                        self._draw_outlined_text(
+                            p, lrect, str(lvl), accent_c, shadow_c, level_font,
+                            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
+                        )
+                elif shape and state != "unknown":
+                    inset = max(3.0, 5.0 * s)
+                    fill = QColor(col_hex) if owned else QColor(0, 0, 0, 0)
+                    edge = text_c if owned else missing_c
+                    p.setBrush(QBrush(fill) if owned else Qt.BrushStyle.NoBrush)
+                    if shape == "stone":
+                        p.setPen(QPen(edge, max(1.2, 1.6 * s)))
+                        poly = QPolygonF([
+                            QPointF(x + cell / 2.0, y + inset),
+                            QPointF(x + cell - inset, y + cell / 2.0),
+                            QPointF(x + cell / 2.0, y + cell - inset),
+                            QPointF(x + inset, y + cell / 2.0),
+                        ])
+                        p.drawPolygon(poly)
+                    else:
+                        p.setPen(QPen(edge, max(1.4, 2.0 * s)))
+                        p.drawEllipse(QRectF(x + inset, y + inset, cell - 2.0 * inset, cell - 2.0 * inset))
                 else:
-                    p.setFont(abbr_font)
-                    p.setPen(QColor(col_hex) if owned else QColor(150, 158, 168, 120))
-                    p.drawText(rect, Qt.AlignmentFlag.AlignCenter, str(item.get("abbr") or "")[:3])
+                    if owned:
+                        p.setPen(Qt.PenStyle.NoPen)
+                        p.setBrush(QColor(col_hex))
+                        p.drawRect(rect)
+                    fg = text_c if owned else (missing_c if state == "missing" else unknown_c)
+                    txt = "?" if state == "unknown" else str(entry.get("abbr") or "")
+                    self._draw_outlined_text(p, rect, txt, fg, shadow_c, abbr_font, Qt.AlignmentFlag.AlignCenter)
+                    lvl = int(entry.get("level") or 0)
+                    max_lvls = int(entry.get("levels") or 1)
+                    if max_lvls > 1 and lvl >= 1:
+                        lrect = QRectF(x, y, cell - max(1.0, s), cell)
+                        self._draw_outlined_text(
+                            p, lrect, str(lvl), accent_c, shadow_c, level_font,
+                            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignBottom,
+                        )
+                x += cell + gap
+            y += cell + gap
 
-                lvl = int(item.get("level") or 0)
-                max_lvls = int(item.get("levels") or 1)
-                if owned and max_lvls > 1:
-                    p.setFont(badge_font)
-                    b_rect = QRectF(x + cell - 13 * s, y + cell - 12 * s, 12 * s, 11 * s)
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(QColor(0, 0, 0, 185))
-                    p.drawRoundedRect(b_rect, 2.5, 2.5)
-                    p.setPen(QColor("#a2e2b8") if lvl >= max_lvls else QColor("#f7d57c"))
-                    p.drawText(b_rect, Qt.AlignmentFlag.AlignCenter, str(lvl))
-
-        cur_y = oy + len(cells) * (cell + gap)
-
-        # Line 1: All 12 Songs on one full-width row (6 normal | 6 warp)
+        # Floating borderless songs row (preserves song tracking in Mozencaz style)
         songs = self.model.get("songs") or []
         if songs:
             flat_songs = [sg for srow in songs for sg in srow]
             split_at = len(songs[0]) if len(songs) > 1 else -1
             n_songs = max(1, len(flat_songs))
-            cur_y += int(round(2 * s))
-            p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
-            p.drawLine(ox, cur_y, self.width() - ox, cur_y)
-            cur_y += int(round(4 * s))
-            sgap = max(2, int(round(2.5 * s)))
-            ggap = max(5, int(round(7 * s))) if 0 < split_at < n_songs else sgap
+            avail_w = w - 2 * pad
+            sgap = max(2, int(round(2 * s)))
+            ggap = max(4, int(round(6 * s))) if 0 < split_at < n_songs else sgap
             total_gaps = max(0, n_songs - 1) * sgap + (ggap - sgap if 0 < split_at < n_songs else 0)
-            scell = max(18, int((avail_w - total_gaps) // n_songs))
-            sicon = max(12, int(round(scell * 0.74)))
+            scell = max(14, int((avail_w - total_gaps) // n_songs))
             row_w = n_songs * scell + total_gaps
-            sx = ox + (avail_w - row_w) / 2.0
+            sx = pad + (avail_w - row_w) / 2.0
+            y += max(2, int(round(2 * s)))
             for s_idx, sg in enumerate(flat_songs):
                 if s_idx == split_at and split_at > 0:
-                    div_x = sx - (ggap / 2.0) + (sgap / 2.0)
-                    p.setPen(QPen(QColor(255, 255, 255, 36), 1.0))
-                    p.drawLine(int(round(div_x)), int(cur_y + 3 * s), int(round(div_x)), int(cur_y + scell - 3 * s))
                     sx += (ggap - sgap)
-                srect = QRectF(sx, cur_y, scell, scell)
                 owned = bool(sg.get("owned"))
-                scol = str(sg.get("colour") or "#7da6d8")
-                sbg = QColor(24, 32, 42, 215) if owned else QColor(14, 18, 24, 105)
-                sbrd = QColor(scol) if owned else QColor(255, 255, 255, 22)
-                p.setPen(QPen(sbrd, 1.35 if owned else 0.9))
-                p.setBrush(QBrush(sbg))
-                p.drawRoundedRect(srect, 4.0 * s, 4.0 * s)
-                spm = _resolve_hud_icon(sg.get("icon"), self.search_dirs, sicon, owned, ghost_unowned=True)
+                spm = _resolve_hud_icon(sg.get("icon"), self.search_dirs, scell, owned, ghost_unowned=True)
                 if not spm.isNull():
                     p.drawPixmap(
                         int(round(sx + (scell - spm.width()) / 2.0)),
-                        int(round(cur_y + (scell - spm.height()) / 2.0)),
+                        int(round(y + (scell - spm.height()) / 2.0)),
                         spm,
                     )
                 else:
-                    p.setFont(key_lbl_font)
-                    p.setPen(QColor(scol) if owned else QColor(150, 158, 168, 95))
-                    p.drawText(srect, Qt.AlignmentFlag.AlignCenter, str(sg.get("abbr") or "")[:3])
+                    srect = QRectF(sx, y, scell, scell)
+                    scol = QColor(str(sg.get("colour") or "#d8c448")) if owned else missing_c
+                    self._draw_outlined_text(
+                        p, srect, str(sg.get("abbr") or "")[:3], scol, shadow_c, small_font, Qt.AlignmentFlag.AlignCenter,
+                    )
                 sx += scell + sgap
-            cur_y += scell + int(round(1 * s))
+            y += scell + gap
 
-        # Line 2: All 8 Dungeon Keys on one full-width row (uppercase label + count/star)
+        # Dungeon keys row: abbr top-left, boss key icon top-right, small key count bottom-center
         keys = self.model.get("keys") or []
         if keys:
-            cur_y += int(round(2 * s))
-            p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
-            p.drawLine(ox, cur_y, self.width() - ox, cur_y)
-            cur_y += int(round(4 * s))
-            kcols = min(8, len(keys))
-            kgap = max(2, int(round(3 * s)))
-            kw = (avail_w - (kcols - 1) * kgap) / float(kcols)
-            kh = int(round(28 * s))
-            for idx, kc in enumerate(keys):
-                kr = idx // 8
-                kci = idx % 8
-                kx = ox + kci * (kw + kgap)
-                ky = cur_y + kr * (kh + gap)
-                krect = QRectF(kx, ky, kw, kh)
-                comp = bool(kc.get("complete"))
-                small = kc.get("small")
-                boss = kc.get("boss")
-                has_any = bool((small and small[0] > 0) or boss is True)
-                border_c = QColor("#5ec488") if comp else (QColor("#d9ad4c") if has_any else QColor(255, 255, 255, 34))
-                bg_c = QColor(22, 42, 32, 205) if comp else QColor(18, 22, 28, 175)
-                p.setPen(QPen(border_c, 1.15))
-                p.setBrush(QBrush(bg_c))
-                p.drawRoundedRect(krect, 4.0, 4.0)
-                abbr = str(kc.get("abbr") or "").upper()
-                count_part = (str(small[0]) + "/" + str(small[1])) if small is not None else ""
-                star_part = "★" if boss is True else ""
-                top_r = QRectF(kx, ky + 1.0 * s, kw, kh * 0.48)
-                bot_r = QRectF(kx, ky + kh * 0.46, kw, kh * 0.52)
-                p.setFont(key_lbl_font)
-                p.setPen(QColor("#e8edf2") if (comp or has_any) else QColor("#8b95a1"))
-                p.drawText(top_r, Qt.AlignmentFlag.AlignCenter, abbr)
-                bot_txt = count_part + (star_part if not count_part else (star_part if star_part else ""))
-                if bot_txt:
-                    p.setFont(key_cnt_font)
-                    p.setPen(QColor("#f7d57c") if (boss is True and not comp) else (QColor("#a2e2b8") if comp else QColor("#cfd8e3")))
-                    p.drawText(bot_r, Qt.AlignmentFlag.AlignCenter, bot_txt)
+            x = pad
+            bk_sz = max(10, int(round(13 * s)))
+            for entry in keys:
+                small = entry.get("small")
+                boss = entry.get("boss")
+                if boss is not None:
+                    mark = _resolve_hud_icon(boss_icon_name, self.search_dirs, bk_sz, bool(boss))
+                    if not mark.isNull():
+                        p.drawPixmap(
+                            int(round(x + cell - mark.width())),
+                            int(round(y)),
+                            mark,
+                        )
+                    else:
+                        d = max(5.0, 7.0 * s)
+                        p.setPen(QPen(QColor("#d9b13b") if boss else missing_c, 1.2))
+                        p.setBrush(QColor("#d9b13b") if boss else Qt.BrushStyle.NoBrush)
+                        p.drawEllipse(QRectF(x + cell - d - 1, y + 1, d, d))
+                abbr_r = QRectF(x + 1, y, cell, cell * 0.55)
+                self._draw_outlined_text(
+                    p, abbr_r, str(entry.get("abbr") or ""),
+                    text_c if entry.get("complete") else missing_c,
+                    shadow_c, small_font, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
+                )
+                if small:
+                    fill = accent_c if small[0] >= small[1] else (text_c if small[0] else missing_c)
+                    cnt_r = QRectF(x, y, cell, cell)
+                    self._draw_outlined_text(
+                        p, cnt_r, f"{small[0]}/{small[1]}", fill, shadow_c, level_font,
+                        Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom,
+                    )
+                x += cell + gap
+            y += cell + gap
+
+        y += max(3, int(round(4 * s)))
+
+        def _draw_count(name: str, done_v: int, total_v: int) -> None:
+            nonlocal y
+            row_r = QRectF(pad, y, w - 2 * pad, line)
+            self._draw_outlined_text(
+                p, row_r, name, text_c, shadow_c, bold_font,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            )
+            self._draw_outlined_text(
+                p, row_r, f"{done_v}/{total_v}", accent_c, shadow_c, bold_font,
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            )
+            y += line
+
+        # Gold Skulltula Tokens (left) & Rupees (right) with game icons + outlined text
+        skulls = max(0, int(self.model.get("skulltulas") or 0))
+        rupees = max(0, int(self.model.get("rupees") or 0))
+        stat_ico = max(11, int(round(13 * s)))
+        gs_pm = _resolve_hud_icon("Item_Token_Gold", self.search_dirs, stat_ico, skulls > 0)
+        gs_x = float(pad)
+        if not gs_pm.isNull():
+            p.drawPixmap(int(round(gs_x)), int(round(y + (line - gs_pm.height()) / 2.0)), gs_pm)
+            gs_x += gs_pm.width() + max(3.0, 3.0 * s)
+        else:
+            self._draw_outlined_text(
+                p, QRectF(gs_x, y, 22 * s, line), "GS", QColor("#e6c253"), shadow_c, small_font,
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+            )
+            gs_x += 18 * s
+        self._draw_outlined_text(
+            p, QRectF(gs_x, y, w * 0.45, line), str(skulls),
+            QColor("#e6c253") if skulls > 0 else missing_c, shadow_c, bold_font,
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+        )
+
+        rp_txt = str(rupees)
+        rp_fm = p.fontMetrics()
+        p.setFont(bold_font)
+        rp_tw = p.fontMetrics().horizontalAdvance(rp_txt)
+        rp_pm = _resolve_hud_icon("Obj_Rupee_Green", self.search_dirs, stat_ico, rupees > 0)
+        rp_right = float(w - pad)
+        self._draw_outlined_text(
+            p, QRectF(pad, y, w - 2 * pad, line), rp_txt,
+            QColor("#5ce08e") if rupees > 0 else missing_c, shadow_c, bold_font,
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+        )
+        if not rp_pm.isNull():
+            p.drawPixmap(
+                int(round(rp_right - rp_tw - rp_pm.width() - max(3.0, 3.0 * s))),
+                int(round(y + (line - rp_pm.height()) / 2.0)),
+                rp_pm,
+            )
+        else:
+            self._draw_outlined_text(
+                p, QRectF(rp_right - rp_tw - 14 * s, y, 12 * s, line), "◆",
+                QColor("#5ce08e"), shadow_c, small_font,
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
+            )
+        y += line
+
+        souls = self.model.get("souls")
+        if souls:
+            _draw_count("Souls", int(souls[0]), int(souls[1]))
+        _draw_count("Checks", int(self.model.get("done") or 0), int(self.model.get("total") or 0))
         p.end()
 
 class QtGameHud(QWidget):
@@ -504,23 +584,29 @@ class QtGameHud(QWidget):
         self.panel = QFrame(self)
         self.panel.setObjectName("HudGlassPanel")
         self.panel.setStyleSheet(
-            "QFrame#HudGlassPanel { background-color: rgba(12, 16, 22, 182); "
-            "border: 1px solid rgba(255, 255, 255, 42); border-radius: 10px; }"
-            "QLabel { color: #e8edf2; background: transparent; border: none; }"
-            "QPushButton { color: #cfd8e3; background: rgba(255, 255, 255, 18); "
-            "border: 1px solid rgba(255, 255, 255, 32); border-radius: 4px; font-size: 8pt; font-weight: 700; padding: 1px 5px; }"
-            "QPushButton:hover { background: rgba(255, 255, 255, 42); color: #ffffff; }"
+            "QFrame#HudGlassPanel { background-color: transparent; border: none; }"
+            "QFrame#HudHoverBar { background-color: rgba(22, 58, 45, 218); "
+            "border: 1px solid rgba(217, 177, 59, 130); border-radius: 6px; }"
+            "QFrame#HudHoverBar[idle='true'] { background-color: transparent; border: none; }"
+            "QLabel { color: #f5f5f5; background: transparent; border: none; }"
+            "QPushButton { color: #f4eedc; background: rgba(255, 255, 255, 18); "
+            "border: 1px solid rgba(217, 177, 59, 80); border-radius: 4px; font-size: 8pt; font-weight: 700; padding: 1px 5px; }"
+            "QPushButton:hover { background: rgba(217, 177, 59, 90); color: #ffffff; }"
         )
         outer.addWidget(self.panel)
 
         p_lay = QVBoxLayout(self.panel)
-        p_lay.setContentsMargins(6, 5, 6, 6)
-        p_lay.setSpacing(3)
+        p_lay.setContentsMargins(2, 2, 2, 2)
+        p_lay.setSpacing(2)
 
-        # Header strip (drag handle + live dot + check count + scale/mode/close buttons)
-        hdr = QHBoxLayout()
-        hdr.setContentsMargins(4, 0, 2, 0)
-        hdr.setSpacing(5)
+        # Hover-only control strip (fixed height so Wayland layer-shell never shifts on hover)
+        self._ctrl_bar = QFrame(self.panel)
+        self._ctrl_bar.setObjectName("HudHoverBar")
+        self._ctrl_bar.setProperty("idle", "true")
+        self._ctrl_bar.setFixedHeight(22)
+        hdr = QHBoxLayout(self._ctrl_bar)
+        hdr.setContentsMargins(5, 1, 4, 1)
+        hdr.setSpacing(4)
 
         self.live_dot = QLabel("●", self.panel)
         self.live_dot.setStyleSheet("color: #6bd490; font-size: 9pt;")
@@ -589,7 +675,7 @@ class QtGameHud(QWidget):
         close_btn.clicked.connect(self._close_clicked)
         hdr.addWidget(close_btn)
 
-        p_lay.addLayout(hdr)
+        p_lay.addWidget(self._ctrl_bar)
 
         self.canvas = _HudCanvas(self.panel)
         p_lay.addWidget(self.canvas)
@@ -598,6 +684,13 @@ class QtGameHud(QWidget):
         self._watch_timer.setInterval(750)
         self._watch_timer.timeout.connect(self._sync_visibility)
         self._sync_mode_btn()
+        self.checks_lbl.hide()
+        self.gs_icon_lbl.hide()
+        self.gs_val_lbl.hide()
+        self.rupee_icon_lbl.hide()
+        self.rupee_val_lbl.hide()
+        self._hover_controls = [self.live_dot, self.mode_btn, self.mon_btn, self.corner_btn, minus_btn, plus_btn, close_btn]
+        self._set_controls_hovered(False)
 
     def _load_prefs(self) -> None:
         try:
@@ -982,6 +1075,23 @@ class QtGameHud(QWidget):
         if wh is not None:
             wh.requestUpdate()
         self.update()
+
+
+    def _set_controls_hovered(self, hovered: bool) -> None:
+        self._ctrl_bar.setProperty("idle", "false" if hovered else "true")
+        self._ctrl_bar.style().unpolish(self._ctrl_bar)
+        self._ctrl_bar.style().polish(self._ctrl_bar)
+        for w in self._hover_controls:
+            w.setVisible(hovered)
+
+    def enterEvent(self, event) -> None:
+        self._set_controls_hovered(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if getattr(self, "_ls_drag_anchor", None) is None and getattr(self, "_drag_offset", None) is None:
+            self._set_controls_hovered(False)
+        super().leaveEvent(event)
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:

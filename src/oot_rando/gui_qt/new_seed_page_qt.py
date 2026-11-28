@@ -1071,7 +1071,10 @@ class NewSeedPageQt(QWidget):
                 self._start_tags_lay.addWidget(more)
             self._start_tags_lay.addStretch(1)
             self._start_tags_host.setVisible(bool(items))
-        preview_lbl.setText("None" if not items else "")
+        summary = ", ".join(
+            f"{k} ×{v}" if int(v) > 1 else str(k) for k, v in items.items()
+        )
+        preview_lbl.setText(summary if items else "None")
         preview_lbl.setVisible(not items)
 
     def _sync_key_rings_visibility(self) -> None:
