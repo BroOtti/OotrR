@@ -43,9 +43,18 @@ class Units(unittest.TestCase):
     def test_placed_traps_include_pickups(self):
         from oot_rando.game.item_forms import WORLD_PREFIX
         from oot_rando.patching.fake_traps import placed_traps
-        placements = [{'after': 'Item_Trap_Bow'}, {'after': WORLD_PREFIX + 'Item_Trap_Hookshot2'},
-                      {'after': WORLD_PREFIX + 'Item_Hookshot'}, {'after': 'Item_Hookshot'}]
-        self.assertEqual(placed_traps(placements), ['Trap: Bow', 'Trap: Progressive Hookshot #2'])
+        placements = [
+            {'after': 'Item_Trap_Bow'},
+            {'after': WORLD_PREFIX + 'Item_Trap_Hookshot2'},
+            {'after': 'Obj_RandoOnce_0123456789abcdef', 'reward_actor': WORLD_PREFIX + 'Item_Trap_Scale'},
+            {'after': 'Obj_RandoOnce_fedcba9876543210', 'reward_actor': 'Obj_RandoWater_Item_Trap_Ocarina'},
+            {'after': WORLD_PREFIX + 'Item_Hookshot'},
+            {'after': 'Item_Hookshot'},
+        ]
+        self.assertEqual(
+            placed_traps(placements),
+            ['Trap: Bow', 'Trap: Ocarina', 'Trap: Progressive Hookshot #2', 'Trap: Progressive Scale'],
+        )
 
     def test_levels(self):
         pool = ['Bow', 'Progressive Hookshot', 'Rupees (5)']
@@ -270,6 +279,78 @@ class Game(unittest.TestCase):
         self.assertIn('Trap: Progressive Hookshot #2', items)
         self.assertIn('Trap: Forest Medallion', items)
         self.assertIn('Trap: Prelude of Light', items)
+
+
+    def test_every_trap_builds_as_repeatable_drop_pack(self):
+        from oot_rando.formats import byml_codec
+        from oot_rando.formats.inspect_resources import sarc
+        from oot_rando.game.item_forms import DROP_PREFIX, build_pack
+        from oot_rando.patching import fake_traps as f
+        traps = [t.trap_item(item) for item in t.ALL_TRAPPED]
+        _, new = f.build_trap_files(self.read, traps, [])
+        packs = {}
+
+        def read_pack(actor):
+            if actor not in packs:
+                path = f'Pack/Actor/{actor}.pack.zs'
+                if path in new:
+                    packs[actor] = sarc(new[path][0])
+                elif path in self.members:
+                    packs[actor] = sarc(self.read(path))
+                else:
+                    packs[actor] = None
+            return packs[actor]
+
+        for trap in traps:
+            raw, _ = build_pack(DROP_PREFIX + t.trap_actor(trap), read_pack, byml_codec)
+            self.assertTrue(raw, trap)
+
+    def test_traps_spread_across_non_chest_sources_and_skip_shops_events(self):
+        from oot_rando.logic.world import World
+        from oot_rando.randomizer import full_randomizer
+        from game_fixture import scan_world
+        _, groups, enemies, extra = scan_world()
+        for level in ('some', 'plentiful'):
+            options = dict(
+                rando_options.defaults(),
+                fake_item_traps=level,
+                tokensanity='all',
+                shopsanity='4',
+                shuffle_scrubs='low',
+                shuffle_pots='all',
+                shuffle_crates='all',
+                shuffle_freestanding_items='all',
+            )
+            plan = full_randomizer.plan(World(), options, groups, enemies, 'trap-spread', True, extra=extra)
+            placed = [p for p in plan['placements'] if t.is_trap_item(p['item'])]
+            self.assertTrue(placed, level)
+            self.assertTrue(all(p['form'] in ('chest', 'world') for p in placed), level)
+            non_chest = [p for p in placed if p['form'] == 'world']
+            self.assertGreater(len(non_chest), len(placed) // 2, level)
+            self.assertGreaterEqual(len({p['source'] for p in non_chest}), 2, level)
+
+    def test_repeatable_drop_traps_build_and_verify(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from oot_rando.randomizer import verify
+        from oot_rando.randomizer.randomizer_core import Settings, generate
+        options = dict(
+            rando_options.defaults(),
+            fake_item_traps='plentiful',
+            shuffle_crates='all',
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / 'seed'
+            generate(NUP, out, Settings('trap-drop-repro', randomize_chests=False, full=options))
+            tracking = json.loads((out / 'tracking.json').read_text(encoding='utf-8'))
+            rep_traps = [
+                r for r in tracking.get('repeatables', [])
+                if t.is_trap_actor(r['canonical'])
+            ]
+            self.assertTrue(rep_traps, 'Expected at least one fake trap on a repeatable drop source')
+            report = verify.verify(NUP, out)
+            self.assertTrue(report['child_freeze'])
 
 
 if __name__ == '__main__':
