@@ -251,9 +251,11 @@ class Integration(unittest.TestCase):
         self.assertEqual(counts['npc'], len(NPC_GIFTS))
         self.assertGreaterEqual(counts['shop'], 50)
         self.assertGreaterEqual(counts['freestanding'], 24)
+        remake_npc_overrides = {'npc#Kak 40 Gold Skulltula Reward': 'Bombchus (20)'}
         for entry in self.extra.values():
             if entry['source'] == 'npc':
-                self.assertEqual(self.data.vanilla_item(entry['ap'][0]), entry['vanilla'], entry['id'])
+                expected = remake_npc_overrides.get(entry['id'], self.data.vanilla_item(entry['ap'][0]))
+                self.assertEqual(expected, entry['vanilla'], entry['id'])
 
     def test_everything_mixed_beatable(self):
         from oot_rando.randomizer import full_randomizer

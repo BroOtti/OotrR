@@ -131,7 +131,8 @@ ACTOR_ITEMS = {
     'Item_GlassTruth': 'Lens of Truth', 'Item_Arrow_Ice': 'Ice Arrows', 'Item_Arrow_Fire': 'Fire Arrows', 'Item_Sword_Kokiri': 'Kokiri Sword',
     'Item_BombBag_Small': 'Bomb Bag', 'Obj_Heart_Piece': 'Piece of Heart',
     'Item_BombBundle_Small': 'Bombs (5)', 'Item_BombchuBundle_Small': 'Bombchus (5)',
-    'Item_BombchuBundle_Large': 'Bombchus (10)', 'Item_Token_Gold': 'Gold Skulltula Token',
+    'Item_BombchuBundle_Medium': 'Bombchus (10)', 'Item_BombchuBundle_Large': 'Bombchus (20)',
+    'Item_Token_Gold': 'Gold Skulltula Token',
     'Item_Wallet_Medium': 'Progressive Wallet', 'Item_Wallet_Large': 'Progressive Wallet',
     'Item_Scale_Silver': 'Progressive Scale', 'Item_Scale_Gold': 'Progressive Scale',
     'Item_BombBag_Medium': 'Bomb Bag', 'Item_BombBag_Large': 'Bomb Bag',
@@ -185,6 +186,11 @@ STATIC_TIER_SOURCES = {
     # copy, the double fairy made the single one useless (user report, 0.8.0).
     'HC Great Fairy Reward': ('Magic Meter', 0),
     'DMC Great Fairy Reward': ('Magic Meter', 1),
+    # Bombchu Bowling and Child Market Shooting Gallery rent Bombchus / a Slingshot and only
+    # check the Medium bag in the pouch: won before tier 1, they awarded Medium outright and
+    # skipped tier 1 (user report, 0.8.5).
+    'Market Bombchu Bowling First Prize': ('Bomb Bag', 1),
+    'Market Shooting Gallery Reward': ('Slingshot', 1),
 }
 
 
