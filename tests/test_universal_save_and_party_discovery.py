@@ -87,5 +87,49 @@ class PartyAutoEnableAndMergedSeedTests(unittest.TestCase):
                 page.deleteLater()
 
 
+
+class PatchRevisionRegenTests(unittest.TestCase):
+    def test_missing_patch_revision_on_current_app_version_triggers_regeneration(self):
+        from oot_rando import __version__ as APP_VERSION
+        from oot_rando.randomizer.artifact import regeneration_settings
+        from oot_rando.randomizer.randomizer_core import PATCH_REVISION, Settings
+
+        settings = Settings("bombchu-fix-seed")
+        pre_fix_manifest = {
+            "app_version": APP_VERSION,
+            "settings": settings.to_dict(),
+        }
+        rebuilt = regeneration_settings(pre_fix_manifest)
+        self.assertIsNotNone(rebuilt)
+        self.assertEqual(rebuilt.seed, "bombchu-fix-seed")
+
+        up_to_date_manifest = dict(pre_fix_manifest, patch_revision=PATCH_REVISION)
+        self.assertIsNone(regeneration_settings(up_to_date_manifest))
+
+        older_rev_manifest = dict(pre_fix_manifest, patch_revision=PATCH_REVISION - 1)
+        self.assertIsNotNone(regeneration_settings(older_rev_manifest))
+
+    def test_seeds_prior_to_0_8_5_are_never_regenerated(self):
+        from oot_rando.randomizer.artifact import MIN_REGENERATION_VERSION, regeneration_settings
+        from oot_rando.randomizer.randomizer_core import Settings
+
+        self.assertEqual(MIN_REGENERATION_VERSION, "0.8.5")
+        base = {"settings": Settings("legacy").to_dict()}
+        self.assertIsNone(regeneration_settings(base))
+        for old_ver in ("0.7.0", "0.7.3", "0.8.0", "0.8.4", "0.8.5-beta.1"):
+            mf = dict(base, app_version=old_ver, patch_revision=0)
+            self.assertIsNone(regeneration_settings(mf))
+            self.assertIsNone(regeneration_settings(mf, current_version="0.8.6"))
+            self.assertIsNone(regeneration_settings(mf, current_version="0.9.0"))
+    def test_newer_app_version_never_offers_downgrade_regen_even_without_patch_revision(self):
+        from oot_rando.randomizer.artifact import regeneration_settings
+        from oot_rando.randomizer.randomizer_core import Settings
+
+        manifest = {
+            "app_version": "99.0.0",
+            "settings": Settings("future-seed").to_dict(),
+        }
+        self.assertIsNone(regeneration_settings(manifest))
+
 if __name__ == "__main__":
     unittest.main()

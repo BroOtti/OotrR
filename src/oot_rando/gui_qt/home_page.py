@@ -430,10 +430,14 @@ class HomePage(QWidget):
         dismissed = manifest.get("seed_id") and st.app_state.get("regen_dismissed") == manifest.get("seed_id")
         if st.regen_settings is not None and not dismissed:
             made_by = manifest.get("app_version")
+            if made_by and str(made_by) == str(__version__):
+                lead = f"This seed was made before recent randomizer fixes in version {__version__}. "
+            else:
+                lead = f"This seed was made by version {made_by or 'older than 0.7.3'}; this is {__version__}. "
             self.regen_text_lbl.setText(
-                f"This seed was made by version {made_by or 'older than 0.7.3'}; this is {__version__}. "
-                "Regenerating applies the fixes made since, with the same name and settings. Items may be "
-                "placed differently, so a new game may be needed"
+                lead
+                + "Regenerating applies the fixes made since, with the same name and settings. Items may be "
+                + "placed differently, so a new game may be needed"
                 + ("; the original game stays in My Games." if st.party_context else ".")
             )
             self.regen_box.show()

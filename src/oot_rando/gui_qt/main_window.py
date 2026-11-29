@@ -39,7 +39,7 @@ from oot_rando.gui_qt.state import QtAppState, find_installed_seed_dir
 from oot_rando.gui_qt.theme_qt import FontsQt, Notice, Toast, build_shell_stylesheet, grouped_hash, install_wheel_guard
 from oot_rando.gui_qt.tracker_page_qt import TrackerPageQt
 from oot_rando.native_dialogs import open_in_file_manager
-from oot_rando.randomizer.artifact import read_artifact, regeneration_settings
+from oot_rando.randomizer.artifact import MIN_REGENERATION_VERSION, read_artifact, regeneration_settings
 
 
 class _QolInstallThread(QThread):
@@ -849,11 +849,25 @@ class RandomizerWindow(QMainWindow):
             QMessageBox.warning(self, "Regenerate seed", str(exc))
             return
 
+        made_by = (self.state.artifact_manifest or {}).get("app_version")
+        if made_by is not None:
+            from oot_rando.versions import is_newer, version_key
+            if version_key(str(made_by)) is None or is_newer(MIN_REGENERATION_VERSION, str(made_by)):
+                QMessageBox.warning(
+                    self,
+                    "Regenerate seed",
+                    f"Seeds made prior to version {MIN_REGENERATION_VERSION} cannot be regenerated. Create a new seed instead.",
+                )
+                return
+        if made_by and str(made_by) == str(__version__):
+            reason = "Seed " + str(settings.seed) + " was made before recent randomizer fixes in version " + __version__ + ". "
+        else:
+            reason = "Seed " + str(settings.seed) + " was made by an older version of the randomizer. "
         ans = QMessageBox.question(
             self,
             "Regenerate the seed",
-            "Seed " + str(settings.seed) + " was made by an older version of the randomizer. "
-            "Generate it again with version " + __version__ + ", with the same name and settings?"
+            reason
+            + "Generate it again with version " + __version__ + ", with the same name and settings?"
             + chr(10) + chr(10)
             + "A named updated party keeps a copy of your progress; the original party is preserved. "
             "The new version may place items differently: a new game may be needed.",
@@ -865,7 +879,20 @@ class RandomizerWindow(QMainWindow):
 
         suggested_party = ""
         if self.state.party_context and self.state.party_context.get("name"):
-            suggested_party = str(self.state.party_context["name"]) + " (" + __version__ + ")"
+            from oot_rando.randomizer.randomizer_core import PATCH_REVISION
+            base_name = str(self.state.party_context["name"])
+            ver_tag = " (" + __version__ + ")"
+            cand = (base_name + ver_tag) if not base_name.endswith(ver_tag) else (base_name + f" (rev {PATCH_REVISION})")
+            pp = getattr(self, "parties_page", None)
+            lib = getattr(pp, "party_library", None)
+            list_fn = getattr(lib, "list", None)
+            existing = {str(p.get("name", "")).casefold() for p in (list_fn() if callable(list_fn) else [])}
+            if cand.casefold() in existing:
+                idx = 2
+                while f"{cand} #{idx}".casefold() in existing:
+                    idx += 1
+                cand = f"{cand} #{idx}"
+            suggested_party = cand[:100]
         self._regen_prev_manifest = (
             dict(self.state.artifact_manifest)
             if isinstance(self.state.artifact_manifest, dict)
