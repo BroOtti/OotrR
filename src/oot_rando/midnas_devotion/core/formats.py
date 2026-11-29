@@ -193,6 +193,76 @@ def patch_npc_cloth(pack_path: str, codecs: CodecBundle) -> bool:
     return modified
 
 
+def _merge_bgyml_three_way(base_raw: bytes, dst_raw: bytes, src_raw: bytes) -> bytes:
+    """3-way merge top-level keys of a BGYML dict when both layers edited the same entry."""
+    try:
+        ver = int.from_bytes(dst_raw[2:4], "little")
+        base_doc = byml.Byml(base_raw).parse()
+        dst_doc = byml.Byml(dst_raw).parse()
+        src_doc = byml.Byml(src_raw).parse()
+    except Exception:
+        return src_raw
+    if not (isinstance(base_doc, dict) and isinstance(dst_doc, dict) and isinstance(src_doc, dict)):
+        return src_raw
+    merged = dict(dst_doc)
+    for k, v in src_doc.items():
+        if k not in base_doc or base_doc[k] != v:
+            merged[k] = v
+    for k in list(merged.keys()):
+        if k in base_doc and k not in src_doc and merged[k] == base_doc[k]:
+            del merged[k]
+    return bytes(byml.Writer(merged, be=False, version=ver).get_bytes())
+
+
+def merge_actor_pack_layers(
+    base_p: str,
+    layer_paths: List[str],
+    rando_p: Optional[str],
+    out_p: str,
+    codecs: CodecBundle,
+) -> Tuple[int, int]:
+    """3-way merge Pack/Actor SARC archives across character, visual mods, and randomizer."""
+    base_raw, base_cctx = read_maybe_zstd(base_p, codecs)
+    s_base = oead.Sarc(base_raw)
+    base_map = {f.name: bytes(f.data) for f in s_base.get_files()}
+
+    first_raw, first_cctx = read_maybe_zstd(layer_paths[0], codecs)
+    writer = oead.SarcWriter.from_sarc(oead.Sarc(first_raw))
+
+    def _apply_layer(layer_path: str) -> int:
+        raw, _ = read_maybe_zstd(layer_path, codecs)
+        applied = 0
+        for entry in oead.Sarc(raw).get_files():
+            data = bytes(entry.data)
+            base_data = base_map.get(entry.name)
+            if data == base_data:
+                continue
+            existing = bytes(writer.files[entry.name]) if entry.name in writer.files else None
+            if (
+                base_data is not None
+                and existing is not None
+                and existing != base_data
+                and entry.name.lower().endswith((".bgyml", ".byml"))
+            ):
+                writer.files[entry.name] = _merge_bgyml_three_way(base_data, existing, data)
+            else:
+                writer.files[entry.name] = data
+            applied += 1
+        return applied
+
+    applied_count = 0
+    for extra_p in layer_paths[1:]:
+        applied_count += _apply_layer(extra_p)
+    if rando_p and os.path.exists(rando_p):
+        applied_count += _apply_layer(rando_p)
+
+    _, merged_bytes = writer.write()
+    merged_raw = bytes(merged_bytes)
+    os.makedirs(os.path.dirname(out_p), exist_ok=True)
+    write_maybe_zstd(out_p, merged_raw, first_cctx or base_cctx or codecs.cctx_zs, codecs)
+    return len(merged_raw), applied_count
+
+
 def splice_non_overlapping_diffs(base_b: bytes, ui_b: bytes, rando_b: bytes) -> Tuple[bytes, int]:
     """Splice byte spans changed in ``ui_b`` onto ``rando_b`` where surrounding 8-byte context still matches ``base_b``."""
     out = bytearray(rando_b)

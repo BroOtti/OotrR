@@ -34,6 +34,7 @@ from oot_rando.midnas_devotion.core.config import (
 from oot_rando.midnas_devotion.core.formats import (
     BARS_EXTS,
     CodecBundle,
+    merge_actor_pack_layers,
     merge_bars_files,
     merge_blarc_layers,
     merge_bntx_layers,
@@ -258,6 +259,37 @@ def _discover_swapped_npc_packs(char_src: Optional[str]) -> List[str]:
     )
 
 
+def _discover_overlapping_actor_packs(
+    char_src: Optional[str],
+    core_merged_mods: List[StandaloneMod],
+    rando_src: Optional[str],
+) -> Dict[str, Tuple[List[str], Optional[str]]]:
+    """Return Pack/Actor/*.pack* files touched by 2+ active core layers (including rando)."""
+    non_rando_roots: List[str] = []
+    if char_src:
+        non_rando_roots.append(char_src)
+    non_rando_roots.extend(m.source_path for m in core_merged_mods)
+
+    layers_by_name: Dict[str, List[str]] = {}
+    for root in non_rando_roots:
+        actor_dir = os.path.join(root, "romfs", "Pack", "Actor")
+        if not os.path.isdir(actor_dir):
+            continue
+        for fn in sorted(os.listdir(actor_dir)):
+            low = fn.lower()
+            full_p = os.path.join(actor_dir, fn)
+            if (low.endswith(".pack.zs") or low.endswith(".pack")) and os.path.isfile(full_p):
+                layers_by_name.setdefault(fn, []).append(full_p)
+
+    overlaps: Dict[str, Tuple[List[str], Optional[str]]] = {}
+    for fn, mod_paths in sorted(layers_by_name.items()):
+        rando_p = os.path.join(rando_src, "romfs", "Pack", "Actor", fn) if rando_src else None
+        has_rando = bool(rando_p and os.path.isfile(rando_p))
+        if len(mod_paths) > 1 or has_rando:
+            overlaps[fn] = (mod_paths, rando_p if has_rando else None)
+    return overlaps
+
+
 def _discover_mals_archives(
     char_src: Optional[str],
     core_merged_mods: List[StandaloneMod],
@@ -469,6 +501,24 @@ def run_build(
                 log("3. No visual/UI/model core layers to merge")
             emit_progress(50)
 
+            # 3b. 3-way merge overlapping Pack/Actor archives (e.g. Player_Child.pack.zs
+            # modified by both playable character mods and randomizer ice traps).
+            merged_pack_sizes: Dict[str, int] = {}
+            for pack_name, (pack_layers, pack_rando) in _discover_overlapping_actor_packs(
+                char_src, core_merged_mods, rando_src
+            ).items():
+                base_pack = os.path.join(cfg.romfs_dir, "Pack", "Actor", pack_name)
+                out_pack = os.path.join(stage_dir, "romfs", "Pack", "Actor", pack_name)
+                if os.path.isfile(base_pack):
+                    m_sz, applied = merge_actor_pack_layers(base_pack, pack_layers, pack_rando, out_pack, codecs)
+                    canon_pack = (
+                        f"Pack/Actor/{pack_name[:-3]}"
+                        if pack_name.lower().endswith(".zs")
+                        else f"Pack/Actor/{pack_name}"
+                    )
+                    merged_pack_sizes[canon_pack] = m_sz + 8192
+                    log(f"   + 3-way merged {pack_name} ({len(pack_layers)} layer(s), {applied} delta entry(ies))")
+
             # 4. Patch Havok Cloth on swapped NPC packs from character mod.
             npc_packs = list(_discover_swapped_npc_packs(char_src))
             patched_npcs = []
@@ -598,6 +648,10 @@ def run_build(
             for canon_mal, sz in merged_mals_sizes.items():
                 cur = t_merged.get_size(canon_mal) or 0
                 t_merged.set_size(canon_mal, max(cur, sz))
+
+            for canon_pack, sz in merged_pack_sizes.items():
+                cur = t_merged.get_size(canon_pack) or 0
+                t_merged.set_size(canon_pack, max(cur, sz))
 
             out_rstb = os.path.join(stage_dir, RSTB_REL)
             write_maybe_zstd(out_rstb, t_merged.to_binary(), base_rstb_cctx, codecs)
