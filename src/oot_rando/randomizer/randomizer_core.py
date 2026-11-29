@@ -77,7 +77,9 @@ from oot_rando.patching.soul_adapter import build_soul_files
 from oot_rando.patching.soul_adapter import presence_changes
 
 GENERATOR_VERSION = '0.12.23'  # Areas of scenes marked played at the start are marked visited (map)
-ADAPTER_VERSION = 'ap-glitchless-v5'   # v5: progressive tokens (every copy gives the next level)
+ADAPTER_VERSION = 'ap-glitchless-v5'
+# Increment when romfs/actor/item patches change within the same __version__.
+PATCH_REVISION = 1   # v5: progressive tokens (every copy gives the next level)
 ADULT_MAP = MAP.replace('_Child_', '_Adult_')
 # The amiibo menu: given by Kaepora's first field arrival, now never played
 # (patching/owl_advice.py, FIELD_ARRIVAL_POUCH).
@@ -977,7 +979,7 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
 
         from oot_rando import __version__ as app_version
         manifest = {'schema_version': 1, 'generator_version': GENERATOR_VERSION,
-                    'adapter_version': ADAPTER_VERSION, 'app_version': app_version, 'seed_id': settings_identity(settings),
+                    'adapter_version': ADAPTER_VERSION, 'app_version': app_version, 'patch_revision': PATCH_REVISION, 'seed_id': settings_identity(settings),
                     'title_id': TITLE, 'build_id': BUILD, 'settings': settings.to_dict(),
                     'scope': 'Four Kokiri chests, ordinary chests, explicit drops of the selected pots, bushes and rocks, and QoL. Progression and ambiguous sources kept.',
                     'files': {p: {'size': len(v), 'sha256': sha256(v)} for p, v in sorted(files.items())},
