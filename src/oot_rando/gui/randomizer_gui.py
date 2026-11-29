@@ -386,6 +386,9 @@ class Application(PartiesPage):
                                    'Find each adventure with its seed and its save.')
         self.settings_tab = self.tab('newseed', 'New seed', 'New seed', 'Pick an adventure, then generate it.')
         self.tracker_tab = self.tab('tracker', 'Tracker', 'Tracker', 'What you found, and what you can reach now.')
+        self.map_tab = self.tab('map', 'Map Tracker', 'Map Tracker',
+                                "Every check on the game's own maps.")
+        self.map_view = None             # gui/map_view.py, built when the page is first shown
         self.multiworld_tab = self.tab('multiworld', 'Multiworld', 'Multiworld', 'Play with friends through Archipelago. Three steps.')
         self.sidebar.set_visible('parties', self.parties_enabled.get())
         self.sidebar.gap()
@@ -608,11 +611,11 @@ class Application(PartiesPage):
         for index, (key, *_) in enumerate(self.TUTORIAL):
             self.tutorial_marks[key].set('done' if done[key] else 'on' if key == current else 'off', str(index + 1))
 
-    def tab(self, key, nav, title, subtitle):
+    def tab(self, key, nav, title, subtitle, sub=False):
         frame = ttk.Frame(self.tabs, style='Page.TFrame')
         self.tabs.add(frame, text=nav)
         self.pages[key] = (frame, title, subtitle)
-        self.sidebar.add(key, nav)
+        self.sidebar.add(key, nav, sub=sub)
         return frame
 
     def show_page(self, key):
@@ -631,6 +634,8 @@ class Application(PartiesPage):
                     self.clear_notices()
                     if self.busy:
                         self.show_status_bar()
+                if key == 'map':
+                    self.show_map()
 
     def shortcut_page(self, number):
         """Ctrl+1 … Ctrl+9: the menu entries, in their order on screen."""
@@ -638,6 +643,25 @@ class Application(PartiesPage):
         if number <= len(shown):
             self.show_page(shown[number - 1])
         return 'break'
+
+    def show_map(self):
+        """The Map Tracker page: built on first view, then fed the tracker's current states."""
+        if self.map_view is None:
+            from oot_rando.gui.map_view import MapView
+            self.map_view = MapView(self.card(self.map_tab, fill='both', expand=True), self)
+        self.update_map()
+
+    def map_shown(self):
+        return getattr(self, 'map_view', None) is not None and self.tabs.select() == str(self.map_tab)
+
+    def update_map(self, states=None):
+        if getattr(self, 'map_view', None) is None:
+            return
+        checks = getattr(self, 'current_checks', None) or []
+        tracker = getattr(self, 'tracker', None)
+        if states is None:
+            states = {check['id']: tracker.check_state(check['id']) for check in checks} if tracker else {}
+        self.map_view.update(checks, states, tracker.notes() if tracker else {})
 
     # ------------------------------------------------------------ feedback
     def notify(self, text, action=None):
@@ -2886,6 +2910,8 @@ class Application(PartiesPage):
         if self.overlay and self.overlay.winfo_exists():
             containers.append(self.overlay_rows)
         states = {check['id']: self.tracker.check_state(check['id']) for check in self.current_checks} if self.tracker else {}
+        if self.map_shown():
+            self.update_map(states)
         query = self.tracker_search.get().strip().casefold()
         totals, done, available = {}, {}, {}
         for check in self.current_checks:

@@ -1017,6 +1017,12 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                   'checks': full['checks'] + world['checks'] if full else (
                       [dict(check, randomized=active and check['id'] not in settings.excluded_checks)
                        for check in CHECKS] + world['checks'])}
+        if full is not None:
+            # The tracker's map view: where each check stands, from the player's own maps.
+            from oot_rando.tracker import map_places
+            placed = map_places.attach(checks['checks'], full['matches'],
+                                       map_places.cached(lambda path: Byml(decompress(read(path), d)).root))
+            report(f'Map places of {placed} checks recorded for the tracker.')
         spoiler = {'schema_version': 1, 'seed_id': manifest['seed_id'],
                    'placements': [dict(c, id=c['hash'], category='kokiri_chests', resources=[MAP, ADULT_MAP])
                                   for c in chests] + world['placements']

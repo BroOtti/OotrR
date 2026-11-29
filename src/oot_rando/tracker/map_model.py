@@ -1,0 +1,433 @@
+"""What the tracker's map view draws: one marker per spot, its colour and shape, and where it goes.
+
+Pure Python (no Tk): the map tab in ``gui/map_view.py`` only draws what this module decides.
+
+Colours (as in PopTracker / EmoTracker, so randomizer players read them at a glance):
+
+=========== ======= ===================================================================
+status      colour  meaning
+=========== ======= ===================================================================
+available   green   in logic with what you have
+inspectable blue    seen from where you can go (a shop item…), not reachable yet; you
+                    can note what it holds
+partial     orange  a marker of several checks: some available, some not
+unknown     yellow  the logic cannot tell (filler-only checks, area-wide sources)
+blocked     red     not in logic yet
+cleared     grey    collected (read from the save) or ticked by hand
+=========== ======= ===================================================================
+
+Each status also has its own shape inside the square, for colour-blind players.
+"""
+from collections import defaultdict
+from dataclasses import dataclass, field
+import math
+import re
+
+STATUSES = ('available', 'inspectable', 'partial', 'unknown', 'blocked', 'cleared')
+COLOURS = {'available': '#2fb344', 'inspectable': '#3b82f6', 'partial': '#f08c2e',
+           'unknown': '#e8c32a', 'blocked': '#d63939', 'cleared': '#8a8f98'}
+SHAPES = {'available': 'dot', 'inspectable': 'eye', 'partial': 'half', 'unknown': 'question',
+          'blocked': 'cross', 'cleared': 'tick'}
+LABELS = {'available': 'Available', 'inspectable': 'Inspectable', 'partial': 'Partly available',
+          'unknown': 'Logic unknown', 'blocked': 'Not in logic', 'cleared': 'Cleared'}
+
+# Checks whose item can be seen before it can be reached. Start with the obvious ones and grow
+# the list as players confirm others in game (Master Checklist).
+INSPECTABLE_CATEGORIES = {'full_shop'}
+
+FLOOR_SLACK = 12.0          # metres: see assign_floors
+GROUP_RADIUS = 1.5          # metres: checks this close share one marker (a shop's shelf…)
+
+
+@dataclass
+class Check:
+    id: str
+    name: str
+    category: str
+    logic: str
+    map: str
+    x: float
+    z: float
+    y: float = 0.0
+    area: str = ''
+    floor: str = ''              # a dungeon floor set by hand (map_pins), else worked out
+
+
+@dataclass
+class Marker:
+    """One square on the map: one check, or several checks standing together."""
+    map: str
+    x: float
+    z: float
+    checks: list = field(default_factory=list)       # Check
+    statuses: dict = field(default_factory=dict)     # check id -> status
+    status: str = 'blocked'
+    notes: dict = field(default_factory=dict)        # check id -> item noted by the player
+    by_hand: bool = False        # a check here keeps no flag in the save: only a click clears it
+
+    @property
+    def colour(self):
+        return COLOURS[self.status]
+
+    @property
+    def shape(self):
+        return SHAPES[self.status]
+
+    def title(self):
+        if len(self.checks) == 1:
+            return self.checks[0].name
+        return f'{len(self.checks)} checks'
+
+    def lines(self):
+        """Tooltip lines: each check with its status and the item noted, if any."""
+        out = []
+        for check in self.checks:
+            line = f'{check.name}: {LABELS[self.statuses[check.id]]}'
+            if self.notes.get(check.id):
+                line += f'  [{self.notes[check.id]}]'
+            out.append(line)
+        return out
+
+
+def is_filler_only(row):
+    return row.get('logic') == 'junk'
+
+
+def check_status(row, state, inspectable=INSPECTABLE_CATEGORIES):
+    """Status of one check from its catalogue row and its tracker state (check_state)."""
+    if state.get('completed'):
+        return 'cleared'
+    access = state.get('access', 'unknown')
+    if access == 'available':
+        return 'available'
+    if access == 'blocked':
+        return 'inspectable' if row.get('category') in inspectable else 'blocked'
+    return 'unknown'                 # 'unknown', or 'partial' (an area-wide source that may be open)
+
+
+def marker_status(statuses):
+    """One status for several checks at one spot. Cleared checks no longer count, unless all are."""
+    left = [s for s in statuses if s != 'cleared']
+    if not left:
+        return 'cleared'
+    if all(s == 'available' for s in left):
+        return 'available'
+    if 'available' in left:
+        return 'partial'
+    for status in ('inspectable', 'unknown'):
+        if status in left:
+            return status
+    return 'blocked'
+
+
+def map_checks(rows, map_name, show_filler=False):
+    """The checks with a place on ``map_name`` (one Check each)."""
+    found = []
+    for row in rows:
+        if is_filler_only(row) and not show_filler:
+            continue
+        for place in row.get('places') or ():
+            if place.get('map') == map_name:
+                found.append(Check(row['id'], row.get('name') or row['id'], row.get('category', ''),
+                                   row.get('logic', ''), map_name, place['x'], place['z'], place.get('y', 0.0),
+                                   place.get('area', ''), place.get('floor', '')))
+    return found
+
+
+def map_status(rows, states, map_name, show_filler=False, inspectable=INSPECTABLE_CATEGORIES):
+    """One status for a whole map, for the pin on a link to it: 'available' when every check left
+    there is available, 'partial' when some are, 'blocked' when none are, 'cleared' when all are
+    done; None when the map has no checks."""
+    by_id = {row['id']: row for row in rows}
+    statuses = {c.id: check_status(by_id[c.id], states.get(c.id, {}), inspectable)
+                for c in map_checks(rows, map_name, show_filler)}
+    if not statuses:
+        return None
+    left = [s for s in statuses.values() if s != 'cleared']
+    if not left:
+        return 'cleared'
+    available = sum(s == 'available' for s in left)
+    return 'available' if available == len(left) else 'partial' if available else 'blocked'
+
+
+def group(checks, radius=GROUP_RADIUS):
+    """Checks within ``radius`` metres of each other (on the ground: x, z) share one marker."""
+    markers = []
+    for check in sorted(checks, key=lambda c: (c.x, c.z, c.id)):
+        for marker in markers:
+            if math.hypot(marker.x - check.x, marker.z - check.z) <= radius:
+                marker.checks.append(check)
+                n = len(marker.checks)
+                marker.x += (check.x - marker.x) / n
+                marker.z += (check.z - marker.z) / n
+                break
+        else:
+            markers.append(Marker(check.map, check.x, check.z, [check]))
+    return markers
+
+
+def markers(rows, states, map_name, notes=None, show_filler=False, inspectable=INSPECTABLE_CATEGORIES,
+            floor=None, floor_of=None, radius=GROUP_RADIUS):
+    """Everything the map view draws on ``map_name``: Markers with their statuses. For a dungeon,
+    ``floor_of(check)`` gives each check's floor and only ``floor``'s checks are drawn."""
+    by_id = {row['id']: row for row in rows}
+    notes = notes or {}
+    checks = map_checks(rows, map_name, show_filler)
+    if floor_of is not None:
+        checks = [c for c in checks if floor_of(c) == floor]
+    result = group(checks, radius)      # radius < 0: every check its own square (pin editor)
+    for marker in result:
+        for check in marker.checks:
+            state = states.get(check.id, {})
+            marker.statuses[check.id] = check_status(by_id[check.id], state, inspectable)
+            if state.get('untracked') and marker.statuses[check.id] != 'cleared':
+                marker.by_hand = True
+            if notes.get(check.id):
+                marker.notes[check.id] = notes[check.id]
+        marker.status = marker_status(marker.statuses.values())
+    return result
+
+
+# ---- dungeon floors -------------------------------------------------------------------------
+
+def assign_floors(checks, floors):
+    """{(x, z, y): floor name} for the checks of one dungeon.
+
+    ``floors`` is [(name, contains)] bottom first, ``contains(x, z)`` telling whether a point is
+    drawn on that floor (None when the images are not there yet). Floors overlap seen from above,
+    so the height decides between the floors that contain a check: each floor's height is the
+    median height of the checks only it contains, floors without one sit between their
+    neighbours, and a check goes to the nearest of its floors (of all floors if none contains it:
+    a boss room the map does not draw…). With no shapes at all, checks are split by height."""
+    names = [name for name, _ in floors]
+    points = list(dict.fromkeys((c.x, c.z, c.y) for c in checks))
+    if not names:
+        return {}
+    if not points:
+        return {}
+    inside = {p: [i for i, (_, contains) in enumerate(floors) if contains and contains(p[0], p[1])]
+              for p in points}
+    alone = defaultdict(list)
+    for point, where in inside.items():
+        if len(where) == 1:
+            alone[where[0]].append(point[2])
+    level = {i: sorted(ys)[len(ys) // 2] for i, ys in alone.items()}
+    if not level:                                    # nothing to go by but height: even split
+        heights = sorted(p[2] for p in points)
+        for i in range(len(names)):
+            level[i] = heights[min(len(heights) - 1, (2 * i + 1) * len(heights) // (2 * len(names)))]
+    known = sorted(level)
+    for i in range(len(names)):                      # floors without a height: between neighbours
+        if i in level:
+            continue
+        below = [k for k in known if k < i]
+        above = [k for k in known if k > i]
+        if below and above:
+            a, b = below[-1], above[0]
+            level[i] = level[a] + (level[b] - level[a]) * (i - a) / (b - a)
+        elif below:
+            level[i] = level[below[-1]] + 5.0 * (i - below[-1])     # ~a storey
+        else:
+            level[i] = level[above[0]] - 5.0 * (above[0] - i)
+    result = {}
+    def nearest(where, y):
+        return min(where, key=lambda i: (abs(level[i] - y), -i))
+    for point in points:
+        best = nearest(range(len(names)), point[2])
+        if inside[point]:
+            own = nearest(inside[point], point[2])
+            # a shape is a better guide than the height, unless that floor is far off in height
+            # while another one is right there (a check over a hole, a slack pixel too many…)
+            far = abs(level[own] - point[2]) - abs(level[best] - point[2])
+            best = own if far < FLOOR_SLACK else best
+        result[point] = names[best]
+    return result
+
+
+def floor_counts(checks, floor_of):
+    """{floor: number of checks} (for the floor buttons)."""
+    totals = defaultdict(int)
+    for check in checks:
+        totals[floor_of(check)] += 1
+    return dict(totals)
+
+
+def counts(found):
+    """For the legend: how many checks are in each status, and for "partial" (a status only
+    markers have) how many markers of several checks are partly available."""
+    totals = defaultdict(int)
+    for marker in found:
+        for status in marker.statuses.values():
+            totals[status] += 1
+        if marker.status == 'partial':
+            totals['partial'] += 1
+    return dict(totals)
+
+
+# ---- the list of maps -------------------------------------------------------------------------
+
+def _words(name):
+    return re.sub(r'(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', ' ', name).replace('_', ' ').strip()
+
+
+def one_age(rows):
+    """The child and adult maps of an area are nearly always the same picture, so the adult one
+    (and its alternatives, e.g. KakarikoVillage_Adult_Alternative) folds into the child one, which
+    the game names ``<Area>_Child``. Returns (rows with the places moved, {adult map: child map})."""
+    names = {p.get('map') for row in rows for p in row.get('places') or () if p.get('map')}
+    into = {}
+    for name in names:
+        base, sep, rest = name.partition('_Adult')
+        if sep and (not rest or rest.startswith('_')) and base + '_Child' in names:
+            into[name] = base + '_Child'
+    if not into:
+        return rows, into
+    result = []
+    for row in rows:
+        places = row.get('places') or ()
+        if any(p.get('map') in into for p in places):
+            # A check found at either age has a place on both maps: keep one, the child map's own
+            # (already right on that picture), else the first adult one.
+            kept = [p for p in places if p.get('map') not in into]
+            for p in places:
+                if p.get('map') in into and not any(k.get('map') == into[p['map']] for k in kept):
+                    kept.append(dict(p, map=into[p['map']]))
+            row = dict(row, places=kept)
+        result.append(row)
+    return result, into
+
+
+AGE = re.compile(r'_(Child|Adult)(?=_|$)')
+
+
+def age_of(map_name):
+    """'child', 'adult' or None (a dungeon: one map for both)."""
+    found = AGE.search(map_name)
+    return found.group(1).lower() if found else None
+
+
+def pick_age(maps, adult):
+    """One entry per area from map_list(..., ages=False): the map of the age chosen, else the
+    other age's (an area only one age visits). Those get their age in the label."""
+    chosen = {}
+    want = 'adult' if adult else 'child'
+    for name, label, count in maps:
+        key = AGE.sub('', name)
+        if key not in chosen or (age_of(name) == want and age_of(chosen[key][0]) != want):
+            chosen[key] = (name, label, count)
+    result = []
+    for name, label, count in maps:
+        if chosen.get(AGE.sub('', name), (None,))[0] == name:
+            age = age_of(name)
+            result.append((name, label + (f' ({age})' if age and age != want else ''), count))
+    return result
+
+
+def map_label(map_name, region='', ages=True):
+    """'KokiriForest_Child' -> 'Kokiri Forest (child)'; a dungeon keeps its region's name."""
+    base, _, rest = map_name.partition('_')
+    tags = [t.lower() for t in rest.split('_') if t]
+    title = region or _words(base)
+    extra = [t for t in tags if t in ('child', 'adult') and ages]
+    if 'alternative' in tags:
+        extra.append('alt.')
+    return title + (f' ({", ".join(extra)})' if extra else '')
+
+
+def map_list(rows, show_filler=False, ages=True):
+    """[(map name, label, number of checks)] for every map with at least one check, in game order
+    (rows come sorted by zone)."""
+    order, regions, numbers = [], defaultdict(lambda: defaultdict(int)), defaultdict(int)
+    for row in rows:
+        if is_filler_only(row) and not show_filler:
+            continue
+        for place in row.get('places') or ():
+            name = place.get('map')
+            if not name:
+                continue
+            if name not in numbers:
+                order.append(name)
+            numbers[name] += 1
+            regions[name][row.get('region') or ''] += 1
+    result = []
+    for name in order:
+        region = max(regions[name].items(), key=lambda kv: kv[1])[0]
+        result.append((name, map_label(name, region, ages), numbers[name], region))
+    # Areas in game order; within one area, child before adult before alternatives.
+    first = {}
+    for _, _, _, region in result:
+        first.setdefault(region, len(first))
+    age = (lambda name: 2 if 'Alternative' in name else 1 if '_Adult' in name else 0)
+    result.sort(key=lambda item: (first[item[3]], age(item[0])))
+    return [(name, label, count) for name, label, count, _ in result]
+
+
+# ---- from metres to pixels --------------------------------------------------------------------
+
+@dataclass
+class View:
+    """Top-down view of one map: world (x, z) -> canvas pixels, with zoom and pan.
+
+    Without a map image the view frames the checks themselves (their bounds plus a margin). With
+    an image, ``calibration`` = (x0, z0, metres per pixel) of the image's top-left corner.
+    """
+    width: int
+    height: int
+    bounds: tuple                    # (min x, min z, max x, max z) in metres
+    zoom: float = 1.0
+    pan_x: float = 0.0
+    pan_y: float = 0.0
+    margin: int = 28
+
+    @classmethod
+    def around(cls, found, width, height):
+        xs = [m.x for m in found] or [0.0]
+        zs = [m.z for m in found] or [0.0]
+        pad = 3.0
+        return cls(width, height, (min(xs) - pad, min(zs) - pad, max(xs) + pad, max(zs) + pad))
+
+    @property
+    def scale(self):
+        """Pixels per metre at zoom 1: the whole map fits, same scale on both axes."""
+        w = max(self.bounds[2] - self.bounds[0], 1.0)
+        h = max(self.bounds[3] - self.bounds[1], 1.0)
+        return min((self.width - 2 * self.margin) / w, (self.height - 2 * self.margin) / h) * self.zoom
+
+    def to_screen(self, x, z):
+        cx = (self.bounds[0] + self.bounds[2]) / 2
+        cz = (self.bounds[1] + self.bounds[3]) / 2
+        return (self.width / 2 + (x - cx) * self.scale + self.pan_x,
+                self.height / 2 + (z - cz) * self.scale + self.pan_y)
+
+    def to_world(self, px, py):
+        cx = (self.bounds[0] + self.bounds[2]) / 2
+        cz = (self.bounds[1] + self.bounds[3]) / 2
+        return (cx + (px - self.width / 2 - self.pan_x) / self.scale,
+                cz + (py - self.height / 2 - self.pan_y) / self.scale)
+
+    def zoom_at(self, px, py, factor, lowest=0.5, highest=12.0):
+        """Zoom by ``factor`` keeping the world point under (px, py) in place."""
+        x, z = self.to_world(px, py)
+        self.zoom = min(max(self.zoom * factor, lowest), highest)
+        sx, sy = self.to_screen(x, z)
+        self.pan_x += px - sx
+        self.pan_y += py - sy
+
+    def resize(self, width, height):
+        self.width, self.height = width, height
+
+
+def hit(found, view, px, py, size):
+    """The marker under the pointer (the topmost: last drawn), or None."""
+    half = size / 2 + 2
+    for marker in reversed(found):
+        sx, sy = view.to_screen(marker.x, marker.z)
+        if abs(px - sx) <= half and abs(py - sy) <= half:
+            return marker
+    return None
+
+
+def draw_order(found):
+    """Draw cleared markers first and the actionable ones on top."""
+    rank = {'cleared': 0, 'blocked': 1, 'unknown': 2, 'inspectable': 3, 'partial': 4, 'available': 5}
+    return sorted(found, key=lambda m: rank[m.status])

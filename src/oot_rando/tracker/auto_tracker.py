@@ -206,7 +206,7 @@ class TrackerSession:
         self._inventory = (Counter(), set())
         self._keys = dungeon_keys((self.metadata or {}).get('keys'), None)   # 0 found until a save is read
         self._fingerprint = None
-        self._logic, self._logic_error = None, ''
+        self._logic, self._logic_error, self._fixed = None, '', {}
         self._observed, self._goal = False, False
         self._link = 'none'   # see ``link``
         self._source_path = ''
@@ -236,6 +236,15 @@ class TrackerSession:
     def set_completed(self, ident, value):
         with self._lock:
             self.manual.set_completed(ident, value)
+
+    def set_note(self, ident, item):
+        """Note the item seen at a check (map tracker); empty text clears it."""
+        with self._lock:
+            self.manual.set_note(ident, item)
+
+    def notes(self):
+        with self._lock:
+            return dict(self.manual.notes)
 
     def check_state(self, ident):
         with self._lock:
@@ -268,6 +277,7 @@ class TrackerSession:
             exits = {(a, b): set(items) for a, b, items in graph['exits']}
             self._logic = Logic(data, graph['settings'], exits, graph['locations'])
             self._logic.virtual = graph['virtual']
+            self._fixed = self.fixed_items(data, self._logic)
         except (OSError, ValueError, KeyError, ImportError) as error:
             self._logic_error = str(error)
         return self._logic
@@ -300,6 +310,57 @@ class TrackerSession:
                     counts[item] = max(counts[item], rule.get('count', 1))
         return counts, known
 
+    # Locations whose item never moves with these settings, given to the logic as the N64
+    # randomizer does: the shops' own wares, enemy drops (Deku Sticks, Nuts…) and the story
+    # events (the Master Sword pedestal's "Time Travel", Ruto's letter delivered to King Zora,
+    # Pierre's Scarecrow Song, the Bombchu Bowling bombchus). Left empty, the logic can never
+    # prove a shield bought, a stick from a Deku Baba, adult Link or the way past King Zora, and
+    # every check behind them shows "logic unknown".
+    FIXED_TYPES = ('Shop', 'Drop', 'Event')
+    FIXED_LOCATIONS = ('Master Sword Pedestal',)
+
+    @classmethod
+    def fixed_items(cls, data, logic):
+        """{location: vanilla item} for those locations, leaving out every one that a check of
+        this seed stands for (a shuffled shop shelf, say): only items the seed did not move."""
+        shuffled = {name for names in (logic.virtual or {}).values() for name in names}
+        fixed = {}
+        for location in logic.location_names():
+            if location in shuffled:
+                continue
+            if data.location_type(location) in cls.FIXED_TYPES or location in cls.FIXED_LOCATIONS:
+                item = data.vanilla_item(location)
+                if item:
+                    fixed[location] = item
+        return fixed
+
+    @staticmethod
+    def saved_counts(snapshot, metadata, referenced, counts, known):
+        """Keys and tokens as the save counts them, as exact amounts: the logic then knows that
+        a check needing one more key or token is blocked (red), not "logic unknown" (yellow).
+        Small keys = found in the dungeon (DungeonInfo.<dungeon>.SmallKeyTotalNum, or all with
+        a key ring or keys removed), boss key = IsGetBossKey, tokens = their pouch count. Only
+        what the save really holds is counted; the rest stays unknown."""
+        ints = (snapshot or {}).get('int', {})
+        rows = metadata.get('keys') or []
+        for row, (dungeon, small, boss) in zip(rows, dungeon_keys(rows, snapshot)):
+            name = dungeon.replace("'", '')
+            if small and row.get('small') and int(row['small']['found']) in ints:
+                item = f'Small Key ({name})'
+                if item in referenced:
+                    counts[item] = max(counts[item], small[0])
+                    known.add(item)
+            if boss is not None and row.get('boss') and (row['boss'].get('all') or int(row['boss']['hash']) in (snapshot or {}).get('bool', {})):
+                item = f'Boss Key ({name})'
+                if item in referenced:
+                    counts[item] = max(counts[item], 1 if boss else 0)
+                    known.add(item)
+        for rule in metadata.get('counters') or ():
+            key = int(rule['hash'])
+            if key in ints:
+                counts[rule['item']] = max(counts[rule['item']], int(ints[key] or 0))
+                known.add(rule['item'])
+
     def _availability(self, snapshot, metadata):
         self._soul_reasons = {}
         logic = self._get_logic()
@@ -317,8 +378,10 @@ class TrackerSession:
             if item.startswith(('Small Key (', 'Boss Key (')) or item in (
                     'Gold Skulltula Token', 'Heart Container', 'Piece of Heart'):
                 counts[item] = max(counts[item], amount)
+        self.saved_counts(snapshot, metadata, logic.referenced, counts, known)
         placements = {location: None for location in logic.location_names()}
         placements.update({location: None for location in logic.virtual})
+        placements.update(self._fixed)
         state, available, _ = logic.sweep(placements, logic.new_state(dict(counts)))
         # Missing counters/flags are uncertainty, not proof that a check is blocked.
         optimistic = dict(counts)

@@ -1,0 +1,46 @@
+{
+ "version": 1,
+ "pins": {
+  "KokiriForest": {
+   "KF Kokiri Sword Chest": {
+    "x": -80.938,
+    "z": 34.473
+   },
+   "KF Mido House Chest 1": {
+    "x": -57.212,
+    "z": -38.693
+   },
+   "KF Mido House Chest 2": {
+    "x": -54.585,
+    "z": -41.948
+   },
+   "KF Mido House Chest 3": {
+    "x": -50.262,
+    "z": -42.013
+   },
+   "KF Mido House Chest 4": {
+    "x": -47.767,
+    "z": -38.613
+   }
+  }
+ },
+ "links": {
+  "InsideTheDekuTree": [
+   {
+    "to": "KokiriForest_Child",
+    "x": -0.127,
+    "z": 17.999,
+    "floor": "1F",
+    "angle": 180
+   }
+  ],
+  "KokiriForest_Child": [
+   {
+    "to": "InsideTheDekuTree",
+    "x": 94.212,
+    "z": -26.624,
+    "angle": 180
+   }
+  ]
+ }
+}
