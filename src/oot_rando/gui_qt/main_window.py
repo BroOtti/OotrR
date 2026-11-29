@@ -230,9 +230,9 @@ class RandomizerWindow(QMainWindow):
         midna_win = getattr(self, "_midna_window", None)
         if midna_win is not None:
             cfg = getattr(midna_win, "cfg", None)
-            cand = getattr(cfg, "longshot_binary", "") if cfg is not None else ""
-            if cand and os.path.isfile(cand):
-                return self._prefer_direct_game_binary(Path(cand))
+            resolved = cfg.resolve_game_binary() if (cfg is not None and hasattr(cfg, "resolve_game_binary")) else None
+            if resolved and os.path.isfile(resolved):
+                return Path(resolved)
 
         # 2. Auto-detect from active mods_dir / Longshot installation
         try:
@@ -267,8 +267,9 @@ class RandomizerWindow(QMainWindow):
         try:
             from oot_rando.midnas_devotion.core.config import AppConfig
             cfg = AppConfig()
-            if cfg.longshot_binary and os.path.isfile(cfg.longshot_binary):
-                return self._prefer_direct_game_binary(Path(cfg.longshot_binary))
+            resolved = cfg.resolve_game_binary()
+            if resolved and os.path.isfile(resolved):
+                return Path(resolved)
         except Exception:
             pass
 
@@ -1224,6 +1225,24 @@ class RandomizerWindow(QMainWindow):
             )
             event.ignore()
             return
+        party_worker = getattr(self.parties_page, "_worker", None)
+        if party_worker is not None and party_worker.isRunning():
+            QMessageBox.information(
+                self,
+                "Operation running",
+                "Wait for the current game operation to finish before closing.",
+            )
+            event.ignore()
+            return
+        ap_worker = getattr(self.multiworld_page, "_worker", None)
+        if ap_worker is not None and ap_worker.isRunning():
+            QMessageBox.information(
+                self,
+                "Operation running",
+                "Wait for the Multiworld operation to finish before closing.",
+            )
+            event.ignore()
+            return
         if self._turbo is not None:
             if getattr(self._turbo, "remapped", False) and self._turbo.game_is_running():
                 ans = QMessageBox.question(
@@ -1240,6 +1259,12 @@ class RandomizerWindow(QMainWindow):
                 pass
         self.tracker_page.close_overlays()
         self.multiworld_page.stop_client()
+        for bg_worker in (
+            getattr(self.tracker_page, "_refresh_worker", None),
+            getattr(self.setup_page, "_update_worker", None),
+        ):
+            if bg_worker is not None and bg_worker.isRunning():
+                bg_worker.wait(2000)
         super().closeEvent(event)
 
 

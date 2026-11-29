@@ -157,14 +157,22 @@ class Phase3MidnaTests(unittest.TestCase):
                     self.assertIn("OuterShellMarker", app.styleSheet())
 
                     labels = [win.seed_combo.itemText(i) for i in range(win.seed_combo.count())]
-                    self.assertEqual(len(labels), 3)
+                    self.assertEqual(len(labels), 2)
                     self.assertIn("Active Party: Friday Race Group", labels[0])
                     self.assertIn("Seed: forest-sprint", labels[0])
                     self.assertIn("Party: Casual Co-op", labels[1])
                     self.assertIn("Seed: water-gauntlet", labels[1])
+                    self.assertFalse(win.cb_vanilla_playthrough.isChecked())
+
+                    win.cb_vanilla_playthrough.setChecked(True)
+                    self.assertIsNone(win._effective_seed_path())
+                    self.assertFalse(win.seed_combo.isEnabled())
+                    self.assertIn("Vanilla Playthrough", win.summary_label.text())
 
                     snap_p = str(p_act / "snapshots" / "rev1" / "seed")
                     self.assertTrue(win.select_seed_for_artifact(snap_p))
+                    self.assertFalse(win.cb_vanilla_playthrough.isChecked())
+                    self.assertTrue(win.seed_combo.isEnabled())
                     self.assertEqual(win.seed_combo.currentIndex(), 0)
                     self.assertIn("Party: Friday Race Group", win.summary_label.text())
 

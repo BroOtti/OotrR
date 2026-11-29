@@ -702,11 +702,29 @@ def verify(nup_path, seed_dir):
                     report['progressive_gifts'] = report.get('progressive_gifts', 0) + 1
             if path == 'Event/EventFlow/OpeningEvent.bfevfl.zs':
                 # Seed bag and quiver given silently at the end of the opening.
-                from oot_rando.randomizer.randomizer_core import starting_pouch_items
+                from oot_rando.randomizer.randomizer_core import (
+                    STARTING_ITEMS,
+                    starting_heart_values,
+                    starting_pouch_items,
+                )
+                from oot_rando.patching import adult_start as _adult_start
                 from oot_rando.patching.event_patch import starting_item_events
-                given = starting_pouch_items({'archipelago': manifest.get('archipelago'),
-                                              'starting': manifest.get('starting'),
-                                              'options': (manifest.get('settings') or {}).get('full')})
+                full_ctx = {'archipelago': manifest.get('archipelago'),
+                            'starting': manifest.get('starting'),
+                            'options': (manifest.get('settings') or {}).get('full')}
+                mf_start_vals = manifest.get('start_values') or {}
+                heart_vals = starting_heart_values(full_ctx)
+                has_heart_start_vals = bool(heart_vals) and 'PlayerStatus.MaxLife' in mf_start_vals
+                if heart_vals and not has_heart_start_vals:
+                    # Legacy seeds generated before starting_heart_values pushed raw heart actors to the pouch.
+                    raw_starting = ((full_ctx.get('archipelago') or {}).get('starting')
+                                    if full_ctx.get('archipelago') else full_ctx.get('starting')) or []
+                    opts = full_ctx.get('options')
+                    held = (_adult_start.START_ACTORS
+                            if _adult_start.enabled(opts) and not (opts or {}).get('shuffle_master_sword') else ())
+                    given = list(STARTING_ITEMS) + list(held) + [s['actor'] for s in raw_starting]
+                else:
+                    given = starting_pouch_items(full_ctx)
                 for item, name in zip(given, starting_item_events(given)):
                     before[name] = {'Num': 1, 'IsEquipDIrect': False,
                                                         'IsSetMessageTargetActorName': False,
@@ -715,6 +733,8 @@ def verify(nup_path, seed_dir):
                 from oot_rando.patching.event_patch import start_value_events
                 from oot_rando.patching.key_adapter import start_dungeon_values
                 values = start_dungeon_values((manifest.get('settings') or {}).get('full') or {})
+                if has_heart_start_vals:
+                    values = dict(values, **heart_vals)
                 if 'clock' in (manifest.get('skips', {}).get('story_fixes') or {}):
                     from oot_rando.patching.story_fixes import story_start_values
                     values = dict(values, **story_start_values())

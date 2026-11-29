@@ -103,8 +103,15 @@ class QtAppState(QObject):
         self.nup: str = str(self.app_state.get("game_file") or self.app_state.get("nup") or "")
         self.mods: str = str(self.app_state.get("mods_dir") or self.app_state.get("mods") or "")
         self.auto_save: bool = self.app_state.get("auto_save", True) is not False
+        self.hud_show_rewards: bool = self.app_state.get("hud_show_rewards", True) is not False
         self.hud_show_songs: bool = self.app_state.get("hud_show_songs", True) is not False
         self.hud_show_keys: bool = self.app_state.get("hud_show_keys", True) is not False
+        self.hud_show_souls: bool = self.app_state.get("hud_show_souls", True) is not False
+        self.hud_show_rupees: bool = self.app_state.get("hud_show_rupees", True) is not False
+        self.hud_show_skulltulas: bool = self.app_state.get("hud_show_skulltulas", True) is not False
+        self.hud_show_hearts: bool = self.app_state.get("hud_show_hearts", True) is not False
+        self.hud_show_heart_pieces: bool = self.app_state.get("hud_show_heart_pieces", True) is not False
+        self.hud_show_checks: bool = self.app_state.get("hud_show_checks", True) is not False
         self.hud_bg_opacity: int = max(0, min(90, int(self.app_state.get("hud_bg_opacity", 0) or 0)))
         self.save_path: str = str(self.app_state.get("save_path") or "") if not self.auto_save else ""
         self.slot: str = str(self.app_state.get("slot") or "My game")
@@ -277,21 +284,55 @@ class QtAppState(QObject):
         self.experimental_updates = bool(enabled)
         self.write_app_state(experimental_updates=self.experimental_updates)
 
-    def set_hud_show_songs(self, enabled: bool) -> None:
-        val = bool(enabled)
-        if val == self.hud_show_songs:
+    HUD_SECTION_KEYS = (
+        "rewards",
+        "songs",
+        "keys",
+        "souls",
+        "rupees",
+        "skulltulas",
+        "hearts",
+        "heart_pieces",
+        "checks",
+    )
+
+    def hud_sections_dict(self) -> Dict[str, bool]:
+        return {k: bool(getattr(self, f"hud_show_{k}", True)) for k in self.HUD_SECTION_KEYS}
+
+    def set_hud_section(self, key: str, enabled: bool) -> None:
+        if key not in self.HUD_SECTION_KEYS:
             return
-        self.hud_show_songs = val
-        self.write_app_state(hud_show_songs=self.hud_show_songs)
+        attr = f"hud_show_{key}"
+        val = bool(enabled)
+        if getattr(self, attr, True) == val:
+            return
+        setattr(self, attr, val)
+        self.write_app_state(**{attr: val})
         self.hud_sections_changed.emit()
 
+    def set_hud_sections_bulk(self, sections: Dict[str, bool], bg_opacity: Optional[int] = None) -> None:
+        updates: Dict[str, Any] = {}
+        for k in self.HUD_SECTION_KEYS:
+            if k in sections:
+                attr = f"hud_show_{k}"
+                val = bool(sections[k])
+                if getattr(self, attr, True) != val:
+                    setattr(self, attr, val)
+                    updates[attr] = val
+        if bg_opacity is not None:
+            op = max(0, min(90, int(bg_opacity)))
+            if op != self.hud_bg_opacity:
+                self.hud_bg_opacity = op
+                updates["hud_bg_opacity"] = op
+        if updates:
+            self.write_app_state(**updates)
+            self.hud_sections_changed.emit()
+
+    def set_hud_show_songs(self, enabled: bool) -> None:
+        self.set_hud_section("songs", enabled)
+
     def set_hud_show_keys(self, enabled: bool) -> None:
-        val = bool(enabled)
-        if val == self.hud_show_keys:
-            return
-        self.hud_show_keys = val
-        self.write_app_state(hud_show_keys=self.hud_show_keys)
-        self.hud_sections_changed.emit()
+        self.set_hud_section("keys", enabled)
 
     def set_hud_bg_opacity(self, pct: int) -> None:
         val = max(0, min(90, int(pct)))

@@ -93,19 +93,76 @@ def ap_records(settings):
     return records(settings.archipelago['remote'])
 
 
+HEART_CONTAINER_ACTORS = frozenset(('Obj_Heart_Container',))
+HEART_PIECE_ACTORS = frozenset((
+    'Obj_Heart_Piece',
+    'Obj_GerudoValley_Heart_Piece',
+    'Obj_Heart_Piece_Digging_Hole',
+    'Obj_Heart_Piece_MiniGame',
+    'Pouch_Heart_Piece',
+))
+DEFAULT_QUARTER_HEARTS = 12
+MAX_QUARTER_HEARTS = 80
+
+
+def _starting_entries(full):
+    full = full or {}
+    return ((full.get('archipelago') or {}).get('starting') if full.get('archipelago') else full.get('starting')) or []
+
+
+def starting_heart_values(full):
+    """Saved PlayerStatus.MaxLife / Life start values for starting Heart Containers & 4-piece sets.
+
+    ``PouchData.Obj_Heart_Container`` does not exist in GameDataList, and
+    ``EventTriggerAddOrRemovePouchContent`` during OpeningEvent does not run
+    ``Dm_SY_Get::CheckHeart`` (``EventTriggerRecoverByCureItem``). Full starting
+    hearts are therefore written directly to ``PlayerStatus.MaxLife`` and
+    ``PlayerStatus.Life`` (quarter-hearts, 12..80), while only ``pieces % 4``
+    ``Obj_Heart_Piece`` actors are pushed to the pouch.
+    """
+    containers = 0
+    pieces = 0
+    for entry in _starting_entries(full):
+        actor = entry.get('actor', '') if isinstance(entry, dict) else ''
+        item = entry.get('item', '') if isinstance(entry, dict) else str(entry or '')
+        if actor in HEART_CONTAINER_ACTORS or item == 'Heart Container':
+            containers += 1
+        elif actor in HEART_PIECE_ACTORS or item in ('Piece of Heart', 'Piece of Heart (Treasure Chest Game)'):
+            pieces += 1
+    extra_hearts = containers + (pieces // 4)
+    if extra_hearts <= 0:
+        return {}
+    quarters = min(MAX_QUARTER_HEARTS, DEFAULT_QUARTER_HEARTS + 4 * extra_hearts)
+    return {'PlayerStatus.Life': quarters, 'PlayerStatus.MaxLife': quarters}
+
+
 def starting_pouch_items(full):
     """Actors given silently at the end of the opening: bag, quiver, starting items.
 
     Starting items come from the Archipelago patch, else from the starting
-    inventory option (solo seed, ``full['starting']``).
+    inventory option (solo seed, ``full['starting']``). Heart Containers and full
+    4-piece Heart Piece sets are applied via ``starting_heart_values``; only the
+    0..3 remainder ``Obj_Heart_Piece`` actors are added to the pouch.
     """
     full = full or {}
-    starting = (full.get('archipelago') or {}).get('starting') if full.get('archipelago') else full.get('starting')
+    starting = _starting_entries(full)
     options = full.get('options')
     # With the Master Sword shuffled, it is a find like any other: not given at start.
     held = (adult_start.START_ACTORS
             if adult_start.enabled(options) and not (options or {}).get('shuffle_master_sword') else ())
-    return list(STARTING_ITEMS) + list(held) + [s['actor'] for s in starting or []]
+    non_heart_actors = []
+    piece_actors = []
+    for s in starting:
+        actor = s['actor']
+        item = s.get('item', '')
+        if actor in HEART_CONTAINER_ACTORS or item == 'Heart Container':
+            continue
+        if actor in HEART_PIECE_ACTORS or item in ('Piece of Heart', 'Piece of Heart (Treasure Chest Game)'):
+            piece_actors.append('Obj_Heart_Piece')
+            continue
+        non_heart_actors.append(actor)
+    rem_pieces = piece_actors[:len(piece_actors) % 4]
+    return list(STARTING_ITEMS) + list(held) + non_heart_actors + rem_pieces
 # Archipelago goal flag: after Defeat_Ganon's native "Complete" step (Ganon's death),
 # before the transition to Dm_Ending_0000.
 GOAL_FLOW, GOAL_EVENT = 'Event/EventFlow/Defeat_Ganon.bfevfl.zs', 'Event37'
@@ -770,6 +827,7 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                 extra_raw[opening], story['adult_start'] = adult_start.patch_opening(extra_raw[opening])
             start_values = dict(start_dungeon_values(settings.full), **story_fixes.story_start_values())
             start_values.update(area_presentations.start_values())
+            start_values.update(starting_heart_values(full))
             if castle_skip:
                 start_values.update(child_castle_skip.START_VALUES)
             # Scenes marked played never open their area name frame: mark the area visited.

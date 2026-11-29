@@ -502,8 +502,19 @@ def run_build(
             emit_progress(50)
 
             # 3b. 3-way merge overlapping Pack/Actor archives (e.g. Player_Child.pack.zs
-            # modified by both playable character mods and randomizer ice traps).
+            # modified by both playable character mods and randomizer ice traps) and size-bump single-layer packs.
             merged_pack_sizes: Dict[str, int] = {}
+            for mod in core_merged_mods:
+                mod_actor_dir = os.path.join(mod.source_path, "romfs", "Pack", "Actor")
+                if not os.path.isdir(mod_actor_dir):
+                    continue
+                for fn in os.listdir(mod_actor_dir):
+                    low_fn = fn.lower()
+                    full_fn = os.path.join(mod_actor_dir, fn)
+                    if (low_fn.endswith(".pack.zs") or low_fn.endswith(".pack")) and os.path.isfile(full_fn):
+                        raw_p, _ = read_maybe_zstd(full_fn, codecs)
+                        canon_p = f"Pack/Actor/{fn[:-3]}" if low_fn.endswith(".zs") else f"Pack/Actor/{fn}"
+                        merged_pack_sizes[canon_p] = max(merged_pack_sizes.get(canon_p, 0), len(raw_p) + 8192)
             for pack_name, (pack_layers, pack_rando) in _discover_overlapping_actor_packs(
                 char_src, core_merged_mods, rando_src
             ).items():

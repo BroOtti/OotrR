@@ -15,7 +15,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
-from oot_rando.midnas_devotion.core.formats import BARS_EXTS, CodecBundle, analyze_bars_compatibility, read_bars_raw
+from oot_rando.midnas_devotion.core.formats import (
+    BARS_EXTS,
+    CodecBundle,
+    analyze_actor_pack_compatibility,
+    analyze_bars_compatibility,
+    read_bars_raw,
+    read_maybe_zstd,
+)
 
 _LOG = logging.getLogger(__name__)
 
@@ -29,6 +36,7 @@ MANAGED_MOD_NAMES = {
 }
 
 UI_MERGE_EXTS = (".blarc.zs", ".blarc", ".bntx.zs", ".bntx")
+ACTOR_PACK_EXTS = (".pack.zs", ".pack")
 
 
 def _norm_path_key(path: str) -> str:
@@ -248,18 +256,38 @@ def auto_detect_from_folder(folder: str) -> Dict[str, str]:
             result["uninstalled_seeds_dir"] = seeds_cand
             break
 
-    # Cross-platform binary detection via oot_rando.pc_port (Windows .exe + native Linux)
+    # Cross-platform direct game binary detection (never pick LongshotLauncher/updater at root_dir)
     try:
-        from oot_rando.pc_port import port_exe
+        from oot_rando.pc_port import is_port_folder, port_exe
         for cand_root in (ver_dir, root_dir):
+            if not cand_root or not is_port_folder(cand_root):
+                continue
             exe = port_exe(cand_root)
             if exe is not None and exe.is_file():
-                result["longshot_binary"] = str(exe)
+                result["longshot_binary"] = str(_prefer_direct_port_binary(Path(exe)))
                 break
     except Exception:
         _LOG.debug("Failed to detect port executable under %s", folder, exc_info=True)
 
     return result
+
+
+def _is_launcher_or_updater_binary(path: Path) -> bool:
+    name_low = path.name.lower()
+    if any(tok in name_low for tok in ("launcher", "updater", "installer", "setup", "unins")):
+        return True
+    if name_low.endswith(".appimage"):
+        return True
+    return False
+
+
+def _prefer_direct_port_binary(exe: Path) -> Path:
+    """Prefer <port>/bin/<name> over <port>/<name> launcher wrappers on Linux/Windows Longshot layouts."""
+    if exe.parent.name.lower() != "bin":
+        bin_cand = exe.parent / "bin" / exe.name
+        if bin_cand.is_file() and os.access(bin_cand, os.X_OK):
+            return bin_cand
+    return exe
 
 
 def pretty_mod_name(raw_name: str) -> str:
@@ -380,11 +408,67 @@ class AppConfig:
             return self.custom_out_dir
         return self.live_mods_dir
 
+    def resolve_game_binary(self) -> Optional[str]:
+        """Resolve the direct Longshot/Hookshot game executable, bypassing any Launcher/Updater wrapper."""
+        from oot_rando import pc_port
+
+        seen: set[str] = set()
+        port_roots: List[Path] = []
+        if self.romfs_dir:
+            rp = Path(self.romfs_dir)
+            port_roots.append(rp.parent if rp.name.lower() == "romfs" else rp)
+        if self.live_mods_dir:
+            mp = Path(self.live_mods_dir)
+            port_roots.append(mp.parent if mp.name.lower() == "mods" else mp)
+        if self.longshot_binary:
+            bp = Path(self.longshot_binary)
+            gf = pc_port.game_folder(bp)
+            if gf is not None:
+                port_roots.append(Path(gf))
+
+        for root in port_roots:
+            key = _norm_path_key(str(root))
+            if key in seen:
+                continue
+            seen.add(key)
+            if pc_port.is_port_folder(root):
+                exe = pc_port.port_exe(root)
+                if exe is not None and exe.is_file():
+                    direct = _prefer_direct_port_binary(Path(exe))
+                    if direct.is_file() and not _is_launcher_or_updater_binary(direct):
+                        return str(direct)
+
+        for hint in (self.live_mods_dir, self.romfs_dir, self.longshot_binary):
+            if not hint:
+                continue
+            layout = pc_port.longshot_layout_root(hint)
+            cand_roots = []
+            if layout is not None:
+                cand_roots.append(layout[0])
+            hp = Path(hint)
+            if hp.is_file():
+                cand_roots.append(hp.parent)
+            for lroot in cand_roots:
+                chans = pc_port.discover_longshot_channels(lroot)
+                for ch in chans:
+                    exe = pc_port.port_exe(ch["port_dir"])
+                    if exe is not None and exe.is_file():
+                        direct = _prefer_direct_port_binary(Path(exe))
+                        if direct.is_file() and not _is_launcher_or_updater_binary(direct):
+                            return str(direct)
+
+        if self.longshot_binary and os.path.isfile(self.longshot_binary):
+            bp = Path(self.longshot_binary)
+            if not _is_launcher_or_updater_binary(bp):
+                return str(_prefer_direct_port_binary(bp))
+        return None
+
     @property
     def launch_cwd(self) -> str:
-        if self.longshot_binary:
-            bin_dir = os.path.dirname(self.longshot_binary)
-            if os.path.basename(bin_dir) == "bin":
+        resolved = self.resolve_game_binary() or self.longshot_binary
+        if resolved:
+            bin_dir = os.path.dirname(resolved)
+            if os.path.basename(bin_dir).lower() == "bin":
                 return os.path.dirname(bin_dir)
             return bin_dir
         if self.romfs_dir:
@@ -851,9 +935,15 @@ class AppConfig:
             return "Texture (.bntx)"
         if low.endswith((".bars.zs", ".bars")):
             return "Audio Table (.bars)"
+        if low.startswith("pack/actor/") and low.endswith(ACTOR_PACK_EXTS):
+            return "Actor Pack (.pack)"
         if "message" in low or "mals" in low or low.endswith((".msbt", ".msbt.zs")):
             return "Message / Mals"
-        if "restbl" in low or low.endswith((".rstbl", ".rstbl.zs")):
+        if (
+            "restbl" in low
+            or "resourcesizetable" in low
+            or low.endswith((".rstbl", ".rstbl.zs", ".rsizetable", ".rsizetable.zs"))
+        ):
             return "Resource Table (RESTBL)"
         return "Other Asset"
 
@@ -1151,12 +1241,15 @@ class AppConfig:
         - 'standalone': clean drop-in folder in mods/ (still participates in .bars auto-merging)
         """
         has_ui_or_mals = False
+        has_actor_pack = False
         has_rstb = False
         has_bfres = False
         for rel in mod.rel_files:
             low = rel.replace("\\", "/").lower()
             if low.endswith(UI_MERGE_EXTS) or low.startswith("mals/"):
                 has_ui_or_mals = True
+            if low.startswith("pack/actor/") and low.endswith(ACTOR_PACK_EXTS):
+                has_actor_pack = True
             if "resourcesizetable" in low:
                 has_rstb = True
             if low.endswith(".bfres.zs"):
@@ -1164,6 +1257,8 @@ class AppConfig:
 
         if has_ui_or_mals:
             return "ui_merge"
+        if has_actor_pack:
+            return "actor_merge"
         if has_rstb or mod.origin == "linked":
             return "model_merge"
         if has_bfres and self.romfs_dir:
@@ -1371,31 +1466,45 @@ class AppConfig:
         """
         file_owners: Dict[str, List[str]] = {}
         bars_sources_by_rel: Dict[str, List[Tuple[str, str]]] = {}
+        pack_sources_by_rel: Dict[str, List[Tuple[str, str]]] = {}
+
+        def _is_actor_pack(r: str) -> bool:
+            rl = r.replace("\\", "/").lower()
+            return rl.startswith("pack/actor/") and rl.endswith(ACTOR_PACK_EXTS)
 
         # Compare against the currently selected Step 1 Character + Randomizer seed directly
         if char_path and os.path.isdir(os.path.join(char_path, "romfs")):
             c_label = pretty_mod_name(os.path.basename(char_path))
             for rel in self._walk_romfs_rel(char_path):
                 file_owners.setdefault(rel, []).append(c_label)
+                full_cp = os.path.join(char_path, "romfs", *rel.split("/"))
                 if rel.endswith(BARS_EXTS):
-                    bars_sources_by_rel.setdefault(rel, []).append((c_label, os.path.join(char_path, "romfs", rel)))
+                    bars_sources_by_rel.setdefault(rel, []).append((c_label, full_cp))
+                elif _is_actor_pack(rel):
+                    pack_sources_by_rel.setdefault(rel, []).append((c_label, full_cp))
 
         if rando_path and os.path.isdir(os.path.join(rando_path, "romfs")):
             r_label = "Randomizer Seed"
             for rel in self._walk_romfs_rel(rando_path):
                 file_owners.setdefault(rel, []).append(r_label)
+                full_rp = os.path.join(rando_path, "romfs", *rel.split("/"))
                 if rel.endswith(BARS_EXTS):
-                    bars_sources_by_rel.setdefault(rel, []).append((r_label, os.path.join(rando_path, "romfs", rel)))
+                    bars_sources_by_rel.setdefault(rel, []).append((r_label, full_rp))
+                elif _is_actor_pack(rel):
+                    pack_sources_by_rel.setdefault(rel, []).append((r_label, full_rp))
 
         for mod in enabled_mods:
             if self.is_malon_skeleton_conflict(char_path, mod.source_path):
                 continue
             for rel in mod.rel_files:
                 file_owners.setdefault(rel, []).append(mod.name)
-                if rel.endswith(BARS_EXTS):
+                if rel.endswith(BARS_EXTS) or _is_actor_pack(rel):
                     p = self.resolve_mod_file_path(mod, rel)
                     if os.path.isfile(p):
-                        bars_sources_by_rel.setdefault(rel, []).append((mod.name, p))
+                        if rel.endswith(BARS_EXTS):
+                            bars_sources_by_rel.setdefault(rel, []).append((mod.name, p))
+                        else:
+                            pack_sources_by_rel.setdefault(rel, []).append((mod.name, p))
 
         real_conflicts: Dict[str, List[str]] = {}
         auto_merged: Dict[str, Tuple[List[str], List[str]]] = {}
@@ -1410,12 +1519,29 @@ class AppConfig:
             if "resourcesizetable" in low:
                 auto_merged[rel] = (owners, ["Memory table (RESTBL)"])
                 continue
-            if low.startswith("mals/") and low.endswith(".sarc.zs"):
+            if low.startswith("mals/") and low.endswith((".sarc.zs", ".sarc")):
                 auto_merged[rel] = (owners, ["Dialogue (Mals)"])
                 continue
             if low.endswith(UI_MERGE_EXTS):
                 auto_merged[rel] = (owners, ["UI archive"])
                 continue
+            if low.startswith("pack/actor/") and low.endswith(ACTOR_PACK_EXTS):
+                van_pack = os.path.join(self.romfs_dir, *rel.split("/")) if self.romfs_dir else ""
+                psources = pack_sources_by_rel.get(rel, [])
+                if van_pack and os.path.isfile(van_pack) and len(psources) >= 2:
+                    if not codecs_checked:
+                        codecs = self.get_codecs()
+                        codecs_checked = True
+                    if codecs is not None:
+                        try:
+                            base_raw, _ = read_maybe_zstd(van_pack, codecs)
+                            blobs = [(name, read_maybe_zstd(p, codecs)[0]) for name, p in psources]
+                            ok_pack, pack_reasons, _ = analyze_actor_pack_compatibility(base_raw, blobs)
+                            if ok_pack:
+                                auto_merged[rel] = ([n for n, _ in blobs], pack_reasons or ["Actor pack (3-way SARC)"])
+                                continue
+                        except Exception:
+                            _LOG.debug("Actor pack compatibility analysis failed for %s", rel, exc_info=True)
             if rel.endswith(BARS_EXTS):
                 van_p = os.path.join(self.romfs_dir, rel)
                 sources = bars_sources_by_rel.get(rel, [])

@@ -134,7 +134,8 @@ def _raw_overlay_model(inventory, readable, tracked, checks, states, keys=()):
     key_cells = [{'dungeon': dungeon, 'abbr': KEY_ABBR.get(dungeon, dungeon[:2]), 'small': small, 'boss': boss,
                   'complete': (small is None or small[0] >= small[1]) and boss is not False}
                  for dungeon, small, boss in keys or ()]
-    return {'cells': cells, 'songs': songs, 'keys': key_cells, 'souls': soul_count, 'done': done, 'total': len(checks)}
+    hearts_val = max(3, int(inventory.get('Hearts') or (3 + int(inventory.get('Heart Container', 0)) + int(inventory.get('Piece of Heart', 0)) // 4)))
+    return {'cells': cells, 'songs': songs, 'keys': key_cells, 'souls': soul_count, 'hearts': hearts_val, 'done': done, 'total': len(checks)}
 
 
 # ---------------------------------------------------------------- Windows window

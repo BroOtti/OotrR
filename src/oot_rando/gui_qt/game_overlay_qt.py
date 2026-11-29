@@ -300,11 +300,40 @@ class _HudCanvas(QWidget):
         self.model: Dict[str, Any] = game_overlay.overlay_model({}, set(), set(), [], {})
         self.scale_factor: float = 1.0
         self.search_dirs: List[Path] = [Path(d) for d in _icon_search_dirs(state_dir() / "icons")]
-        self.show_songs: bool = True
-        self.show_keys: bool = True
+        self.sections: Dict[str, bool] = {
+            "rewards": True,
+            "songs": True,
+            "keys": True,
+            "souls": True,
+            "rupees": True,
+            "skulltulas": True,
+            "hearts": True,
+            "heart_pieces": True,
+            "checks": True,
+        }
         self.bg_opacity: int = 0
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self._recompute_size()
+
+    @property
+    def show_songs(self) -> bool:
+        return bool(self.sections.get("songs", True))
+
+    @property
+    def show_keys(self) -> bool:
+        return bool(self.sections.get("keys", True))
+
+    def _visible_cells(self) -> List[List[Dict[str, Any]]]:
+        cells = self.model.get("cells") or []
+        if self.sections.get("rewards", True):
+            return list(cells)
+        return list(cells[:3])
+
+    def _has_counter_row(self) -> bool:
+        return any(
+            self.sections.get(k, True)
+            for k in ("skulltulas", "hearts", "heart_pieces", "rupees")
+        )
 
     def set_data(self, model: Dict[str, Any], scale: float, search_dirs: List[Path]) -> None:
         self.model = model
@@ -313,9 +342,17 @@ class _HudCanvas(QWidget):
         self._recompute_size()
         self.update()
 
-    def set_sections(self, show_songs: bool, show_keys: bool) -> None:
-        self.show_songs = bool(show_songs)
-        self.show_keys = bool(show_keys)
+    def set_sections(self, show_songs=True, show_keys: bool = True, **extra: bool) -> None:
+        if isinstance(show_songs, dict):
+            for k, v in show_songs.items():
+                if k in self.sections:
+                    self.sections[k] = bool(v)
+        else:
+            self.sections["songs"] = bool(show_songs)
+            self.sections["keys"] = bool(show_keys)
+            for k, v in extra.items():
+                if k in self.sections:
+                    self.sections[k] = bool(v)
         self._recompute_size()
         self.update()
 
@@ -336,9 +373,9 @@ class _HudCanvas(QWidget):
     def _recompute_size(self) -> None:
         cell, gap, pad, line = self._metrics()
         s = self.scale_factor
-        cells = self.model.get("cells") or []
-        songs = (self.model.get("songs") or []) if self.show_songs else []
-        keys = (self.model.get("keys") or []) if self.show_keys else []
+        cells = self._visible_cells()
+        songs = (self.model.get("songs") or []) if self.sections.get("songs", True) else []
+        keys = (self.model.get("keys") or []) if self.sections.get("keys", True) else []
         cols = max([len(row) for row in cells] + [len(keys)] + [9])
         w = 2 * pad + cols * cell + max(0, cols - 1) * gap
         rows = len(cells)
@@ -354,9 +391,14 @@ class _HudCanvas(QWidget):
             h += scell + gap + max(2, int(round(2 * s)))
         if keys:
             h += cell + gap
-        text_lines = 2 + bool(self.model.get("souls"))  # GS/Rupees + optional Souls + Checks
-        h += max(3, int(round(4 * s))) + text_lines * line
-        self.setFixedSize(max(160, w), max(90, h))
+        text_lines = (
+            int(self._has_counter_row())
+            + int(bool(self.model.get("souls")) and bool(self.sections.get("souls", True)))
+            + int(bool(self.sections.get("checks", True)))
+        )
+        if text_lines > 0:
+            h += max(3, int(round(4 * s))) + text_lines * line
+        self.setFixedSize(max(160, w), max(64, h))
 
     @staticmethod
     def _draw_outlined_text(
@@ -416,7 +458,7 @@ class _HudCanvas(QWidget):
         bold_font.setBold(True)
 
         y = pad
-        cells = self.model.get("cells") or []
+        cells = self._visible_cells()
         for row in cells:
             x = pad
             for entry in row:
@@ -567,101 +609,160 @@ class _HudCanvas(QWidget):
             )
             y += line
 
-        # Gold Skulltula Tokens (left) & Rupees (right) with game icons + outlined text
-        skulls = max(0, int(self.model.get("skulltulas") or 0))
-        rupees = max(0, int(self.model.get("rupees") or 0))
-        stat_ico = max(11, int(round(13 * s)))
-        gs_pm = _resolve_hud_icon("Item_Token_Gold", self.search_dirs, stat_ico, skulls > 0)
-        gs_x = float(pad)
-        if not gs_pm.isNull():
-            p.drawPixmap(int(round(gs_x)), int(round(y + (line - gs_pm.height()) / 2.0)), gs_pm)
-            gs_x += gs_pm.width() + max(3.0, 3.0 * s)
-        else:
-            self._draw_outlined_text(
-                p, QRectF(gs_x, y, 22 * s, line), "GS", QColor("#e6c253"), shadow_c, small_font,
-                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-            )
-            gs_x += 18 * s
-        self._draw_outlined_text(
-            p, QRectF(gs_x, y, w * 0.45, line), str(skulls),
-            QColor("#e6c253") if skulls > 0 else missing_c, shadow_c, bold_font,
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-        )
+        # Dynamic counters row: Gold Skulltulas, Total Hearts, Heart Pieces, and Rupees
+        if self._has_counter_row():
+            stat_ico = max(11, int(round(13 * s)))
+            ico_gap = max(3.0, 3.0 * s)
+            p.setFont(bold_font)
+            fm_bold = p.fontMetrics()
+            counter_widgets = []
 
-        # Heart Pieces (x/4) centered between Gold Skulltulas and Rupees
-        hp = max(0, int(self.model.get("heart_pieces") or 0)) % 4
-        hp_txt = f"{hp}/4"
-        p.setFont(bold_font)
-        hp_tw = p.fontMetrics().horizontalAdvance(hp_txt)
-        hp_ico = float(stat_ico)
-        hp_gap = max(3.0, 3.0 * s)
-        hp_total_w = hp_ico + hp_gap + hp_tw
-        hp_x = (w - hp_total_w) / 2.0
-        hp_y = y + (line - hp_ico) / 2.0
+            def _make_heart_path(hx: float, hy: float, hsz: float) -> QPainterPath:
+                hpath = QPainterPath()
+                cxh = hx + hsz * 0.5
+                hpath.moveTo(cxh, hy + hsz * 0.92)
+                hpath.cubicTo(hx + hsz * 0.02, hy + hsz * 0.58, hx, hy + hsz * 0.14, hx + hsz * 0.28, hy + hsz * 0.08)
+                hpath.cubicTo(hx + hsz * 0.42, hy + hsz * 0.05, cxh, hy + hsz * 0.22, cxh, hy + hsz * 0.28)
+                hpath.cubicTo(cxh, hy + hsz * 0.22, hx + hsz * 0.58, hy + hsz * 0.05, hx + hsz * 0.72, hy + hsz * 0.08)
+                hpath.cubicTo(hx + hsz, hy + hsz * 0.14, hx + hsz * 0.98, hy + hsz * 0.58, cxh, hy + hsz * 0.92)
+                hpath.closeSubpath()
+                return hpath
 
-        hp_path = QPainterPath()
-        cx_h = hp_x + hp_ico * 0.5
-        hp_path.moveTo(cx_h, hp_y + hp_ico * 0.92)
-        hp_path.cubicTo(hp_x + hp_ico * 0.02, hp_y + hp_ico * 0.58, hp_x, hp_y + hp_ico * 0.14, hp_x + hp_ico * 0.28, hp_y + hp_ico * 0.08)
-        hp_path.cubicTo(hp_x + hp_ico * 0.42, hp_y + hp_ico * 0.05, cx_h, hp_y + hp_ico * 0.22, cx_h, hp_y + hp_ico * 0.28)
-        hp_path.cubicTo(cx_h, hp_y + hp_ico * 0.22, hp_x + hp_ico * 0.58, hp_y + hp_ico * 0.05, hp_x + hp_ico * 0.72, hp_y + hp_ico * 0.08)
-        hp_path.cubicTo(hp_x + hp_ico, hp_y + hp_ico * 0.14, hp_x + hp_ico * 0.98, hp_y + hp_ico * 0.58, cx_h, hp_y + hp_ico * 0.92)
-        hp_path.closeSubpath()
+            if self.sections.get("skulltulas", True):
+                skulls = max(0, int(self.model.get("skulltulas") or 0))
+                gs_txt = str(skulls)
+                gs_tw = fm_bold.horizontalAdvance(gs_txt)
+                gs_pm = _resolve_hud_icon("Item_Token_Gold", self.search_dirs, stat_ico, skulls > 0)
+                gs_iw = float(gs_pm.width()) if not gs_pm.isNull() else float(16 * s)
+                gs_w = gs_iw + ico_gap + gs_tw
 
-        p.save()
-        p.setClipPath(hp_path)
-        p.fillRect(QRectF(hp_x, hp_y, hp_ico, hp_ico), QColor(52, 58, 64, 195))
-        half_h = hp_ico * 0.5
-        quads = (
-            QRectF(hp_x + half_h, hp_y, half_h + 1.0, half_h),
-            QRectF(hp_x + half_h, hp_y + half_h, half_h + 1.0, half_h + 1.0),
-            QRectF(hp_x, hp_y + half_h, half_h, half_h + 1.0),
-            QRectF(hp_x, hp_y, half_h, half_h),
-        )
-        for q_idx in range(hp):
-            p.fillRect(quads[q_idx], QColor("#e8566a"))
-        p.setPen(QPen(QColor(16, 16, 16, 180), max(0.8, 0.9 * s)))
-        p.drawLine(QPointF(cx_h, hp_y), QPointF(cx_h, hp_y + hp_ico))
-        p.drawLine(QPointF(hp_x, hp_y + half_h), QPointF(hp_x + hp_ico, hp_y + half_h))
-        p.restore()
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.setPen(QPen(QColor("#f5d6db") if hp > 0 else missing_c, max(1.0, 1.1 * s)))
-        p.drawPath(hp_path)
+                def _draw_gs(bx: float, _gs=skulls, _txt=gs_txt, _pm=gs_pm, _iw=gs_iw, _tw=gs_tw) -> None:
+                    if not _pm.isNull():
+                        p.drawPixmap(int(round(bx)), int(round(y + (line - _pm.height()) / 2.0)), _pm)
+                    else:
+                        self._draw_outlined_text(
+                            p, QRectF(bx, y, _iw + 4, line), "GS", QColor("#e6c253"), shadow_c, small_font,
+                            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                        )
+                    self._draw_outlined_text(
+                        p, QRectF(bx + _iw + ico_gap, y, _tw + 6.0, line), _txt,
+                        QColor("#e6c253") if _gs > 0 else missing_c, shadow_c, bold_font,
+                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    )
 
-        self._draw_outlined_text(
-            p, QRectF(hp_x + hp_ico + hp_gap, y, hp_tw + 6.0, line), hp_txt,
-            QColor("#f2798a") if hp > 0 else missing_c, shadow_c, bold_font,
-            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-        )
+                counter_widgets.append(("skulltulas", gs_w, _draw_gs))
 
-        rp_txt = str(rupees)
-        p.setFont(bold_font)
-        rp_tw = p.fontMetrics().horizontalAdvance(rp_txt)
-        rp_pm = _resolve_hud_icon("Obj_Rupee_Green", self.search_dirs, stat_ico, rupees > 0)
-        rp_right = float(w - pad)
-        self._draw_outlined_text(
-            p, QRectF(pad, y, w - 2 * pad, line), rp_txt,
-            QColor("#5ce08e") if rupees > 0 else missing_c, shadow_c, bold_font,
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-        )
-        if not rp_pm.isNull():
-            p.drawPixmap(
-                int(round(rp_right - rp_tw - rp_pm.width() - max(3.0, 3.0 * s))),
-                int(round(y + (line - rp_pm.height()) / 2.0)),
-                rp_pm,
-            )
-        else:
-            self._draw_outlined_text(
-                p, QRectF(rp_right - rp_tw - 14 * s, y, 12 * s, line), "◆",
-                QColor("#5ce08e"), shadow_c, small_font,
-                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-            )
-        y += line
+            if self.sections.get("hearts", True):
+                hearts_n = max(3, int(self.model.get("hearts") or 3))
+                ht_txt = str(hearts_n)
+                ht_tw = fm_bold.horizontalAdvance(ht_txt)
+                ht_ico = float(stat_ico)
+                ht_w = ht_ico + ico_gap + ht_tw
+
+                def _draw_hearts(bx: float, _hn=hearts_n, _txt=ht_txt, _ico=ht_ico, _tw=ht_tw) -> None:
+                    hy = y + (line - _ico) / 2.0
+                    hpath = _make_heart_path(bx, hy, _ico)
+                    p.save()
+                    p.setBrush(QColor("#e03e52"))
+                    p.setPen(QPen(QColor("#ffd6dc"), max(0.9, 1.0 * s)))
+                    p.drawPath(hpath)
+                    p.restore()
+                    self._draw_outlined_text(
+                        p, QRectF(bx + _ico + ico_gap, y, _tw + 6.0, line), _txt,
+                        QColor("#ff8fa0") if _hn > 3 else text_c, shadow_c, bold_font,
+                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    )
+
+                counter_widgets.append(("hearts", ht_w, _draw_hearts))
+
+            if self.sections.get("heart_pieces", True):
+                hp = max(0, int(self.model.get("heart_pieces") or 0)) % 4
+                hp_txt = f"{hp}/4"
+                hp_tw = fm_bold.horizontalAdvance(hp_txt)
+                hp_ico = float(stat_ico)
+                hp_w = hp_ico + ico_gap + hp_tw
+
+                def _draw_hp(bx: float, _hp=hp, _txt=hp_txt, _ico=hp_ico, _tw=hp_tw) -> None:
+                    hy = y + (line - _ico) / 2.0
+                    cxh = bx + _ico * 0.5
+                    hpath = _make_heart_path(bx, hy, _ico)
+                    p.save()
+                    p.setClipPath(hpath)
+                    p.fillRect(QRectF(bx, hy, _ico, _ico), QColor(52, 58, 64, 195))
+                    half_h = _ico * 0.5
+                    quads = (
+                        QRectF(bx + half_h, hy, half_h + 1.0, half_h),
+                        QRectF(bx + half_h, hy + half_h, half_h + 1.0, half_h + 1.0),
+                        QRectF(bx, hy + half_h, half_h, half_h + 1.0),
+                        QRectF(bx, hy, half_h, half_h),
+                    )
+                    for q_idx in range(_hp):
+                        p.fillRect(quads[q_idx], QColor("#e8566a"))
+                    p.setPen(QPen(QColor(16, 16, 16, 180), max(0.8, 0.9 * s)))
+                    p.drawLine(QPointF(cxh, hy), QPointF(cxh, hy + _ico))
+                    p.drawLine(QPointF(bx, hy + half_h), QPointF(bx + _ico, hy + half_h))
+                    p.restore()
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.setPen(QPen(QColor("#f5d6db") if _hp > 0 else missing_c, max(1.0, 1.1 * s)))
+                    p.drawPath(hpath)
+                    self._draw_outlined_text(
+                        p, QRectF(bx + _ico + ico_gap, y, _tw + 6.0, line), _txt,
+                        QColor("#f2798a") if _hp > 0 else missing_c, shadow_c, bold_font,
+                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    )
+
+                counter_widgets.append(("heart_pieces", hp_w, _draw_hp))
+
+            if self.sections.get("rupees", True):
+                rupees = max(0, int(self.model.get("rupees") or 0))
+                rp_txt = str(rupees)
+                rp_tw = fm_bold.horizontalAdvance(rp_txt)
+                rp_pm = _resolve_hud_icon("Obj_Rupee_Green", self.search_dirs, stat_ico, rupees > 0)
+                rp_iw = float(rp_pm.width()) if not rp_pm.isNull() else float(12 * s)
+                rp_w = rp_iw + ico_gap + rp_tw
+
+                def _draw_rp(bx: float, _rp=rupees, _txt=rp_txt, _pm=rp_pm, _iw=rp_iw, _tw=rp_tw) -> None:
+                    if not _pm.isNull():
+                        p.drawPixmap(int(round(bx)), int(round(y + (line - _pm.height()) / 2.0)), _pm)
+                    else:
+                        self._draw_outlined_text(
+                            p, QRectF(bx, y, _iw + 2, line), "◆", QColor("#5ce08e"), shadow_c, small_font,
+                            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                        )
+                    self._draw_outlined_text(
+                        p, QRectF(bx + _iw + ico_gap, y, _tw + 6.0, line), _txt,
+                        QColor("#5ce08e") if _rp > 0 else missing_c, shadow_c, bold_font,
+                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                    )
+
+                counter_widgets.append(("rupees", rp_w, _draw_rp))
+
+            avail_cw = max(1.0, float(w - 2 * pad))
+            n_cw = len(counter_widgets)
+            if n_cw == 1:
+                cname, cw, cdraw = counter_widgets[0]
+                if cname == "rupees":
+                    cdraw(float(w - pad) - cw)
+                elif cname in ("hearts", "heart_pieces"):
+                    cdraw((w - cw) / 2.0)
+                else:
+                    cdraw(float(pad))
+            else:
+                total_cw = sum(cw for _, cw, _ in counter_widgets)
+                step_gap = max(4.0, (avail_cw - total_cw) / float(n_cw - 1))
+                cx_cur = float(pad)
+                for idx_c, (_cname, cw, cdraw) in enumerate(counter_widgets):
+                    if idx_c == n_cw - 1:
+                        cx_cur = max(cx_cur, float(w - pad) - cw)
+                    cdraw(cx_cur)
+                    cx_cur += cw + step_gap
+            y += line
 
         souls = self.model.get("souls")
-        if souls:
+        if souls and self.sections.get("souls", True):
             _draw_count("Souls", int(souls[0]), int(souls[1]))
-        _draw_count("Checks", int(self.model.get("done") or 0), int(self.model.get("total") or 0))
+        if self.sections.get("checks", True):
+            _draw_count("Checks", int(self.model.get("done") or 0), int(self.model.get("total") or 0))
         p.end()
 
 class QtGameHud(QWidget):
@@ -773,19 +874,11 @@ class QtGameHud(QWidget):
         self.opacity_slider.valueChanged.connect(self._on_opacity_changed)
         hdr.addWidget(self.opacity_slider)
 
-        self.songs_btn = QPushButton("Songs", self.panel)
-        self.songs_btn.setCheckable(True)
-        self.songs_btn.setToolTip("Show or hide the Songs row on the overlay")
-        self.songs_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.songs_btn.toggled.connect(self._on_songs_toggled)
-        hdr.addWidget(self.songs_btn)
-
-        self.keys_btn = QPushButton("Keys", self.panel)
-        self.keys_btn.setCheckable(True)
-        self.keys_btn.setToolTip("Show or hide the Dungeon Keys row on the overlay")
-        self.keys_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.keys_btn.toggled.connect(self._on_keys_toggled)
-        hdr.addWidget(self.keys_btn)
+        self.opts_btn = QPushButton("Options…", self.panel)
+        self.opts_btn.setToolTip("Customize visible overlay elements and background opacity")
+        self.opts_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.opts_btn.clicked.connect(self._open_options_dialog)
+        hdr.addWidget(self.opts_btn)
 
         self.mode_btn = QPushButton("Pin", self.panel)
         self.mode_btn.setToolTip("Toggle Pin (always visible) vs Auto (only visible while the game or emulator is running)")
@@ -838,7 +931,7 @@ class QtGameHud(QWidget):
         self.gs_val_lbl.hide()
         self.rupee_icon_lbl.hide()
         self.rupee_val_lbl.hide()
-        self._hover_controls = [self.live_dot, self.opacity_slider, self.songs_btn, self.keys_btn, self.mode_btn, self.mon_btn, self.corner_btn, minus_btn, plus_btn, close_btn]
+        self._hover_controls = [self.live_dot, self.opacity_slider, self.opts_btn, self.mode_btn, self.mon_btn, self.corner_btn, minus_btn, plus_btn, close_btn]
         if self.state is not None and hasattr(self.state, "hud_sections_changed"):
             self.state.hud_sections_changed.connect(self._sync_sections_from_state)
         self._sync_sections_from_state()
@@ -936,23 +1029,28 @@ class QtGameHud(QWidget):
         else:
             self.canvas.set_bg_opacity(value)
 
+    def _open_options_dialog(self) -> None:
+        if self.state is None:
+            return
+        from oot_rando.gui_qt.overlay_options_dialog_qt import OverlayOptionsDialog
+        dlg = OverlayOptionsDialog(self.state, self.fonts, parent=None)
+        dlg.exec()
+
     def _sync_sections_from_state(self) -> None:
-        show_songs = bool(getattr(self.state, "hud_show_songs", True))
-        show_keys = bool(getattr(self.state, "hud_show_keys", True))
-        for btn, val in ((self.songs_btn, show_songs), (self.keys_btn, show_keys)):
-            btn.blockSignals(True)
-            btn.setChecked(val)
-            btn.blockSignals(False)
-        self.canvas.set_sections(show_songs, show_keys)
-        bg_op = max(0, min(90, int(getattr(self.state, "hud_bg_opacity", 0) or 0))) if self.state is not None else self.canvas.bg_opacity
+        if self.state is not None and hasattr(self.state, "hud_sections_dict"):
+            sec_map = self.state.hud_sections_dict()
+        else:
+            sec_map = {
+                "songs": bool(getattr(self.state, "hud_show_songs", True)) if self.state is not None else True,
+                "keys": bool(getattr(self.state, "hud_show_keys", True)) if self.state is not None else True,
+            }
+        bg_op = max(0, min(90, int(getattr(self.state, "hud_bg_opacity", 0) or 0))) if self.state is not None else 0
         self.opacity_slider.blockSignals(True)
         self.opacity_slider.setValue(bg_op)
         self.opacity_slider.blockSignals(False)
+        self.canvas.set_sections(sec_map)
         self.canvas.set_bg_opacity(bg_op)
         self.adjustSize()
-        if self.isVisible() and self._is_wayland():
-            self._ls_applied_pos = None
-            self._apply_wayland_layer_shell()
 
     def _sync_mode_btn(self) -> None:
         self.mode_btn.setText("Auto" if self.auto_follow_game else "Pin")

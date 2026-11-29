@@ -193,8 +193,63 @@ def patch_npc_cloth(pack_path: str, codecs: CodecBundle) -> bool:
     return modified
 
 
+def _merge_dict_three_way(base_d: dict, dst_d: dict, src_d: dict) -> dict:
+    """Recursively 3-way merge nested BYML/BGYML dicts relative to ``base_d``."""
+    merged = dict(dst_d)
+    for k, src_v in src_d.items():
+        in_base = k in base_d
+        base_v = base_d.get(k)
+        if in_base and base_v == src_v:
+            continue
+        dst_v = merged.get(k)
+        if (
+            in_base
+            and isinstance(base_v, dict)
+            and isinstance(dst_v, dict)
+            and isinstance(src_v, dict)
+        ):
+            merged[k] = _merge_dict_three_way(base_v, dst_v, src_v)
+        else:
+            merged[k] = src_v
+    for k in list(merged.keys()):
+        if k in base_d and k not in src_d and merged[k] == base_d[k]:
+            del merged[k]
+    return merged
+
+
+def _byml_dicts_conflict(base_d: dict, dicts: List[dict]) -> bool:
+    """Return True if 2+ dicts modify the same leaf key in ``base_d`` to different values."""
+    all_keys = set()
+    for d in dicts:
+        all_keys.update(d.keys())
+    for k in all_keys:
+        in_base = k in base_d
+        base_v = base_d.get(k)
+        changed = []
+        for d in dicts:
+            if k not in d:
+                if in_base:
+                    changed.append(("__DEL__", None))
+            elif not in_base or d[k] != base_v:
+                changed.append(("__SET__", d[k]))
+        if len(changed) < 2:
+            continue
+        if (
+            in_base
+            and isinstance(base_v, dict)
+            and all(kind == "__SET__" and isinstance(val, dict) for kind, val in changed)
+        ):
+            if _byml_dicts_conflict(base_v, [val for _, val in changed]):
+                return True
+            continue
+        first_kind, first_val = changed[0]
+        if any(kind != first_kind or val != first_val for kind, val in changed[1:]):
+            return True
+    return False
+
+
 def _merge_bgyml_three_way(base_raw: bytes, dst_raw: bytes, src_raw: bytes) -> bytes:
-    """3-way merge top-level keys of a BGYML dict when both layers edited the same entry."""
+    """Recursively 3-way merge a BGYML dict when multiple layers edit the same entry."""
     try:
         ver = int.from_bytes(dst_raw[2:4], "little")
         base_doc = byml.Byml(base_raw).parse()
@@ -204,14 +259,51 @@ def _merge_bgyml_three_way(base_raw: bytes, dst_raw: bytes, src_raw: bytes) -> b
         return src_raw
     if not (isinstance(base_doc, dict) and isinstance(dst_doc, dict) and isinstance(src_doc, dict)):
         return src_raw
-    merged = dict(dst_doc)
-    for k, v in src_doc.items():
-        if k not in base_doc or base_doc[k] != v:
-            merged[k] = v
-    for k in list(merged.keys()):
-        if k in base_doc and k not in src_doc and merged[k] == base_doc[k]:
-            del merged[k]
+    merged = _merge_dict_three_way(base_doc, dst_doc, src_doc)
     return bytes(byml.Writer(merged, be=False, version=ver).get_bytes())
+
+
+def analyze_actor_pack_compatibility(
+    base_raw: bytes,
+    layer_blobs: List[Tuple[str, bytes]],
+) -> Tuple[bool, List[str], List[str]]:
+    """Check whether overlapping ``Pack/Actor/*.pack*`` SARC layers can 3-way merge without subfile conflicts."""
+    s_base = oead.Sarc(base_raw)
+    base_map = {f.name: bytes(f.data) for f in s_base.get_files()}
+
+    touched_by_entry: Dict[str, List[Tuple[str, bytes]]] = {}
+    for owner_name, blob in layer_blobs:
+        s_layer = oead.Sarc(blob)
+        for entry in s_layer.get_files():
+            data = bytes(entry.data)
+            if data != base_map.get(entry.name):
+                touched_by_entry.setdefault(entry.name, []).append((owner_name, data))
+
+    conflicts: List[str] = []
+    used_bgyml_merge = False
+    for entry_name, edits in sorted(touched_by_entry.items()):
+        if len(edits) < 2:
+            continue
+        first_bytes = edits[0][1]
+        if all(b == first_bytes for _, b in edits[1:]):
+            continue
+        base_entry = base_map.get(entry_name)
+        if base_entry is not None and entry_name.lower().endswith((".bgyml", ".byml")):
+            try:
+                base_doc = byml.Byml(base_entry).parse()
+                edit_docs = [byml.Byml(b).parse() for _, b in edits]
+                if isinstance(base_doc, dict) and all(isinstance(d, dict) for d in edit_docs):
+                    if not _byml_dicts_conflict(base_doc, edit_docs):
+                        used_bgyml_merge = True
+                        continue
+            except Exception:
+                pass
+        conflicts.append(entry_name)
+
+    if conflicts:
+        return False, [], conflicts
+    reason = "Actor pack (3-way SARC + BGYML)" if used_bgyml_merge else "Actor pack (3-way SARC)"
+    return True, [reason], []
 
 
 def merge_actor_pack_layers(
@@ -259,7 +351,7 @@ def merge_actor_pack_layers(
     _, merged_bytes = writer.write()
     merged_raw = bytes(merged_bytes)
     os.makedirs(os.path.dirname(out_p), exist_ok=True)
-    write_maybe_zstd(out_p, merged_raw, first_cctx or base_cctx or codecs.cctx_zs, codecs)
+    write_maybe_zstd(out_p, merged_raw, base_cctx or first_cctx or codecs.cctx_pack, codecs)
     return len(merged_raw), applied_count
 
 

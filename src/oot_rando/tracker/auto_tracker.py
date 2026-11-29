@@ -164,11 +164,22 @@ def is_bottle_item_or_actor(item_name="", actor="", reward=""):
             return True
     return False
 
-def count_starting_bottles(manifest):
-    """Count starting bottle containers declared in seed manifest[starting] (dict or list)."""
+def _manifest_starting_source(manifest):
+    """Return starting inventory payload from either solo ``manifest['starting']`` or AP ``manifest['archipelago']['starting']``."""
     if not isinstance(manifest, dict):
-        return 0
+        return None
     starting = manifest.get("starting")
+    if starting is not None:
+        return starting
+    ap = manifest.get("archipelago")
+    if isinstance(ap, dict):
+        return ap.get("starting")
+    return None
+
+
+def count_starting_bottles(manifest):
+    """Count starting bottle containers declared in seed manifest[starting] or archipelago[starting] (dict or list)."""
+    starting = _manifest_starting_source(manifest)
     if isinstance(starting, dict):
         return sum(max(0, int(v or 0)) for k, v in starting.items() if is_bottle_item_or_actor(k))
     if not isinstance(starting, list):
@@ -182,6 +193,49 @@ def count_starting_bottles(manifest):
             if is_bottle_item_or_actor(entry.get("item", ""), entry.get("actor", ""), entry.get("reward", "")):
                 total += max(1, int(entry.get("count", 1) or 1))
     return total
+
+
+_HEART_CONTAINER_TOKENS = frozenset(("Heart Container", "Obj_Heart_Container"))
+_HEART_PIECE_TOKENS = frozenset((
+    "Piece of Heart",
+    "Piece of Heart (Treasure Chest Game)",
+    "Obj_Heart_Piece",
+    "Obj_GerudoValley_Heart_Piece",
+    "Obj_Heart_Piece_Digging_Hole",
+    "Obj_Heart_Piece_MiniGame",
+    "Pouch_Heart_Piece",
+))
+
+
+def count_starting_hearts(manifest):
+    """Return ``(heart_containers, heart_pieces)`` declared in solo or AP seed starting inventory."""
+    starting = _manifest_starting_source(manifest)
+    containers = 0
+    pieces = 0
+    if isinstance(starting, dict):
+        for k, v in starting.items():
+            amt = max(0, int(v or 0))
+            if k in _HEART_CONTAINER_TOKENS:
+                containers += amt
+            elif k in _HEART_PIECE_TOKENS:
+                pieces += amt
+        return containers, pieces
+    if not isinstance(starting, list):
+        return 0, 0
+    for entry in starting:
+        if isinstance(entry, str):
+            if entry in _HEART_CONTAINER_TOKENS:
+                containers += 1
+            elif entry in _HEART_PIECE_TOKENS:
+                pieces += 1
+        elif isinstance(entry, dict):
+            amt = max(1, int(entry.get("count", 1) or 1))
+            tokens = (entry.get("item", ""), entry.get("actor", ""), entry.get("reward", ""))
+            if any(t in _HEART_CONTAINER_TOKENS for t in tokens if t):
+                containers += amt
+            elif any(t in _HEART_PIECE_TOKENS for t in tokens if t):
+                pieces += amt
+    return containers, pieces
 
 def resolve_bottle_count(snapshot, counts, observed_counts=None, max_bottles=5, starting_bottles=0, collected_bottles=None):
     """Compute unified bottle count (0..max_bottles) across PouchData.BottleA..E, starting items, checks, enums, and flags."""
@@ -310,8 +364,11 @@ def resolve_snapshot_inventory(
                 if is_bottle_item_or_actor(row.get("item", ""), row.get("actor", ""), row.get("reward", "")) :
                     bottle_checks += 1
     tracked_set = set(tracked_items or ())
+    start_hc, start_hp = count_starting_hearts(manifest)
     for item_name, amt in observed_checks.items():
-        if item_name in ("Gold Skulltula Token", "Heart Container", "Piece of Heart") or item_name.startswith(("Small Key (", "Small Key Ring (", "Boss Key (")) :
+        if item_name in ("Heart Container", "Piece of Heart"):
+            continue
+        if item_name == "Gold Skulltula Token" or item_name.startswith(("Small Key (", "Small Key Ring (", "Boss Key (")) :
             counts[item_name] = max(int(counts.get(item_name, 0)), amt)
         elif (
             item_name in tracked_set
@@ -321,6 +378,12 @@ def resolve_snapshot_inventory(
             or item_name.startswith(("Minuet ", "Bolero ", "Serenade ", "Requiem ", "Nocturne ", "Prelude "))
         ):
             counts[item_name] = max(int(counts.get(item_name, 0)), amt)
+    total_hc = start_hc + int(observed_checks.get("Heart Container", 0))
+    total_hp = start_hp + int(observed_checks.get("Piece of Heart", 0))
+    if total_hc > 0:
+        counts["Heart Container"] = max(int(counts.get("Heart Container", 0)), total_hc)
+    if total_hp > 0:
+        counts["Piece of Heart"] = max(int(counts.get("Piece of Heart", 0)), total_hp)
     _apply_dungeon_keys(counts, known, metadata, snapshot, observed_checks)
     b_cnt = resolve_bottle_count(
         snapshot,
@@ -776,10 +839,25 @@ class TrackerSession:
             ref = row.get('collection')
             if ref and self._collected(ref, snapshot, metadata) is True and row.get('item'):
                 observed_counts[row['item']] += 1
+        mf = getattr(self, "manifest", None)
+        start_hc, start_hp = count_starting_hearts(mf)
         for item, amount in observed_counts.items():
-            if item.startswith(('Small Key (', 'Small Key Ring (', 'Boss Key (')) or item in (
-                    'Gold Skulltula Token', 'Heart Container', 'Piece of Heart'):
+            if item in ('Heart Container', 'Piece of Heart'):
+                continue
+            if item.startswith(('Small Key (', 'Small Key Ring (', 'Boss Key (')) or item == 'Gold Skulltula Token':
                 counts[item] = max(counts[item], amount)
+        total_hc = start_hc + int(observed_counts.get('Heart Container', 0)) + int(
+            observed_counts.get('Piece of Heart (Treasure Chest Game)', 0) and 0
+        )
+        total_hp = (
+            start_hp
+            + int(observed_counts.get('Piece of Heart', 0))
+            + int(observed_counts.get('Piece of Heart (Treasure Chest Game)', 0))
+        )
+        if total_hc > 0:
+            counts['Heart Container'] = max(counts['Heart Container'], total_hc)
+        if total_hp > 0:
+            counts['Piece of Heart'] = max(counts['Piece of Heart'], total_hp)
         _apply_dungeon_keys(counts, known, metadata, snapshot, observed_counts)
         apply_pouch_int_items(snapshot, counts, known)
         ints_map = snapshot.get("int") if isinstance(snapshot, dict) else None
@@ -787,8 +865,19 @@ class TrackerSession:
             pouch_gs = max(0, int(ints_map.get(GOLD_TOKEN_INT_HASH, 0) or 0))
             if pouch_gs > 0:
                 counts["Gold Skulltula Token"] = max(counts["Gold Skulltula Token"], pouch_gs)
+            max_life_raw = int(ints_map.get(MAX_LIFE_INT_HASH, 0) or 0)
+            if max_life_raw >= 12:
+                known.add('Heart Container')
+                known.add('Piece of Heart')
+                known.add('Piece of Heart (Treasure Chest Game)')
+                ram_extra_hearts = max(0, (max_life_raw - 12) // 4)
+                modeled_extra = int(counts.get('Heart Container', 0)) + (
+                    (int(counts.get('Piece of Heart', 0)) + int(counts.get('Piece of Heart (Treasure Chest Game)', 0))) // 4
+                )
+                if ram_extra_hearts > modeled_extra:
+                    counts['Heart Container'] = int(counts.get('Heart Container', 0)) + (ram_extra_hearts - modeled_extra)
         b_cnt = resolve_bottle_count(
-            snapshot, counts, observed_counts, starting_bottles=count_starting_bottles(getattr(self, "manifest", None))
+            snapshot, counts, observed_counts, starting_bottles=count_starting_bottles(mf)
         )
         if b_cnt > 0:
             counts["Bottle"] = max(counts["Bottle"], b_cnt)

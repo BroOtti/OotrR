@@ -447,7 +447,7 @@ class PreflightDialog(QDialog):
             self.pill_exefs.setText("✓ No Code Mods")
             self.pill_exefs.setStyleSheet(_pill_style("ok", self._plain))
 
-        auto_bars_rows = [r for r in report.rows if "AUTO_MERGE_BARS" in r.status]
+        auto_bars_rows = [r for r in report.rows if ("AUTO_MERGE_BARS" in r.status or "AUTO_MERGE_PACK" in r.status)]
         if overlap_rows:
             owners = sorted({o for r in overlap_rows for o in r.overlap_with})
             self.pill_overlap.setText(f"⚠ {len(overlap_rows)} Conflict(s)")

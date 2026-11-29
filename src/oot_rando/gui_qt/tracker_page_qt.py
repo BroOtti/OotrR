@@ -6,14 +6,12 @@ from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor, QIcon, QKeyEvent, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
-    QCheckBox,
     QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
-    QSlider,
     QStackedWidget,
     QTreeWidget,
     QTreeWidgetItem,
@@ -381,40 +379,12 @@ class TrackerPageQt(QWidget):
         col_btn.clicked.connect(lambda: self._set_all_expanded(False))
         foot.addWidget(col_btn)
 
-        sec_lbl = QLabel("Overlay:", card)
-        sec_lbl.setObjectName("SmallLabel")
-        foot.addWidget(sec_lbl)
-
-        self.hud_songs_cb = QCheckBox("Songs", card)
-        self.hud_songs_cb.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.hud_songs_cb.setToolTip("Show or hide the Songs row on the in-game overlay")
-        self.hud_songs_cb.toggled.connect(self.state.set_hud_show_songs)
-        foot.addWidget(self.hud_songs_cb)
-
-        self.hud_keys_cb = QCheckBox("Keys", card)
-        self.hud_keys_cb.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.hud_keys_cb.setToolTip("Show or hide the Dungeon Keys row on the in-game overlay")
-        self.hud_keys_cb.toggled.connect(self.state.set_hud_show_keys)
-        foot.addWidget(self.hud_keys_cb)
-
-        bg_lbl = QLabel("Bg:", card)
-        bg_lbl.setObjectName("SmallLabel")
-        foot.addWidget(bg_lbl)
-
-        self.hud_opacity_slider = QSlider(Qt.Orientation.Horizontal, card)
-        self.hud_opacity_slider.setRange(0, 90)
-        self.hud_opacity_slider.setSingleStep(5)
-        self.hud_opacity_slider.setPageStep(10)
-        self.hud_opacity_slider.setFixedWidth(72)
-        self.hud_opacity_slider.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.hud_opacity_slider.setToolTip("In-game overlay background opacity (0% = fully transparent)")
-        self.hud_opacity_slider.valueChanged.connect(self.state.set_hud_bg_opacity)
-        foot.addWidget(self.hud_opacity_slider)
-
-        self.hud_opacity_lbl = QLabel("0%", card)
-        self.hud_opacity_lbl.setObjectName("SmallLabel")
-        self.hud_opacity_lbl.setFixedWidth(30)
-        foot.addWidget(self.hud_opacity_lbl)
+        self.hud_options_btn = QPushButton("Overlay options…", card)
+        self.hud_options_btn.setObjectName("LinkButton")
+        self.hud_options_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.hud_options_btn.setToolTip("Choose which rows and counters appear on the in-game overlay")
+        self.hud_options_btn.clicked.connect(self._open_overlay_options)
+        foot.addWidget(self.hud_options_btn)
 
         self.state.hud_sections_changed.connect(self._sync_hud_section_cbs)
         self._sync_hud_section_cbs()
@@ -448,19 +418,23 @@ class TrackerPageQt(QWidget):
 
         self.set_filter("all")
 
+    def _open_overlay_options(self) -> None:
+        from oot_rando.gui_qt.overlay_options_dialog_qt import OverlayOptionsDialog
+        dlg = OverlayOptionsDialog(self.state, self.fonts, parent=self.window())
+        dlg.exec()
+
     def _sync_hud_section_cbs(self) -> None:
-        for cb, val in (
-            (self.hud_songs_cb, bool(getattr(self.state, "hud_show_songs", True))),
-            (self.hud_keys_cb, bool(getattr(self.state, "hud_show_keys", True))),
-        ):
-            cb.blockSignals(True)
-            cb.setChecked(val)
-            cb.blockSignals(False)
+        sec_map = self.state.hud_sections_dict() if hasattr(self.state, "hud_sections_dict") else {}
+        total = len(sec_map)
+        enabled_n = sum(1 for v in sec_map.values() if v)
         bg_op = max(0, min(90, int(getattr(self.state, "hud_bg_opacity", 0) or 0)))
-        self.hud_opacity_slider.blockSignals(True)
-        self.hud_opacity_slider.setValue(bg_op)
-        self.hud_opacity_slider.blockSignals(False)
-        self.hud_opacity_lbl.setText(f"{bg_op}%")
+        if total and enabled_n < total:
+            self.hud_options_btn.setText(f"Overlay options ({enabled_n}/{total})…")
+        else:
+            self.hud_options_btn.setText("Overlay options…")
+        self.hud_options_btn.setToolTip(
+            f"Configure in-game overlay elements ({enabled_n}/{total} optional elements shown · Bg {bg_op}%)"
+        )
 
     def set_filter(self, key: str) -> None:
         if key in ("keys", "souls"):

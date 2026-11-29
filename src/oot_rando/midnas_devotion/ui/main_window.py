@@ -585,6 +585,15 @@ class MainWindow(QMainWindow):
         self._section_labels.append(seed_lbl)
         s1.addWidget(seed_lbl)
 
+        self.cb_vanilla_playthrough = QCheckBox("Vanilla Playthrough — Play Normal Story (No Randomizer)")
+        self.cb_vanilla_playthrough.setStyleSheet("font-weight: bold; padding: 2px 0;")
+        self.cb_vanilla_playthrough.setToolTip(
+            "Play the unrandomized Ocarina of Time story with your selected character and visual/audio mods.\n"
+            "Uncheck this to play with the selected Randomizer seed below."
+        )
+        self.cb_vanilla_playthrough.toggled.connect(self._on_vanilla_playthrough_toggled)
+        s1.addWidget(self.cb_vanilla_playthrough)
+
         seed_row = QHBoxLayout()
         seed_row.setSpacing(6)
         self.seed_combo = QComboBox()
@@ -1756,8 +1765,14 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             QMessageBox.warning(self, "Invalid Seed Folder", str(exc))
             return
+        if hasattr(self, "cb_vanilla_playthrough") and self.cb_vanilla_playthrough.isChecked():
+            self.cb_vanilla_playthrough.blockSignals(True)
+            self.cb_vanilla_playthrough.setChecked(False)
+            self.cb_vanilla_playthrough.blockSignals(False)
         self.refresh_all()
         self._select_combo_by_path(self.seed_combo, seed_path)
+        self._sync_seed_controls_enabled()
+        self._on_step1_changed()
 
     def _sync_character_list_row(self) -> None:
         char_path = self.char_combo.currentData()
@@ -1799,12 +1814,34 @@ class MainWindow(QMainWindow):
         finally:
             self.mod_list.blockSignals(False)
 
+    def _effective_seed_path(self) -> Optional[str]:
+        if hasattr(self, "cb_vanilla_playthrough") and self.cb_vanilla_playthrough.isChecked():
+            return None
+        return self.seed_combo.currentData() if hasattr(self, "seed_combo") else None
+
+    def _sync_seed_controls_enabled(self) -> None:
+        if not hasattr(self, "seed_combo"):
+            return
+        busy = bool(self.worker and self.worker.isRunning())
+        has_real_seeds = any(self.seed_combo.itemData(i) is not None for i in range(self.seed_combo.count()))
+        is_vanilla = bool(hasattr(self, "cb_vanilla_playthrough") and self.cb_vanilla_playthrough.isChecked())
+        if hasattr(self, "cb_vanilla_playthrough"):
+            self.cb_vanilla_playthrough.setEnabled((not busy) and has_real_seeds)
+        self.seed_combo.setEnabled((not busy) and (not is_vanilla) and has_real_seeds)
+        if hasattr(self, "btn_add_seed"):
+            self.btn_add_seed.setEnabled(not busy)
+
+    def _on_vanilla_playthrough_toggled(self, _checked: bool) -> None:
+        self._sync_seed_controls_enabled()
+        self._on_step1_changed()
+
     def _on_step1_changed(self) -> None:
         if not self._ui_ready:
             return
         busy = bool(self.worker and self.worker.isRunning())
         ent = self._selected_char_entry()
         self.btn_rm_char.setEnabled((not busy) and (ent is not None) and (ent.source_label in ("Imported", "Custom")))
+        self._sync_seed_controls_enabled()
         self._sync_character_list_row()
         self._update_mod_action_buttons()
         self._update_overlap_panel()
@@ -2196,7 +2233,7 @@ class MainWindow(QMainWindow):
             mod,
             self._enabled_standalone_mods(),
             char_path=self.char_combo.currentData(),
-            rando_path=self.seed_combo.currentData(),
+            rando_path=self._effective_seed_path(),
         )
         dlg = ModFilesDialog(mod, conflicts, auto_merged, self)
         dlg.exec()
@@ -2351,7 +2388,7 @@ class MainWindow(QMainWindow):
         rows = self.cfg.build_overlap_breakdown(
             enabled,
             char_path=self.char_combo.currentData(),
-            rando_path=self.seed_combo.currentData(),
+            rando_path=self._effective_seed_path(),
         )
         dlg = ConflictInspectorDialog(rows, parent=self, plain=self._is_plain_ui())
         dlg.exec()
@@ -2364,12 +2401,13 @@ class MainWindow(QMainWindow):
             if self.mod_list.item(i).data(Qt.ItemDataRole.UserRole) != "__step1_character__"
         ]
         party_name = ""
-        seed_path = self.seed_combo.currentData()
+        seed_path = self._effective_seed_path()
         if seed_path:
             party_name = self._party_title_for_seed(str(seed_path))
         return {
             "party_name": party_name,
             "selected_char_path": self.char_combo.currentData(),
+            "vanilla_playthrough": bool(self.cb_vanilla_playthrough.isChecked()),
             "prefer_rando_logo": bool(self.cb_prefer_rando_logo.isChecked()),
             "enabled_standalone": enabled_names,
             "mod_order": mod_order,
@@ -2381,6 +2419,7 @@ class MainWindow(QMainWindow):
             return
         updates = {
             "selected_char_path": preset.get("selected_char_path"),
+            "vanilla_playthrough": bool(preset.get("vanilla_playthrough", False)),
             "prefer_rando_logo": bool(preset.get("prefer_rando_logo", True)),
             "enabled_standalone": list(preset.get("enabled_standalone") or []),
             "mod_order": list(preset.get("mod_order") or []),
@@ -2390,6 +2429,9 @@ class MainWindow(QMainWindow):
             self._select_combo_by_path(self.char_combo, updates["selected_char_path"])
         else:
             self.char_combo.setCurrentIndex(0)
+        self.cb_vanilla_playthrough.blockSignals(True)
+        self.cb_vanilla_playthrough.setChecked(updates["vanilla_playthrough"])
+        self.cb_vanilla_playthrough.blockSignals(False)
         self.cb_prefer_rando_logo.setChecked(updates["prefer_rando_logo"])
         self.refresh_all()
         self.status_lbl.setText("Applied loadout preset: " + name)
@@ -2619,6 +2661,10 @@ class MainWindow(QMainWindow):
     def _restore_initial_selections(self) -> None:
         st = self.cfg.saved_state
         self.cb_prefer_rando_logo.setChecked(bool(st.get("prefer_rando_logo", False)))
+        if hasattr(self, "cb_vanilla_playthrough"):
+            self.cb_vanilla_playthrough.blockSignals(True)
+            self.cb_vanilla_playthrough.setChecked(bool(st.get("vanilla_playthrough", False)))
+            self.cb_vanilla_playthrough.blockSignals(False)
 
         if "selected_char_path" in st:
             self._select_combo_by_path(self.char_combo, st.get("selected_char_path"))
@@ -2733,11 +2779,8 @@ class MainWindow(QMainWindow):
 
         # 2. Refresh Randomizer Seeds + My Games Parties (deduplicated by seed_id)
         prev_seed = self.seed_combo.currentData()
-        had_no_rando_selected = (
-            getattr(self, "_seed_combo_populated", False)
-            and self.seed_combo.count() > 0
-            and self.seed_combo.currentIndex() >= 0
-            and prev_seed is None
+        had_no_rando_selected = bool(
+            hasattr(self, "cb_vanilla_playthrough") and self.cb_vanilla_playthrough.isChecked()
         )
         self.seeds = self.cfg.find_seeds()
         party_titles = self._party_title_lookup()
@@ -2841,19 +2884,27 @@ class MainWindow(QMainWindow):
                 id_tag = (" [" + short8 + "]") if (short8 and short8.casefold() not in sname.casefold()) else ""
                 lbl = star + "Seed: " + sname + id_tag + suffix
             self.seed_combo.addItem(lbl, e["path"])
-        no_rando_idx = self.seed_combo.count()
-        self.seed_combo.addItem("No Randomizer (Play Normal Story)", None)
-        if had_no_rando_selected:
-            self.seed_combo.setCurrentIndex(no_rando_idx)
-        elif prev_seed:
-            self.select_seed_for_artifact(str(prev_seed))
+        if not ordered_seeds:
+            self.seed_combo.addItem("(No Randomizer seeds found — use Browse… or generate one)", None)
+            if hasattr(self, "cb_vanilla_playthrough"):
+                self.cb_vanilla_playthrough.blockSignals(True)
+                self.cb_vanilla_playthrough.setChecked(True)
+                self.cb_vanilla_playthrough.blockSignals(False)
         else:
-            from oot_rando.midnas_devotion.core.config import read_randomizer_state
-            last_art = str(read_randomizer_state().get("last_artifact") or "").strip()
-            if last_art:
-                self.select_seed_for_artifact(last_art)
+            if prev_seed:
+                self._select_combo_by_path(self.seed_combo, str(prev_seed))
+            else:
+                from oot_rando.midnas_devotion.core.config import read_randomizer_state
+                last_art = str(read_randomizer_state().get("last_artifact") or "").strip()
+                if last_art:
+                    self._select_combo_by_path(self.seed_combo, last_art)
+            if hasattr(self, "cb_vanilla_playthrough"):
+                self.cb_vanilla_playthrough.blockSignals(True)
+                self.cb_vanilla_playthrough.setChecked(had_no_rando_selected)
+                self.cb_vanilla_playthrough.blockSignals(False)
         self._seed_combo_populated = True
         self.seed_combo.blockSignals(False)
+        self._sync_seed_controls_enabled()
 
         # 3. Refresh Unified Mod List on the right
         prev_selected_name = None
@@ -2919,13 +2970,13 @@ class MainWindow(QMainWindow):
         if not self._ui_ready:
             return
         char_path = self.char_combo.currentData()
-        seed_path = self.seed_combo.currentData()
+        seed_path = self._effective_seed_path()
 
         parts = [pretty_mod_name(os.path.basename(char_path)) if char_path else "Vanilla Link"]
         if seed_path:
             parts.append(self._describe_seed_short(str(seed_path), getattr(self, "_last_party_titles", None)))
         else:
-            parts.append("No Randomizer")
+            parts.append("Vanilla Playthrough (No Randomizer)")
 
         enabled = self._enabled_standalone_mods()
         active_mods = [m for m in enabled if not self.cfg.is_malon_skeleton_conflict(char_path, m.source_path)]
@@ -2943,7 +2994,7 @@ class MainWindow(QMainWindow):
 
     def _update_overlap_panel(self) -> None:
         char_path = self.char_combo.currentData()
-        rando_path = self.seed_combo.currentData()
+        rando_path = self._effective_seed_path()
         enabled = self._enabled_standalone_mods()
         overlaps, auto_merged = self.cfg.classify_overlaps(enabled, char_path=char_path, rando_path=rando_path)
 
@@ -3023,7 +3074,9 @@ class MainWindow(QMainWindow):
                     )
                 elif name in mod_auto_reasons or merge_kind != "standalone":
                     tag = "Auto-Merges UI & Memory" if merge_kind == "ui_merge" else (
-                        "Auto-Merges Model & Memory" if merge_kind == "model_merge" else "Auto-Merges Audio"
+                        "Auto-Merges Model & Memory" if merge_kind == "model_merge" else (
+                            "Auto-Merges Actor & Memory" if merge_kind == "actor_merge" else "Auto-Merges Audio"
+                        )
                     )
                     it.setText(f"⇄   {disp}   —   {tag} ({mod.file_count} {f_word})")
                     it.setFont(bold_font)
@@ -3111,10 +3164,24 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Could Not Open Folder", str(exc))
 
     def _launch_longshot(self) -> None:
-        """Spawn the configured Longshot executable with a sanitized subprocess environment."""
-        binary = self.cfg.longshot_binary
+        """Spawn the direct Longshot game binary (matching MainWindow._launch_longshot, never the Launcher/Updater)."""
+        binary = self.cfg.resolve_game_binary()
+        if not binary:
+            host = self.window()
+            if host is not self and hasattr(host, "_resolve_longshot_binary"):
+                try:
+                    resolved = host._resolve_longshot_binary()
+                    if resolved is not None and os.path.isfile(str(resolved)):
+                        binary = str(resolved)
+                except Exception:
+                    pass
         if not binary or not os.path.isfile(binary):
-            QMessageBox.warning(self, "Longshot Not Set", "Set your Longshot executable in 'Configure Folders…'.")
+            QMessageBox.warning(
+                self,
+                "Longshot Not Set",
+                "Could not locate the Longshot game executable.\n\n"
+                "Check your game folder in 'Configure Folders…' (or Setup).",
+            )
             return
         if self.cfg.sandbox_mode:
             res = QMessageBox.information(
@@ -3127,8 +3194,10 @@ class MainWindow(QMainWindow):
             )
             if res != QMessageBox.StandardButton.Yes:
                 return
+        bin_dir = os.path.dirname(binary)
+        launch_cwd = os.path.dirname(bin_dir) if os.path.basename(bin_dir).lower() == "bin" else bin_dir
         try:
-            subprocess.Popen([binary], cwd=self.cfg.launch_cwd, env=clean_subprocess_env(), close_fds=True)
+            subprocess.Popen([binary], cwd=launch_cwd, env=clean_subprocess_env(), close_fds=True)
         except OSError as exc:
             QMessageBox.critical(
                 self,
@@ -3136,6 +3205,12 @@ class MainWindow(QMainWindow):
                 f"Could not start Longshot:\n{binary}\n\n{exc}",
             )
             return
+        if self.cfg.longshot_binary != binary:
+            self.cfg.longshot_binary = binary
+            try:
+                self.cfg.save_settings()
+            except OSError:
+                pass
         self._set_status_style("ok")
         self.status_lbl.setText("▶  Launched Longshot!")
         self.log_view.appendPlainText(f"Launched: {binary}")
@@ -3157,7 +3232,7 @@ class MainWindow(QMainWindow):
         ]
         opts = BuildOptions(
             char_path=self.char_combo.currentData(),
-            rando_path=self.seed_combo.currentData(),
+            rando_path=self._effective_seed_path(),
             prefer_rando_logo=self.cb_prefer_rando_logo.isChecked(),
             enabled_standalone_names=enabled_names,
         )
@@ -3165,6 +3240,7 @@ class MainWindow(QMainWindow):
             self.cfg.save_settings(
                 {
                     "selected_char_path": opts.char_path,
+                    "vanilla_playthrough": bool(self.cb_vanilla_playthrough.isChecked()),
                     "prefer_rando_logo": opts.prefer_rando_logo,
                     "enabled_standalone": enabled_names,
                     "mod_order": all_order,
@@ -3318,10 +3394,19 @@ class MainWindow(QMainWindow):
             return "Seed: " + sname + " [" + short8 + "]"
         return "Seed: " + sname
 
+    def _activate_seed_mode(self) -> None:
+        if hasattr(self, "cb_vanilla_playthrough") and self.cb_vanilla_playthrough.isChecked():
+            self.cb_vanilla_playthrough.blockSignals(True)
+            self.cb_vanilla_playthrough.setChecked(False)
+            self.cb_vanilla_playthrough.blockSignals(False)
+            self._sync_seed_controls_enabled()
+            self._on_step1_changed()
+
     def select_seed_for_artifact(self, artifact_path: Optional[str]) -> bool:
         if not artifact_path or not hasattr(self, "seed_combo"):
             return False
         if self._select_combo_by_path(self.seed_combo, artifact_path):
+            self._activate_seed_mode()
             return True
         target_meta = self._read_seed_manifest_meta(str(artifact_path))
         target_sid = target_meta.get("seed_id") or ""
@@ -3337,5 +3422,6 @@ class MainWindow(QMainWindow):
             short_ok = bool(target_short and cmeta.get("short_id") == target_short)
             if sid_ok or short_ok:
                 self.seed_combo.setCurrentIndex(i)
+                self._activate_seed_mode()
                 return True
         return False

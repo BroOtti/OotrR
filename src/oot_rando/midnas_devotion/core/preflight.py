@@ -33,6 +33,7 @@ from oot_rando.midnas_devotion.core.config import (
 from oot_rando.midnas_devotion.core.formats import (
     BARS_EXTS,
     CodecBundle,
+    analyze_actor_pack_compatibility,
     analyze_bars_compatibility,
     read_bars_raw,
     read_maybe_zstd,
@@ -520,6 +521,8 @@ def inspect_archive(
         else:
             flags: List[str] = []
             bars_auto_mergeable = False
+            pack_auto_mergeable = False
+            low_rel = rel.replace("\\", "/").lower()
             if overlaps and (not decompress_err) and rel.endswith(BARS_EXTS) and os.path.isfile(van_p):
                 try:
                     base_raw, _ = read_bars_raw(van_p, codecs)
@@ -533,6 +536,25 @@ def inspect_archive(
                         bars_auto_mergeable = ok_merge
                 except Exception:
                     bars_auto_mergeable = False
+            elif (
+                overlaps
+                and (not decompress_err)
+                and low_rel.startswith("pack/actor/")
+                and low_rel.endswith((".pack.zs", ".pack"))
+                and os.path.isfile(van_p)
+            ):
+                try:
+                    base_raw, _ = read_maybe_zstd(van_p, codecs)
+                    cand_raw = dec_bytes if rel.endswith(".zs") else raw_bytes
+                    blobs = [("This Archive", cand_raw)]
+                    for owner_name, owner_p in existing_paths.get(rel, []):
+                        if os.path.isfile(owner_p):
+                            blobs.append((owner_name, read_maybe_zstd(owner_p, codecs)[0]))
+                    if len(blobs) >= 2:
+                        ok_pack, _, _ = analyze_actor_pack_compatibility(base_raw, blobs)
+                        pack_auto_mergeable = ok_pack
+                except Exception:
+                    pack_auto_mergeable = False
 
             if decompress_err:
                 flags.append("DECOMPRESS_ERR")
@@ -540,6 +562,8 @@ def inspect_archive(
             if overlaps:
                 if bars_auto_mergeable:
                     flags.append("AUTO_MERGE_BARS")
+                elif pack_auto_mergeable:
+                    flags.append("AUTO_MERGE_PACK")
                 else:
                     flags.append("OVERLAP")
                     has_overlap = True
