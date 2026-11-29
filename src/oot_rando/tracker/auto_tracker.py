@@ -401,6 +401,14 @@ def linux_data_home():
     return Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local' / 'share')
 
 
+def macos_app_support():
+    """~/Library/Application Support on macOS, else None."""
+    import sys
+    if sys.platform != 'darwin':
+        return None
+    return Path.home() / 'Library' / 'Application Support'
+
+
 def save_roots(hookshot_root=None, mods=None):
     """Save folders of a PC port (``<game>/user/save``, or ``%APPDATA%/<Port>/save`` where Longshot
     moves them on import, renaming the old folder ``save.moved-<date>``; Longshot's Linux build:
@@ -433,6 +441,10 @@ def save_roots(hookshot_root=None, mods=None):
             for name in names:
                 roots.append(data / name / 'save')
                 roots.append(data / name / 'save-work')
+
+    if hookshot_root or not mods:
+        for std_root in default_port_save_roots():
+            roots.append(std_root)
 
     portable = emulator_save_root(mods) if mods else None
     if portable:
@@ -479,20 +491,32 @@ def newest_save(hookshot_root=None, title=None, mods=None):
 
 
 def default_port_save_roots():
-    """Standard OS save folders for known PC ports when no port root is specified."""
+    """Standard OS save folders for known PC ports across Windows, Linux, and macOS."""
     roots = []
-    appdata = os.environ.get('APPDATA')
     names = port_appdata_names(Path("."))
-    if appdata:
-        for name in names:
-            roots.append(Path(appdata) / name / 'save')
-            roots.append(Path(appdata) / name / 'save-work')
+    for env_key in ('APPDATA', 'LOCALAPPDATA'):
+        base = os.environ.get(env_key)
+        if base:
+            for name in names:
+                roots.append(Path(base) / name / 'save')
+                roots.append(Path(base) / name / 'save-work')
     data = linux_data_home()
     if data:
-        for name in dict.fromkeys(n.lower() for n in names):
+        all_names = list(dict.fromkeys([n.lower() for n in names] + list(names)))
+        for name in all_names:
             roots.append(data / name / 'save')
             roots.append(data / name / 'save-work')
-    return roots
+    mac = macos_app_support()
+    if mac:
+        all_names = list(dict.fromkeys(list(names) + [n.lower() for n in names]))
+        for name in all_names:
+            roots.append(mac / name / 'save')
+            roots.append(mac / name / 'save-work')
+    unique = []
+    for root in roots:
+        if root not in unique:
+            unique.append(root)
+    return unique
 
 def default_party_save_account(mods=None, save_path=None):
     """Find the canonical save/<account> folder for party creation without inferring from save mtimes."""

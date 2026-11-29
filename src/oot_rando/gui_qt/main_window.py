@@ -356,6 +356,7 @@ class RandomizerWindow(QMainWindow):
         self.parties_page.party_activated.connect(self._on_party_activated)
         self.parties_page.party_deactivated.connect(self._on_party_deactivated)
         self._add_page("parties", "My Games", "My Games", "Find each adventure with its seed and its save.", self.parties_page)
+        self.sidebar.set_visible("parties", bool(self.parties_page._parties_enabled))
 
         self.new_seed_page = NewSeedPageQt(
             self.state,
@@ -663,11 +664,13 @@ class RandomizerWindow(QMainWindow):
             try:
                 party = lib.get(lib.active_id)
                 live_seed = Path(party["mods"]) / party["mod_name"]
-                seed_dir = live_seed if live_seed.is_dir() else (lib.bundle(party) / "seed")
-                if seed_dir.is_dir():
-                    self.use_artifact(seed_dir, party=party, silent=True)
-                    _finish_note()
-                    return
+                bundle_seed = lib.bundle(party) / "seed"
+                for cand in (live_seed, bundle_seed):
+                    if cand.is_dir():
+                        self.use_artifact(cand, party=party, silent=True)
+                        if self.state.artifact is not None:
+                            _finish_note()
+                            return
             except Exception:
                 pass
 
@@ -691,9 +694,36 @@ class RandomizerWindow(QMainWindow):
         try:
             manifest, _cat = read_artifact(directory)
         except Exception as exc:
-            if not silent:
-                self.show_notice("error", "Could not open seed", str(exc))
-            return
+            resolved_dir = Path(directory)
+            recovered = False
+            if resolved_dir.name == "Merged_Zelda_Rando" and (resolved_dir / "manifest.json").is_file():
+                try:
+                    import json as _json
+                    raw_manifest = _json.loads((resolved_dir / "manifest.json").read_text(encoding="utf-8"))
+                    seed_id = str(raw_manifest.get("seed_id") or "")
+                    lib = getattr(self.parties_page, "party_library", None)
+                    if seed_id and lib is not None:
+                        for cand_party in lib.list():
+                            if str(cand_party.get("seed_id") or "") == seed_id:
+                                bseed = lib.bundle(cand_party) / "seed"
+                                if bseed.is_dir():
+                                    manifest, _cat = read_artifact(bseed)
+                                    directory = bseed
+                                    if party is None:
+                                        party = cand_party
+                                    recovered = True
+                                    break
+                    if not recovered and (resolved_dir / "checks.json").is_file():
+                        raw_checks = _json.loads((resolved_dir / "checks.json").read_text(encoding="utf-8"))
+                        if isinstance(raw_manifest, dict) and isinstance(raw_checks, dict) and raw_checks.get("seed_id") == seed_id:
+                            manifest, _cat = raw_manifest, raw_checks
+                            recovered = True
+                except Exception:
+                    recovered = False
+            if not recovered:
+                if not silent:
+                    self.show_notice("error", "Could not open seed", str(exc))
+                return
 
         self.state.party_context = dict(party) if party else None
         self.state.artifact = Path(directory)
