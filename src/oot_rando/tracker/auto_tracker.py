@@ -184,6 +184,29 @@ def soul_zones(metadata, counts):
             for zone, entries in sorted(zones.items(), key=lambda z: (order.index(z[0]) if z[0] in order else -1, z[0]))]
 
 
+def _apply_dungeon_keys(counts, known, metadata, snapshot, observed_checks=None):
+    from oot_rando.patching.key_adapter import FOLDER_DUNGEON, RING_DUNGEONS, dungeon_keys
+    apos = chr(39)
+    ring_totals = {FOLDER_DUNGEON[f].replace(apos, ''): n for f, n in RING_DUNGEONS.items()}
+    for dungeon, small, boss in dungeon_keys((metadata or {}).get('keys'), snapshot):
+        norm = dungeon.replace(apos, '')
+        if small is not None:
+            sk = f'Small Key ({norm})'
+            known.add(sk)
+            counts[sk] = max(int(counts.get(sk, 0)), int(small[0]))
+        if boss is not None:
+            bk = f'Boss Key ({norm})'
+            known.add(bk)
+            if boss:
+                counts[bk] = max(int(counts.get(bk, 0)), 1)
+    for item_name, amt in (observed_checks or {}).items():
+        if item_name.startswith('Small Key Ring (') and item_name.endswith(')'):
+            norm = item_name[len('Small Key Ring ('):-1].replace(apos, '')
+            counts[item_name] = max(int(counts.get(item_name, 0)), int(amt))
+            sk = f'Small Key ({norm})'
+            known.add(sk)
+            counts[sk] = max(int(counts.get(sk, 0)), ring_totals.get(norm, int(amt)))
+
 class TrackerSession:
     """A session observes one selected save; rollbacks replace its automatic state."""
     def __init__(self, directory, slot, save_path='', live=None, manual_directory=None):
@@ -314,9 +337,10 @@ class TrackerSession:
             if ref and self._collected(ref, snapshot, metadata) is True and row.get('item'):
                 observed_counts[row['item']] += 1
         for item, amount in observed_counts.items():
-            if item.startswith(('Small Key (', 'Boss Key (')) or item in (
+            if item.startswith(('Small Key (', 'Small Key Ring (', 'Boss Key (')) or item in (
                     'Gold Skulltula Token', 'Heart Container', 'Piece of Heart'):
                 counts[item] = max(counts[item], amount)
+        _apply_dungeon_keys(counts, known, metadata, snapshot, observed_counts)
         placements = {location: None for location in logic.location_names()}
         placements.update({location: None for location in logic.virtual})
         state, available, _ = logic.sweep(placements, logic.new_state(dict(counts)))
