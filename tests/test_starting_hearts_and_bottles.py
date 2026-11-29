@@ -1,3 +1,5 @@
+import _src_path  # noqa: F401  (src on sys.path)
+import unittest
 """Tests for starting Heart Containers, Pieces of Heart, and Bottles across opening patch & tracker."""
 
 from oot_rando.randomizer.randomizer_core import (
@@ -120,3 +122,17 @@ def test_tracker_reconciles_live_ram_max_life_and_heart_pieces():
     assert counts["Hearts"] == 4
     assert counts["Heart Pieces"] == 2
     assert "Heart Pieces" in known
+
+
+class StartingHeartsAndBottlesTests(unittest.TestCase):
+    pass
+
+
+for _name, _fn in list(globals().items()):
+    if _name.startswith("test_") and callable(_fn):
+        setattr(StartingHeartsAndBottlesTests, _name, lambda self, _f=_fn: _f())
+        del globals()[_name]
+
+
+if __name__ == "__main__":
+    unittest.main()
