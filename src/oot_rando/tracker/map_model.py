@@ -29,7 +29,7 @@ COLOURS = {'available': '#2fb344', 'inspectable': '#3b82f6', 'partial': '#f08c2e
 SHAPES = {'available': 'dot', 'inspectable': 'eye', 'partial': 'half', 'unknown': 'question',
           'blocked': 'cross', 'cleared': 'tick'}
 LABELS = {'available': 'Available', 'inspectable': 'Inspectable', 'partial': 'Partly available',
-          'unknown': 'Logic unknown', 'blocked': 'Not in logic', 'cleared': 'Cleared'}
+          'unknown': 'Logic unknown', 'blocked': 'Blocked', 'cleared': 'Cleared'}
 
 # Checks whose item can be seen before it can be reached. Start with the obvious ones and grow
 # the list as players confirm others in game (Master Checklist).
@@ -64,6 +64,8 @@ class Marker:
     status: str = 'blocked'
     notes: dict = field(default_factory=dict)        # check id -> item noted by the player
     by_hand: bool = False        # a check here keeps no flag in the save: only a click clears it
+    name: str = ''               # a group's own name (map_pins groups), else ''
+    group: object = None         # the group's index on its map, else None
 
     @property
     def colour(self):
@@ -74,8 +76,10 @@ class Marker:
         return SHAPES[self.status]
 
     def title(self):
+        if self.name:
+            return self.name
         if len(self.checks) == 1:
-            return self.checks[0].name
+            return shown_name(self.checks[0].name)
         return f'{len(self.checks)} checks'
 
     def lines(self):
@@ -167,15 +171,29 @@ def group(checks, radius=GROUP_RADIUS):
 
 
 def markers(rows, states, map_name, notes=None, show_filler=False, inspectable=INSPECTABLE_CATEGORIES,
-            floor=None, floor_of=None, radius=GROUP_RADIUS):
+            floor=None, floor_of=None, radius=GROUP_RADIUS, groups=None, empty_groups=False):
     """Everything the map view draws on ``map_name``: Markers with their statuses. For a dungeon,
-    ``floor_of(check)`` gives each check's floor and only ``floor``'s checks are drawn."""
+    ``floor_of(check)`` gives each check's floor and only ``floor``'s checks are drawn.
+
+    ``groups`` (map_pins groups of this map) gather their checks into one named marker at the
+    group's own place; ``empty_groups`` keeps a group with none of its checks here (pin editor)."""
     by_id = {row['id']: row for row in rows}
     notes = notes or {}
     checks = map_checks(rows, map_name, show_filler)
     if floor_of is not None:
         checks = [c for c in checks if floor_of(c) == floor]
-    result = group(checks, radius)      # radius < 0: every check its own square (pin editor)
+    gathered = []
+    for index, definition in enumerate(groups or ()):
+        if definition.get('floor') and floor and definition['floor'] != floor:
+            continue
+        members = [c for c in checks if [c.area, c.name] in definition['checks']]
+        if members or empty_groups:
+            gathered.append(Marker(map_name, definition['x'], definition['z'], members,
+                                   name=definition['name'], group=index))
+    inside = {id(c) for marker in gathered for c in marker.checks}
+    keys = {tuple(pair) for definition in groups or () for pair in definition['checks']}
+    checks = [c for c in checks if id(c) not in inside and (c.area, c.name) not in keys]
+    result = gathered + group(checks, radius)    # radius < 0: every check its own square (pin editor)
     for marker in result:
         for check in marker.checks:
             state = states.get(check.id, {})
@@ -184,8 +202,61 @@ def markers(rows, states, map_name, notes=None, show_filler=False, inspectable=I
                 marker.by_hand = True
             if notes.get(check.id):
                 marker.notes[check.id] = notes[check.id]
-        marker.status = marker_status(marker.statuses.values())
+        marker.status = marker_status(marker.statuses.values()) if marker.statuses else 'cleared'
     return result
+
+
+# ---- icons ----------------------------------------------------------------------------------
+
+# The pictures a check can have (pin editor: right-click → Icon): key -> (label, pause-screen art
+# in the player's game, None for the plain status square). The art is read from each player's
+# own game file at run time, never shipped.
+# Art named "Icon/…" is an item icon (UI/Tex/Icon/<name>.bntx.zs); a pair of art is drawn as the
+# first with the second small in its corner (a chest with its boss key).
+ICONS = {
+    'square': ('Status square only', None),
+    'chest': ('Chest', 'MapIconShopTreasure_00'),
+    'map_chest': ('Chest (pause map style)', 'MapIconTreasure_00'),
+    'boss_chest': ('Boss key chest', ('MapIconShopTreasure_00', 'Icon/Item_Dungeon_BossKey')),
+    'small_key': ('Small key', 'Icon/Item_Dungeon_SmallKey'),
+    'boss_key': ('Boss key', 'Icon/Item_Dungeon_BossKey'),
+    'heart': ('Heart piece', 'MapIconCollectHeartPiece_00'),
+    'skulltula': ('Gold Skulltula', 'MapIconCollectSkullSign_00'),
+    'token': ('Gold Skulltula token', 'Icon/Item_Token_Gold'),
+    'rupee': ('Rupee', 'Icon/Obj_Rupee_Green'),
+    'boss': ('Boss', 'MapIconBoss_01'),
+    'bean': ('Magic bean', 'MapIconMagicBean_00'),
+    'fairy': ('Great Fairy', 'MapIconGreatFairy_00'),
+    'shop': ('Shop', 'MapIconShopGeneral_00'),
+    'mask': ('Mask shop', 'MapIconShopMask_00'),
+    'minigame': ('Minigame', 'MapIconMiniGameTarget_00'),
+    'sign': ('Sign', 'MapIconSign_00'),
+}
+ICON_ART = tuple(dict.fromkeys(a for _, art in ICONS.values() if art
+                               for a in (art if isinstance(art, tuple) else (art,))))
+OLD_ICONS = {'big_chest': 'boss_chest'}     # keys saved by earlier versions of the pin editor
+
+
+def default_icon(category, name=''):
+    """The icon a check gets until the pin editor sets one: from its category and name."""
+    text = f'{category} {name}'.lower()
+    if 'gs' in text.split('_') or 'skull' in text or 'token' in text or ' gs ' in f' {text} ':
+        return 'skulltula'
+    if 'heart' in text or 'poh' in text.replace('_', ' ').split():
+        return 'heart'
+    if 'boss' in text:
+        return 'boss'
+    if 'chest' in text:
+        return 'chest'
+    if 'shop' in text:
+        return 'shop'
+    if 'bean' in text:
+        return 'bean'
+    if 'fairy' in text:
+        return 'fairy'
+    if any(word in text for word in ('pot', 'rupee', 'grass', 'crate', 'rock', 'tree', 'freestanding')):
+        return 'rupee'
+    return 'square'
 
 
 # ---- dungeon floors -------------------------------------------------------------------------
@@ -270,6 +341,37 @@ def _words(name):
     return re.sub(r'(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])', ' ', name).replace('_', ' ').strip()
 
 
+# Areas whose adult map is a different picture (Market: the ruins; Zora's Fountain: frozen;
+# Gerudo Valley: the broken bridge): kept apart, and the age switch
+# shows the map of the age chosen.
+OWN_AGE_MAPS = ('Market', 'ZoraFountain', 'GerudoValley')
+
+
+# Areas whose two ages are different maps of the game: (child map, adult map). Hyrule Castle's
+# adult map is the grounds of Ganon's Castle.
+AGE_PAIRS = (('HyruleCastle', 'GanonCastle'),)
+
+
+def age_map(map_name, age):
+    """The map an area shows at ``age`` ('child'/'adult'): its own map for OWN_AGE_MAPS and
+    AGE_PAIRS, else ``map_name`` (one picture for both ages)."""
+    for child, adult in AGE_PAIRS:
+        if map_name in (child, adult):
+            return adult if age == 'adult' else child
+    base, sep, rest = map_name.partition('_Child') if '_Child' in map_name else map_name.partition('_Adult')
+    if sep and base in OWN_AGE_MAPS and not rest:
+        return f'{base}_{age.capitalize()}'
+    return map_name
+
+
+LINK_AGES = ('both', 'child', 'adult')
+
+
+def link_ages(link):
+    """'both', 'child' or 'adult': the age switch positions a link shows at."""
+    return link.get('age') if link.get('age') in ('child', 'adult') else 'both'
+
+
 def one_age(rows):
     """The child and adult maps of an area are nearly always the same picture, so the adult one
     (and its alternatives, e.g. KakarikoVillage_Adult_Alternative) folds into the child one, which
@@ -278,7 +380,8 @@ def one_age(rows):
     into = {}
     for name in names:
         base, sep, rest = name.partition('_Adult')
-        if sep and (not rest or rest.startswith('_')) and base + '_Child' in names:
+        if (sep and (not rest or rest.startswith('_')) and base + '_Child' in names
+                and base not in OWN_AGE_MAPS):
             into[name] = base + '_Child'
     if not into:
         return rows, into
@@ -323,11 +426,170 @@ def pick_age(maps, adult):
     return result
 
 
+AGE_SUFFIX = re.compile(r'\s*\((?:child|adult)\)$')
+
+
+# Names shown as the remake calls them (the logic's names stay the checks' keys).
+SHOWN_PREFIXES = (('Wasteland ', 'Mirage Desert '),)
+SHOWN_REGIONS = {'Haunted Wasteland': 'Mirage Desert', 'Hounted Wasteland': 'Mirage Desert'}
+
+
+def shown_name(name):
+    """A check's name as shown: without "(child)"/"(adult)" (the age switch says whose checks
+    are shown), in the remake's words ("Wasteland Chest" -> "Mirage Desert Chest"). The full name
+    stays the check's key (pins, twins…)."""
+    name = AGE_SUFFIX.sub('', name or '')
+    for old, new in SHOWN_PREFIXES:
+        if name.startswith(old):
+            return new + name[len(old):]
+    return name
+
+
+def shown_region(region):
+    """An area's name as shown (Haunted Wasteland -> Mirage Desert)."""
+    return SHOWN_REGIONS.get(region, region)
+
+
+# Areas the remake keeps in another area's layouts, though the pause screen gives them a map of
+# their own (same coordinates): (layout area, own area, name prefix of its checks, its name).
+SUB_AREAS = (('HyruleField', 'LakeHylia', 'LH ', 'Lake Hylia'),)
+
+
+def sub_area_places(rows):
+    """The rows with the places of an area kept in another's layouts moved to its own maps: Lake
+    Hylia's checks (zone LakeHylia, or named "LH …") from HyruleField_Child/Adult to
+    LakeHylia_Child/Adult. Rows are copied, never changed."""
+    result = []
+    for row in rows:
+        for layout, own, prefix, label in SUB_AREAS:
+            if row.get('zone') != own and not str(row.get('name', '')).startswith(prefix):
+                continue
+            places = row.get('places') or ()
+            if any(p.get('area') == layout for p in places):
+                row = dict(row, region=label, places=[dict(p, map=p['map'].replace(layout, own, 1), area=own)
+                                                      if p.get('area') == layout else p for p in places])
+        result.append(row)
+    return result
+
+
+# Checks the logic files under a neighbouring area but the remake's name puts in another: the
+# Saria gift at the Kokiri Forest exit (logic: "LW Gift from Saria") is "KF Hyrule Exit…".
+NAME_ZONES = (('KF ', 'LostWood', 'KokiriForest', 'Kokiri Forest'),)
+
+
+# Areas the game gives no map, listed with an area that has one (their own coordinates fit no
+# map there, so their checks go to "Not on the map" until placed by hand):
+# (area, listed with, its name).
+MERGED_AREAS = (('InsideGanonCastle', 'GanonCastle', "Outside Ganon's Castle"),
+                ('GerudoTrainingGround', 'GerudoFortress', 'Gerudo Fortress'))
+
+
+def merged_areas(rows):
+    """The rows of MERGED_AREAS moved to the area they are listed with, without their places.
+    Rows are copied, never changed."""
+    into = {area: (target, name) for area, target, name in MERGED_AREAS}
+    result = []
+    for row in rows:
+        zone = row.get('zone')
+        if zone not in into and any(p.get('area') in into for p in row.get('places') or ()):
+            zone = next(p['area'] for p in row['places'] if p.get('area') in into)
+        if zone in into:
+            target, name = into[zone]
+            row = dict(row, zone=target, region=name, places=[])
+        result.append(row)
+    return result
+
+
+# Checks the game gives no place, at the place of their other-age twin (the same NPC, the other
+# age's map): (check, the check whose place it takes, its age).
+SHARED_PLACES = (('GC Rolling Goron as Adult', 'GC Rolling Goron as Child', 'adult'),
+                 ('GC Rolling Goron as Child', 'GC Rolling Goron as Adult', 'child'))
+
+
+def shared_places(rows):
+    """Rows of SHARED_PLACES with no place given their twin's places on their own age's map.
+    Rows are copied, never changed."""
+    by_name = {row.get('name'): row for row in rows}
+    result = []
+    for row in rows:
+        for name, source, age in SHARED_PLACES:
+            twin = by_name.get(source)
+            if row.get('name') == name and not row.get('places') and twin and twin.get('places'):
+                other = 'Child' if age == 'adult' else 'Adult'
+                places = [{**{k: v for k, v in p.items() if k != 'added'},
+                           'map': re.sub(rf'_{other}\b', '_' + age.capitalize(), p.get('map', '')), 'age': age}
+                          for p in twin['places']]
+                if places:
+                    row = dict(row, places=places)
+                break
+        result.append(row)
+    return result
+
+
+def named_zones(rows):
+    """The rows with no place in the game listed under the area their name says (NAME_ZONES).
+    Rows are copied, never changed."""
+    result = []
+    for row in rows:
+        name = row.get('name') or ''
+        for prefix, zone, into, region in NAME_ZONES:
+            if not row.get('places') and row.get('zone') == zone and name.startswith(prefix):
+                row = dict(row, zone=into, region=region)
+                break
+        result.append(row)
+    return result
+
+
+def own_places(rows):
+    """The rows with each check kept on its own area's maps: a check found in two areas' layouts
+    (the Lost Woods bridge chest is in Kokiri Forest's too) keeps only the places of its zone,
+    when it has any there. Rows are copied, never changed."""
+    result = []
+    for row in rows:
+        places = row.get('places') or ()
+        areas = {p.get('area') for p in places}
+        if len(areas) > 1 and row.get('zone') in areas:
+            row = dict(row, places=[p for p in places if p.get('area') == row['zone']])
+        result.append(row)
+    return result
+
+
+def boss_places(rows):
+    """The rows with each boss's reward (``boss#…``, given by the defeat itself: no actor, no
+    place) placed where its dungeon's heart container is, in the same boss room. Rows are
+    copied, never changed."""
+    hearts = {}
+    for row in rows:
+        if row.get('category') == 'full_bossheart' and row.get('places'):
+            hearts.setdefault(row.get('zone'), row['places'])
+    if not hearts:
+        return rows
+    return [dict(row, places=[dict(p) for p in hearts[row.get('zone')]])
+            if str(row.get('id', '')).startswith('boss#') and not row.get('places') and row.get('zone') in hearts
+            else row for row in rows]
+
+
+def row_ages(row):
+    """The ages a check can be got at, from its places in the game (a place on a child or adult
+    map; a map both ages share counts for both) or its name's "(child)"/"(adult)". Places put by
+    hand and checks with no place count for both, unless the name says."""
+    found = set()
+    for place in row.get('places') or ():
+        if place.get('added') and place.get('age') not in ('child', 'adult'):
+            continue                     # placed by hand: both ages, unless the pin says one
+        age = place.get('age') if 'age' in place else age_of(place.get('map', ''))
+        found |= {age} if age in ('child', 'adult') else {'child', 'adult'}
+    if not found:
+        name = row.get('name') or ''
+        found = {'child'} if name.endswith('(child)') else {'adult'} if name.endswith('(adult)') else {'child', 'adult'}
+    return found
+
+
 def map_label(map_name, region='', ages=True):
     """'KokiriForest_Child' -> 'Kokiri Forest (child)'; a dungeon keeps its region's name."""
     base, _, rest = map_name.partition('_')
     tags = [t.lower() for t in rest.split('_') if t]
-    title = region or _words(base)
+    title = shown_region(region or _words(base))
     extra = [t for t in tags if t in ('child', 'adult') and ages]
     if 'alternative' in tags:
         extra.append('alt.')

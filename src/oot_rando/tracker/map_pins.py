@@ -23,17 +23,27 @@ Deku Tree on Kokiri Forest opens Inside the Deku Tree)::
 
     "links": {"KokiriForest_Child": [{"to": "InsideTheDekuTree", "x": 102.0, "z": 30.5}]}
 
+Groups gather several checks into one marker with a name of its own (the four chests of Mido's
+House as "KF Midos Chests"): the marker stands at the group's ``x``/``z`` and shows each check's
+icon side by side. ``checks`` holds [area, check name] pairs::
+
+    "groups": {"KokiriForest_Child": [{"name": "KF Midos Chests", "x": -52.0, "z": -40.0,
+                                       "checks": [["KokiriForest", "KF Mido House Chest 1"], …]}]}
+
 Keys: the area of the place (``KokiriForest``: the child and adult maps of an area share their
 positions, so one correction serves both) and the check's name (stable from seed to seed, where
 check ids are not). Fields: ``x``/``z`` (metres, the game's own axes), ``floor`` (a dungeon floor
-name such as ``B1`` or ``2F``) and ``hidden`` (leave the map; the check is listed beside it).
+name such as ``B1`` or ``2F``), ``hidden`` (leave the map; the check is listed beside it) and
+``icon`` (the picture drawn for the check: ``chest``, ``heart``, ``skulltula``… see map_model.ICONS)
+and ``spot`` (the game actor a placed check stands on, such as a Gold Skulltula: its save flag
+ticks the check).
 """
 import copy
 import json
 from pathlib import Path
 
 DEFAULT_PATH = Path(__file__).with_name('map_pins.json')
-FIELDS = ('x', 'z', 'floor', 'hidden', 'maps')
+FIELDS = ('x', 'z', 'floor', 'hidden', 'maps', 'icon', 'spot', 'age')   # age: 'child'/'adult' only
 
 
 class Pins:
@@ -41,6 +51,7 @@ class Pins:
         self.path = Path(path)
         self.pins = {}
         self.links = {}                  # map -> [{'to': map, 'x', 'z', 'floor'?}]
+        self.groups = {}                 # map -> [{'name', 'x', 'z', 'floor'?, 'checks': [[area, name]]}]
         self.version = 0                 # goes up on every change: views know to redraw
         try:
             data = json.loads(self.path.read_text(encoding='utf-8'))
@@ -49,6 +60,9 @@ class Pins:
                          for area, checks in (data.get('pins') or {}).items() if isinstance(checks, dict)}
             self.links = {name: [dict(link) for link in links if isinstance(link, dict) and link.get('to')]
                           for name, links in (data.get('links') or {}).items() if isinstance(links, list)}
+            self.groups = {name: [dict(g, checks=[list(c) for c in g.get('checks') or () if len(c) == 2])
+                                  for g in groups if isinstance(g, dict) and g.get('name')]
+                           for name, groups in (data.get('groups') or {}).items() if isinstance(groups, list)}
         except (OSError, ValueError, AttributeError):
             pass
 
@@ -109,6 +123,9 @@ class Pins:
         for name in [n for n in self.links if n in into]:
             self.links.setdefault(into[name], []).extend(self.links.pop(name))
             changed = True
+        for name in [n for n in self.groups if n in into]:
+            self.groups.setdefault(into[name], []).extend(self.groups.pop(name))
+            changed = True
         for links in self.links.values():
             for link in links:
                 if link['to'] in into:
@@ -123,6 +140,64 @@ class Pins:
             self.version += 1
         return changed
 
+    # ---- groups ---------------------------------------------------------------------------
+    def groups_on(self, map_name):
+        return [dict(g, checks=[list(c) for c in g['checks']]) for g in self.groups.get(map_name, ())]
+
+    def add_group(self, map_name, name, x, z, floor=None):
+        group = {'name': name, 'x': round(x, 3), 'z': round(z, 3), 'checks': []}
+        if floor:
+            group['floor'] = floor
+        self.groups.setdefault(map_name, []).append(group)
+        self.version += 1
+        return len(self.groups[map_name]) - 1
+
+    def move_group(self, map_name, index, x, z):
+        self.groups[map_name][index].update(x=round(x, 3), z=round(z, 3))
+        self.version += 1
+
+    def rename_group(self, map_name, index, name):
+        self.groups[map_name][index]['name'] = name
+        self.version += 1
+
+    def remove_group(self, map_name, index):
+        del self.groups[map_name][index]
+        if not self.groups[map_name]:
+            del self.groups[map_name]
+        self.version += 1
+
+    def group_of(self, map_name, area, name):
+        """Index of the group of ``map_name`` that holds this check, or None."""
+        for index, group in enumerate(self.groups.get(map_name, ())):
+            if [area, name] in group['checks']:
+                return index
+        return None
+
+    def add_to_group(self, map_name, index, area, name):
+        """Put a check in a group (taking it out of any other group of the same map)."""
+        self.take_from_group(map_name, area, name)
+        self.groups[map_name][index]['checks'].append([area, name])
+        self.version += 1
+
+    def take_from_group(self, map_name, area, name):
+        changed = False
+        for group in self.groups.get(map_name, ()):
+            if [area, name] in group['checks']:
+                group['checks'].remove([area, name])
+                changed = True
+        if changed:
+            self.version += 1
+        return changed
+
+    def link_age(self, map_name, index, age):
+        """Show a link at one age only ('child'/'adult'), or at both ('both': the default)."""
+        link = self.links[map_name][index]
+        if age in ('child', 'adult'):
+            link['age'] = age
+        else:
+            link.pop('age', None)
+        self.version += 1
+
     def remove_link(self, map_name, index):
         del self.links[map_name][index]
         if not self.links[map_name]:
@@ -134,6 +209,8 @@ class Pins:
                                        for area, checks in sorted(self.pins.items())}}
         if self.links:
             data['links'] = {name: links for name, links in sorted(self.links.items())}
+        if self.groups:
+            data['groups'] = {name: groups for name, groups in sorted(self.groups.items())}
         temporary = self.path.with_suffix('.tmp')
         temporary.write_text(json.dumps(data, indent=1, ensure_ascii=False) + '\n', encoding='utf-8')
         temporary.replace(self.path)
@@ -152,7 +229,8 @@ class Pins:
         for row in rows:
             places = row.get('places') or []
             extra = [{'map': name, 'area': area, 'x': fix['x'], 'z': fix['z'], 'y': 0.0, 'added': True,
-                      **({'floor': fix['floor']} if fix.get('floor') else {})}
+                      **({'floor': fix['floor']} if fix.get('floor') else {}),
+                      **({'age': fix['age']} if fix.get('age') in ('child', 'adult') else {})}
                      for area, fix in added.get(row.get('name'), ()) for name in fix['maps']
                      if not any(p.get('map') == name for p in places)]
             if not extra and (not places or not any(row.get('name') in self.pins.get(p.get('area'), {})

@@ -22,6 +22,7 @@ from oot_rando.randomizer.mods_folder import validate_mod_directory
 from oot_rando.randomizer.qol_install import install_qol
 from oot_rando.tracker.auto_tracker import TrackerSession, find_save_slots, newest_save
 from oot_rando.tracker import game_overlay
+from oot_rando.tracker.map_model import shown_name
 from oot_rando.tracker import live_memory
 from oot_rando.randomizer import spoiler_report
 from oot_rando.randomizer import settings_string
@@ -306,7 +307,7 @@ class Application(PartiesPage):
         self.artifact_manifest = None   # manifest of self.artifact (set by use_artifact)
         self.hud_status = tk.StringVar(value='')
         self.zone_open, self.tracker_scroll, self.tracker_trees = {}, {}, {}
-        self.current_checks = []
+        self.current_checks, self.all_checks, self.map_spots = [], [], []
         self.tracker_refreshing, self.closed = False, False
         self.tracker_details, self.tracker_signature = {}, None
         self.hotkey_thread_id = None
@@ -661,7 +662,7 @@ class Application(PartiesPage):
         tracker = getattr(self, 'tracker', None)
         if states is None:
             states = {check['id']: tracker.check_state(check['id']) for check in checks} if tracker else {}
-        self.map_view.update(checks, states, tracker.notes() if tracker else {})
+        self.map_view.update(checks, states, tracker.notes() if tracker else {}, getattr(self, 'map_spots', None))
 
     # ------------------------------------------------------------ feedback
     def notify(self, text, action=None):
@@ -1107,7 +1108,7 @@ class Application(PartiesPage):
             row = ttk.Frame(self.home_list)
             row.pack(fill='x', pady=7)
             ttk.Label(row, image=self.images['dot_ok']).pack(side='left', padx=(0, 10))
-            name = check['name'] if check.get('category') != 'world_chests' else 'Chest'
+            name = shown_name(check['name']) if check.get('category') != 'world_chests' else 'Chest'
             ttk.Label(row, text=f'{check.get("region") or "Other"} — {name}').pack(side='left')
             ttk.Label(row, text=TRACKER_KINDS.get(check.get('category', ''), ''), style='Small.TLabel').pack(side='right')
 
@@ -1577,6 +1578,9 @@ class Application(PartiesPage):
                                            self.set_tracker_view)
         self.view_switch.pack(side='left')
         theme.search_entry(top, self.tracker_search, 'Search a location, a reward…', width=28).pack(side='right')
+        self.show_unshuffled = tk.BooleanVar(value=bool(self.app_state.get('show_unshuffled', False)))
+        ttk.Checkbutton(top, text='Show unshuffled checks', variable=self.show_unshuffled,
+                        command=self.toggle_unshuffled).pack(side='right', padx=(0, 14))
         filters = self.tracker_filters = self.buttons(box, pady=(0, 12))
         self.counters = {}
         # The counters are the filters of the location list; each wears the mark of its rows.
@@ -2867,6 +2871,7 @@ class Application(PartiesPage):
         if self.busy:
             return
         self.tracker, self.current_checks = None, []
+        self.all_checks, self.map_spots = [], []
         self.tracker_details, self.tracker_signature = {}, None
         self.tracker_summary.set('Open a seed to show its locations.')
         self.tracker_scroll = {}
@@ -2875,7 +2880,9 @@ class Application(PartiesPage):
             return
         try:
             manifest, catalogue = read_artifact(self.artifact)
-            self.current_checks = catalogue['checks']
+            self.all_checks = catalogue['checks']
+            self.map_spots = catalogue.get('map_spots') or []     # Map Tracker: places to name in the pin editor
+            self.current_checks = self.without_twins()
             live = live_memory.LiveGameData() if live_memory.supported() else None
             manual_directory = None
             if self.party_context:
@@ -2889,6 +2896,8 @@ class Application(PartiesPage):
                     self.follow_newest_save()
             self.tracker = TrackerSession(self.artifact, self.slot.get(), save_path=self.save_path.get(),
                                           live=live, manual_directory=manual_directory)
+            self.tracker.twins = {row['id']: row['twin'] for row in self.current_checks if row.get('twin')}
+            self.spot_flags(refresh=False)
             if self.party_context:
                 imported = self.party_library.folder(self.party_context['id']) / 'imported-tracker.json'
                 if imported.is_file() and not self.tracker.manual.path.exists():
@@ -2902,6 +2911,47 @@ class Application(PartiesPage):
             self.refresh_tracker()
         except Exception as error:
             self.error(error)
+
+    def without_twins(self):
+        """The seed's checks with each place listed once: a remake check and the logic's row for
+        the same place become one row (tracker/check_twins)."""
+        from oot_rando.tracker import check_twins
+        rows = getattr(self, 'all_checks', None) or []
+        rows = check_twins.merge(rows, check_twins.Twins().find(rows))
+        show = getattr(self, 'show_unshuffled', None)
+        if show is not None and not show.get():         # only what this seed shuffles
+            rows = [row for row in rows if row.get('randomized', True)]
+        from oot_rando.tracker.map_model import shown_region
+        return [dict(row, region=shown_region(row['region'])) if shown_region(row.get('region')) != row.get('region')
+                else row for row in rows]
+
+    def toggle_unshuffled(self):
+        """Tracker and Map Tracker: show or hide the checks this seed leaves as they are."""
+        self.write_app_state(show_unshuffled=bool(self.show_unshuffled.get()))
+        self.relink_twins()
+
+    def spot_flags(self, refresh=True):
+        """Gold Skulltulas named in the Map Tracker's pin editor: their actor's save flag ticks them."""
+        if not self.tracker or not getattr(self.tracker, 'metadata', None):
+            return
+        from oot_rando.tracker import map_pins, map_places
+        known = self.tracker.metadata.get('_known64') or set(self.tracker.metadata.get('known_bool64', []))
+        refs = {}
+        for ident, spot in map_places.named_spots(self.all_checks, self.map_spots, map_pins.Pins()).items():
+            flag = map_places.spot_flag(spot)
+            if flag and flag in known:
+                refs[ident] = {'type': 'bool64', 'hash': flag}
+        if refs:
+            self.tracker.add_collections(refs)
+            if refresh:
+                self.refresh_tracker()
+
+    def relink_twins(self):
+        """After the pin editor links a pair: list the checks again, keep the tracker going."""
+        self.current_checks = self.without_twins()
+        if self.tracker is not None:
+            self.tracker.twins = {row['id']: row['twin'] for row in self.current_checks if row.get('twin')}
+        self.render_tracker()
 
     def render_tracker(self):
         if not hasattr(self, 'tracker_rows') or not hasattr(self, 'home_list'):
@@ -2971,7 +3021,7 @@ class Application(PartiesPage):
                     continue
                 if not completed and access == 'blocked' and not self.show_blocked.get():
                     continue
-                name = check['name'] if check.get('category') != 'world_chests' else f'Chest {region_numbers[region]}'
+                name = shown_name(check['name']) if check.get('category') != 'world_chests' else f'Chest {region_numbers[region]}'
                 reward = state.get('reward', '') if completed else ''
                 kind = TRACKER_KINDS.get(check.get('category', ''), check.get('category', ''))
                 if query and query not in (region + ' ' + name + ' ' + kind + ' ' + reward).casefold():

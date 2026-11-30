@@ -392,3 +392,185 @@ class AgeSwitch(unittest.TestCase):
         self.assertEqual([n for n, _, _ in mm.pick_age(maps, True)], [
             'KokiriForest_Adult', 'InsideTheDekuTree', 'GerudoFortress_Adult', 'KakarikoVillage_Child',
             'KakarikoVillage_Adult_Alternative'])
+
+
+class Groups(unittest.TestCase):
+    def rows(self):
+        def row(i, name):
+            return {'id': i, 'name': name, 'category': 'full_chests', 'logic': 'exact',
+                    'places': [{'map': 'KokiriForest_Child', 'area': 'KokiriForest', 'x': float(len(i)), 'z': 0.0}]}
+        return [row('a', 'Chest 1'), row('bb', 'Chest 2'), row('ccc', 'Chest 3'), row('dddddddddddd', 'Far Chest')]
+
+    def test_a_group_gathers_its_checks_into_one_named_marker(self):
+        groups = [{'name': 'KF Midos Chests', 'x': 50.0, 'z': 50.0,
+                   'checks': [['KokiriForest', 'Chest 1'], ['KokiriForest', 'Chest 3']]}]
+        states = {'a': {'access': 'available'}, 'ccc': {'completed': True}}
+        found = mm.markers(self.rows(), states, 'KokiriForest_Child', groups=groups, radius=-1)
+        named = [m for m in found if m.name]
+        self.assertEqual(len(named), 1)
+        self.assertEqual(named[0].title(), 'KF Midos Chests')
+        self.assertEqual([c.name for c in named[0].checks], ['Chest 1', 'Chest 3'])
+        self.assertEqual((named[0].x, named[0].z, named[0].group), (50.0, 50.0, 0))
+        self.assertEqual(named[0].status, 'available')        # what is left is available
+        self.assertEqual(sorted(c.name for m in found if not m.name for c in m.checks), ['Chest 2', 'Far Chest'])
+
+    def test_an_empty_group_shows_only_in_the_editor(self):
+        groups = [{'name': 'Empty', 'x': 0.0, 'z': 0.0, 'checks': []}]
+        self.assertFalse([m for m in mm.markers(self.rows(), {}, 'KokiriForest_Child', groups=groups) if m.name])
+        shown = [m for m in mm.markers(self.rows(), {}, 'KokiriForest_Child', groups=groups, empty_groups=True)
+                 if m.name]
+        self.assertEqual(shown[0].status, 'cleared')
+
+    def test_groups_are_saved(self):
+        from oot_rando.tracker import map_pins
+        with tempfile.TemporaryDirectory() as folder:
+            pins = map_pins.Pins(Path(folder) / 'pins.json')
+            index = pins.add_group('KokiriForest_Child', 'KF Midos Chests', 1.0, 2.0)
+            pins.add_to_group('KokiriForest_Child', index, 'KokiriForest', 'Chest 1')
+            pins.add_to_group('KokiriForest_Child', index, 'KokiriForest', 'Chest 2')
+            pins.take_from_group('KokiriForest_Child', 'KokiriForest', 'Chest 1')
+            pins.set('KokiriForest', 'Chest 2', icon='big_chest')
+            pins.save()
+            again = map_pins.Pins(Path(folder) / 'pins.json')
+            self.assertEqual(again.groups_on('KokiriForest_Child'),
+                             [{'name': 'KF Midos Chests', 'x': 1.0, 'z': 2.0, 'checks': [['KokiriForest', 'Chest 2']]}])
+            self.assertEqual(again.get('KokiriForest', 'Chest 2'), {'icon': 'big_chest'})
+            self.assertEqual(again.group_of('KokiriForest_Child', 'KokiriForest', 'Chest 2'), 0)
+
+
+class Icons(unittest.TestCase):
+    def test_default_icons(self):
+        self.assertEqual(mm.default_icon('full_chests', 'KF Mido House Chest 1'), 'chest')
+        self.assertEqual(mm.default_icon('vanilla_gs_token', 'KF GS Know It All House'), 'skulltula')
+        self.assertEqual(mm.default_icon('vanilla_collectable', 'LW Freestanding PoH'), 'heart')
+        self.assertEqual(mm.default_icon('vanilla_boss', 'Queen Gohma'), 'boss')
+        self.assertEqual(mm.default_icon('', 'KF_pot_1 (adult)'), 'rupee')
+        self.assertEqual(mm.default_icon('vanilla_npc', 'KF Gift from Saria'), 'square')
+
+    def test_every_icon_art_is_extracted(self):
+        from oot_rando.tracker import map_images as mi
+        wanted = set(mi.UI_TEXTURES) | {'Icon/' + n for n in mi.ITEM_ICONS}
+        self.assertLessEqual(set(mm.ICON_ART), wanted)
+
+
+class Ages(unittest.TestCase):
+    def test_the_ages_a_check_can_be_got_at(self):
+        both = {'places': [{'map': 'KokiriForest_Child', 'age': 'child'}, {'map': 'KokiriForest_Adult', 'age': 'adult'}]}
+        self.assertEqual(mm.row_ages(both), {'child', 'adult'})
+        self.assertEqual(mm.row_ages({'places': [{'map': 'KokiriForest_Adult', 'age': 'adult'}]}), {'adult'})
+        self.assertEqual(mm.row_ages({'places': [{'map': 'InsideTheDekuTree', 'age': None}]}), {'child', 'adult'})
+        self.assertEqual(mm.row_ages({'name': 'KF_pot_1 (adult)'}), {'adult'})
+        self.assertEqual(mm.row_ages({'name': 'KF Gift from Saria'}), {'child', 'adult'})
+        self.assertEqual(mm.row_ages({'name': 'X (child)', 'places': [{'map': 'KokiriForest_Child', 'added': True}]}),
+                         {'child'})
+
+
+class BossPlaces(unittest.TestCase):
+    def test_a_boss_reward_stands_with_its_heart(self):
+        heart = {'id': 'InsideTheDekuTree#heart#1', 'zone': 'InsideTheDekuTree', 'category': 'full_bossheart',
+                 'places': [{'map': 'InsideTheDekuTree', 'x': 17.3, 'z': 67.6}]}
+        boss = {'id': 'boss#Queen Gohma', 'zone': 'InsideTheDekuTree', 'category': 'full_boss'}
+        other = {'id': 'boss#King Dodongo', 'zone': 'DodongoCave', 'category': 'full_boss'}
+        rows = mm.boss_places([heart, boss, other])
+        self.assertEqual(rows[1]['places'], heart['places'])
+        self.assertNotIn('places', rows[2])
+        self.assertNotIn('places', boss)                     # the rows given are left alone
+
+
+class OwnPlaces(unittest.TestCase):
+    def test_a_check_in_two_areas_stays_on_its_own(self):
+        bridge = {'id': 'b', 'zone': 'LostWood', 'places': [
+            {'map': 'KokiriForest_Child', 'area': 'KokiriForest', 'x': -132.0, 'z': -16.0},
+            {'map': 'LostWood_Child', 'area': 'LostWood', 'x': -49.0, 'z': 72.0}]}
+        alone = {'id': 'a', 'zone': 'Somewhere', 'places': [{'map': 'KokiriForest_Child', 'area': 'KokiriForest'}]}
+        rows = mm.own_places([bridge, alone])
+        self.assertEqual([p['map'] for p in rows[0]['places']], ['LostWood_Child'])
+        self.assertIs(rows[1], alone)
+        self.assertEqual(len(bridge['places']), 2)
+
+
+class SubAreas(unittest.TestCase):
+    def test_lake_hylia_leaves_hyrule_field(self):
+        lab = {'id': 'g', 'zone': 'HyruleField', 'name': 'LH GS Lab Wall (child)', 'places': [
+            {'map': 'HyruleField_Child', 'area': 'HyruleField', 'age': 'child', 'x': 1.0, 'z': 2.0}]}
+        sun = {'id': 's', 'zone': 'LakeHylia', 'name': 'LH Shoot the Sun', 'places': [
+            {'map': 'HyruleField_Adult', 'area': 'HyruleField', 'age': 'adult', 'x': 3.0, 'z': 4.0}]}
+        field = {'id': 'f', 'zone': 'HyruleField', 'name': 'HF Ocarina of Time Item', 'places': [
+            {'map': 'HyruleField_Child', 'area': 'HyruleField'}]}
+        rows = mm.sub_area_places([lab, sun, field])
+        self.assertEqual([(p['map'], p['area']) for r in rows[:2] for p in r['places']],
+                         [('LakeHylia_Child', 'LakeHylia'), ('LakeHylia_Adult', 'LakeHylia')])
+        self.assertEqual(rows[0]['places'][0]['x'], 1.0)
+        self.assertIs(rows[2], field)
+        self.assertEqual(lab['places'][0]['map'], 'HyruleField_Child')
+
+
+class OwnAgeMaps(unittest.TestCase):
+    def test_market_keeps_its_adult_map(self):
+        rows = [{'id': 'a', 'places': [{'map': 'Market_Child', 'x': 0, 'z': 0}]},
+                {'id': 'b', 'places': [{'map': 'Market_Adult', 'x': 0, 'z': 0}]}]
+        _, into = mm.one_age(rows)
+        self.assertNotIn('Market_Adult', into)
+        self.assertEqual(mm.age_map('Market_Child', 'adult'), 'Market_Adult')
+        self.assertEqual(mm.age_map('Market_Adult', 'child'), 'Market_Child')
+        self.assertEqual(mm.age_map('KokiriForest_Child', 'adult'), 'KokiriForest_Child')
+
+
+class NamedZones(unittest.TestCase):
+    def test_saria_gift_in_kokiri_forest(self):
+        rows = [{'id': 'q', 'zone': 'LostWood', 'region': 'Lost Woods', 'name': 'KF Hyrule Exit Gift from Saria'},
+                {'id': 'l', 'zone': 'LostWood', 'region': 'Lost Woods', 'name': 'LW Skull Kid'}]
+        got = mm.named_zones(rows)
+        self.assertEqual(got[0]['zone'], 'KokiriForest')
+        self.assertEqual(got[1]['zone'], 'LostWood')
+        self.assertEqual(rows[0]['zone'], 'LostWood')
+
+
+class AgePairsAndNames(unittest.TestCase):
+    def test_age_maps(self):
+        self.assertEqual(mm.age_map('HyruleCastle', 'adult'), 'GanonCastle')
+        self.assertEqual(mm.age_map('GanonCastle', 'child'), 'HyruleCastle')
+        self.assertEqual(mm.age_map('ZoraFountain_Child', 'adult'), 'ZoraFountain_Adult')
+        self.assertEqual(mm.age_map('GerudoValley_Adult', 'child'), 'GerudoValley_Child')
+
+    def test_link_ages(self):
+        self.assertEqual(mm.link_ages({}), 'both')
+        self.assertEqual(mm.link_ages({'age': 'adult'}), 'adult')
+
+    def test_mirage_desert(self):
+        self.assertEqual(mm.shown_name('Wasteland Chest'), 'Mirage Desert Chest')
+        self.assertEqual(mm.shown_name('Wasteland GS'), 'Mirage Desert GS')
+        self.assertEqual(mm.shown_region('Haunted Wasteland'), 'Mirage Desert')
+        self.assertEqual(mm.map_label('HountedWasteland_Child', ages=False), 'Mirage Desert')
+
+
+class MergedAreas(unittest.TestCase):
+    def test_inside_ganon_and_gtg(self):
+        rows = [{'id': 'g', 'zone': 'InsideGanonCastle', 'region': "Ganon's Castle", 'name': 'Ganons Castle Boss Key Chest',
+                 'places': [{'map': 'InsideGanonCastle', 'area': 'InsideGanonCastle', 'x': 1, 'z': 2}]},
+                {'id': 't', 'zone': 'GerudoTrainingGround', 'region': 'Gerudo Training Ground', 'name': 'GTG Maze Path Final Chest'},
+                {'id': 'k', 'zone': 'KokiriForest', 'region': 'Kokiri Forest', 'name': 'KF Kokiri Sword Chest'}]
+        got = mm.merged_areas(rows)
+        self.assertEqual((got[0]['zone'], got[0]['region'], got[0]['places']), ('GanonCastle', "Outside Ganon's Castle", []))
+        self.assertEqual(got[1]['zone'], 'GerudoFortress')
+        self.assertIs(got[2], rows[2])
+        self.assertTrue(rows[0]['places'])
+
+
+class SharedPlaces(unittest.TestCase):
+    def test_adult_rolling_goron_at_the_child_ones_place(self):
+        rows = [{'id': 'c', 'name': 'GC Rolling Goron as Child', 'zone': 'GoronCity',
+                 'places': [{'map': 'GoronCity_Child', 'area': 'GoronCity', 'age': 'child', 'x': 1.0, 'z': 2.0}]},
+                {'id': 'a', 'name': 'GC Rolling Goron as Adult', 'zone': 'GoronCity'}]
+        got = mm.shared_places(rows)
+        self.assertEqual(got[1]['places'][0]['map'], 'GoronCity_Adult')
+        self.assertEqual((got[1]['places'][0]['x'], got[1]['places'][0]['z']), (1.0, 2.0))
+        self.assertEqual(mm.row_ages(got[1]), {'adult'})
+        self.assertEqual(mm.row_ages(got[0]), {'child'})
+        self.assertNotIn('places', rows[1])
+
+
+class PinAges(unittest.TestCase):
+    def test_hand_placed_pin_with_an_age(self):
+        self.assertEqual(mm.row_ages({'name': 'LH Adult Fishing', 'places': [{'map': 'LakeHylia_Child', 'added': True, 'age': 'adult'}]}), {'adult'})
+        self.assertEqual(mm.row_ages({'name': 'X', 'places': [{'map': 'LakeHylia_Child', 'added': True}]}), {'child', 'adult'})

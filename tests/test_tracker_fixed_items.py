@@ -42,3 +42,20 @@ class FixedItemTests(unittest.TestCase):
         filled = dict(empty, **self.fixed)
         self.assertNotIn('Deku Tree Slingshot Chest', self.sweep(empty, {'Kokiri Sword': 1}))
         self.assertIn('Deku Tree Slingshot Chest', self.sweep(filled, {'Kokiri Sword': 1}))
+
+
+class EarnedTests(unittest.TestCase):
+    def test_story_events_are_earned_not_assumed(self):
+        data = World()
+        logic = prepare(data, rando_options.defaults(), {}, [], 'earned', True).logic
+        fixed = TrackerSession.fixed_items(data, logic)
+        earned = TrackerSession.earned_items(data, fixed)
+        self.assertIn('Showed Mido Sword & Shield', earned)
+        self.assertIn('Time Travel', earned)
+        self.assertNotIn('Kokiri Sword', earned)
+        places = dict({name: None for name in logic.location_names()}, **fixed)
+        # A new game, with every unreadable item assumed but the events earned: no Kokiri Sword,
+        # so Mido is never shown and the slingshot room is out of reach.
+        hopeful = Counter({item: 99 for item in logic.referenced - earned - {'Kokiri Sword'}})
+        found = logic.sweep(places, logic.new_state(hopeful))[1]
+        self.assertNotIn('Deku Tree Slingshot Chest', found)

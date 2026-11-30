@@ -148,6 +148,8 @@ def build_tracking(seed_id, checks, full, read_raw):
         gid = check['id']
         entry, placement = matches.get(gid, {}), placements.get(gid, {})
         ident = entry.get('hash') or (gid.rsplit('#', 1)[-1] if '#' in gid else gid)
+        if check.get('spot_id'):            # a Gold Skulltula left in place: its actor's flag
+            ident = check['spot_id'].rsplit('#', 1)[-1]
         collection = None
         if str(ident).isdigit() and int(ident) in keys.get('Bool64bitKey', set()):
             if not check.get('repeatable'):

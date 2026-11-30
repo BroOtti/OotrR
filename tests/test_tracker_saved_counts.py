@@ -39,3 +39,27 @@ class SavedCountTests(unittest.TestCase):
         counts, known = self.run_counts({'int': {}, 'bool': {}})
         self.assertEqual(known, set())
         self.assertFalse(+counts)
+
+
+class PlayedAgeTests(unittest.TestCase):
+    def test_age_from_the_gear_held(self):
+        from oot_rando.tracker.auto_tracker import played_age
+        weapon, shield = murmur3('PlayerStatus.EquipWeapon'), murmur3('PlayerStatus.EquipShield')
+        other = murmur3('PlayerStatus.AnotherEraEquipWeapon')
+        self.assertEqual(played_age({'strings': {weapon: 'Weapon_Sword_Master'}}), 'adult')
+        self.assertEqual(played_age({'strings': {weapon: 'Weapon_Sword_Kokiri'}}), 'child')
+        self.assertEqual(played_age({'strings': {weapon: '', shield: 'Weapon_Shield_Mirror'}}), 'adult')
+        self.assertEqual(played_age({'strings': {weapon: '', other: 'Weapon_Sword_Master'}}), 'child')
+        self.assertIsNone(played_age({'strings': {}}))
+        childhood = murmur3('Sequence_IsChildhood')
+        self.assertEqual(childhood, 0xCEA220D3)                       # as the live reader knows it
+        self.assertEqual(played_age({'bool': {childhood: False}, 'strings': {weapon: 'Weapon_Sword_Kokiri'}}), 'adult')
+        self.assertEqual(played_age({'bool': {childhood: True}}), 'child')
+
+    def test_map_from_the_save(self):
+        from oot_rando.tracker.auto_tracker import played_map
+        key = murmur3('Sequence_CurrentBanc')
+        self.assertEqual(played_map({'strings': {key: 'KokiriForest_Child'}}), 'KokiriForest_Child')
+        self.assertEqual(played_map({'strings': {key: 'Banc/LostWood/LostWood_Adult_Static.bcett.byml.zs'}}),
+                         'LostWood_Adult')
+        self.assertIsNone(played_map({'strings': {}}))

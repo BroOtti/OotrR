@@ -29,8 +29,11 @@ from oot_rando.tracker import map_images as mi
 from oot_rando.tracker import map_model as mm
 from oot_rando.tracker import map_pins
 
+WORLD = 'World'      # the pause screen's world map: first in the area list
 DARK = '#2b2b2b'     # the canvas when there is no map image (grid)
 SQUARE = 15          # pixels, whatever the zoom: markers stay readable
+TILE = 22            # a marker with a game icon: the icon on a tile of its status colour
+CARD_TILE = 26       # the icons in the hover card and the pinned column
 GRID_METRES = 10
 
 
@@ -54,10 +57,23 @@ class MapView:
         self.placing, self.side_drag = None, None       # pin editor: a listed check to put on the map
         state = getattr(app, 'app_state', {}) or {}
         self.icons = tk.BooleanVar(value=bool(state.get('map_icons', False)))   # shapes in the squares
-        self.adult = tk.BooleanVar(value=bool(state.get('map_adult', False)))   # adult maps, not young
+        self.age = tk.StringVar(value=state.get('map_age') if state.get('map_age') in ('child', 'adult') else 'child')
+        self.adult = tk.BooleanVar(value=self.age.get() == 'adult')        # the Child | Adult switch
+        self.game_age = tk.StringVar(value='')     # Link's age in the latest save read
+        self.followed_age = None         # the in-game age the switch last followed
+        self.followed_map = None         # the in-game map the view last followed
+        self.auto_age = tk.BooleanVar(value=bool(state.get('map_auto_age', True)))
+        self.auto_location = tk.BooleanVar(value=bool(state.get('map_auto_location', True)))
         self.into = {}                   # adult map -> its child map (links are kept on the child's)
         self.link_boxes, self.floor_boxes, self.link_drag = [], [], None
         self.ui_photos = {}              # (art, size) -> PhotoImage of pause-screen art (kept alive)
+        self.card, self.card_tile = None, None      # the hover card: its boxes; the icon under the pointer
+        self.group_drag, self.drag_start = None, None   # pin editor: a group moved; a check's place before a drag
+        self.pinned_boxes = []           # pinned column: (box, action, value)
+        self.spots, self.spot_boxes = [], []        # game places to name in the editor (Gold Skulltulas)
+        self.linking = None              # pin editor: a listed logic row waiting for its twin's pin
+        from oot_rando.tracker import check_twins
+        self.twins = check_twins.Twins()
         self.build()
 
     # ---- layout --------------------------------------------------------------------------
@@ -67,8 +83,17 @@ class MapView:
         bar.pack(fill='x', pady=(0, 8))
         ttk.Label(bar, text='Area', style='Small.TLabel').pack(side='left', padx=(0, 6))
         self.picker = ttk.Combobox(bar, state='readonly', width=34)
-        self.picker.pack(side='left')
+        # Not shown: the World Map banners and the "World Map" button lead to every area now.
         self.picker.bind('<<ComboboxSelected>>', lambda event: self.select(self.picker.current()))
+        # Child | Adult: off is child, on is adult (whose checks are shown).
+        ttk.Label(bar, text='Child', style='Small.TLabel').pack(side='left', padx=(14, 4))
+        ttk.Checkbutton(bar, variable=self.adult, command=self.toggle_age).pack(side='left')
+        ttk.Label(bar, text='Adult', style='Small.TLabel').pack(side='left', padx=(0, 0))
+        ttk.Label(bar, textvariable=self.game_age, style='Small.TLabel').pack(side='left', padx=(8, 0))
+        ttk.Checkbutton(bar, text='Auto Track Age', variable=self.auto_age,
+                        command=lambda: self.toggle_follow('map_auto_age', self.auto_age)).pack(side='left', padx=(14, 0))
+        ttk.Checkbutton(bar, text='Auto Track Location', variable=self.auto_location,
+                        command=lambda: self.toggle_follow('map_auto_location', self.auto_location)).pack(side='left', padx=(14, 0))
         ttk.Checkbutton(bar, text='Accessibility icons', variable=self.icons,
                         command=self.toggle_icons).pack(side='left', padx=(14, 0))
         ttk.Checkbutton(bar, text='Show filler-only checks', variable=self.show_filler,
@@ -79,14 +104,24 @@ class MapView:
         for text, command in (('Fit', self.fit), ('−', lambda: self.zoom(1 / 1.4)), ('+', lambda: self.zoom(1.4))):
             ttk.Button(bar, text=text, width=3 if text != 'Fit' else 5, command=command).pack(side='right', padx=(4, 0))
 
-        self.legend = tk.Canvas(self.frame, height=24, highlightthickness=0, background=colors['surface'])
-        self.legend.pack(fill='x', pady=(0, 6))
+        self.legend = None               # the colours speak for themselves: no key above the map
 
         body = ttk.Frame(self.frame)
         body.pack(fill='both', expand=True)
         side = ttk.Frame(body, width=250)
         side.pack(side='right', fill='y', padx=(10, 0))
         side.pack_propagate(False)
+        ttk.Label(side, text='Pinned', style='Small.TLabel').pack(anchor='w')
+        self.pinned_canvas = tk.Canvas(side, highlightthickness=1, highlightbackground=colors['line'],
+                                       background=colors['surface'], height=220)
+        self.pinned_canvas.pack(fill='both', expand=True, pady=(0, 8))
+        self.pinned_canvas.bind('<Configure>', lambda event: self.draw_pinned())
+        self.pinned_canvas.bind('<ButtonRelease-1>', self.on_pinned_click)
+        for button in ('<Button-3>', '<Button-2>'):      # right-click an icon: tick it too
+            self.pinned_canvas.bind(button, lambda event: self.on_pinned_click(event, ticks_only=True))
+        self.pinned_canvas.bind('<Motion>', self.on_pinned_motion)
+        for event in theme.WHEEL_EVENTS:
+            self.pinned_canvas.bind(event, self.on_pinned_wheel)
         ttk.Label(side, text='Not on the map', style='Small.TLabel').pack(anchor='w')
         self.side = ttk.Treeview(side, columns=('state',), show='tree', selectmode='browse')
         self.side.column('#0', width=170, stretch=True)
@@ -115,14 +150,32 @@ class MapView:
             self.canvas.bind(event, self.on_wheel)
 
     # ---- data in -------------------------------------------------------------------------
-    def update(self, rows, states, notes):
+    def update(self, rows, states, notes, spots=None):
         """Called by the tracker on every refresh: new states, maybe a new seed."""
         new_seed = rows is not self.rows
         self.rows, self.states, self.notes = rows, states, notes or {}
+        self.spots = list(spots or ())
+        age = getattr(getattr(self.app, 'tracker', None), 'game_age', None)
+        self.game_age.set(f'(in game: {age})' if age else '')
+        place = getattr(getattr(self.app, 'tracker', None), 'game_map', None)
+        age_changed = False
+        if age and age != self.followed_age and self.auto_age.get():   # Link changed age: the switch
+            self.followed_age = age                     # follows, and stays put until he does again
+            if age != self.age.get():
+                self.adult.set(age == 'adult')
+                self.age.set(age)
+                self.pinned = (None, [])
+                age_changed = True
         if new_seed:
             self.views.clear()
             self.reload()
-        else:
+        elif age_changed:
+            self.toggle_age()
+        if place and place != self.followed_map and self.auto_location.get():
+            self.followed_map = place                   # Link went elsewhere: the map follows him
+            if self.follow_map(place):
+                return
+        if not new_seed and not age_changed:
             self.draw()
 
     def toggle_icons(self):
@@ -130,39 +183,87 @@ class MapView:
             self.app.write_app_state(map_icons=bool(self.icons.get()))
         self.draw()
 
-    def toggle_age(self):
-        """Young <-> adult maps: the same area (or dungeon) stays on screen."""
+    def toggle_follow(self, key, var):
+        """Auto Track Age / Location switched: remembered, and followed at once when on."""
         if hasattr(self.app, 'write_app_state'):
-            self.app.write_app_state(map_adult=bool(self.adult.get()))
-        key = mm.AGE.sub('', self.current or '')
+            self.app.write_app_state(**{key: bool(var.get())})
+        if var.get():
+            self.followed_age = self.followed_map = None      # catch up with the game now
+            self.update(self.rows, self.states, self.notes, self.spots)
+
+    def follow_map(self, place):
+        """Show the map Link is on (``place``: a map name from the save), when the tracker has it."""
+        names = [name for name, _, _ in self.maps]
+        for name in (place, self.into.get(place), self.for_age(place) if names else None):
+            if name and name in names:
+                if name != self.current:
+                    self.select(names.index(name))
+                return True
+        return False
+
+    def toggle_age(self):
+        """Child <-> adult: only the checks that age can get; the same map stays on screen."""
+        self.age.set('adult' if self.adult.get() else 'child')
+        if hasattr(self.app, 'write_app_state'):
+            self.app.write_app_state(map_age=self.age.get())
+        current = self.current and mm.age_map(self.current, self.age.get())
+        self.current = current                       # Market: the same area at the other age
         self.reload()
-        match = next((i for i, (name, _, _) in enumerate(self.maps) if mm.AGE.sub('', name) == key), None)
-        if match is not None:
-            self.select(match)
+        names = [name for name, _, _ in self.maps]
+        if current in names:
+            self.select(names.index(current))
 
     def for_age(self, map_name):
         """``map_name``, or its other-age map when that is the one the age switch shows."""
+        map_name = mm.age_map(map_name, self.age.get())    # Market, Hyrule Castle…: the age's map
         key = mm.AGE.sub('', map_name)
         return next((name for name, _, _ in self.maps if mm.AGE.sub('', name) == key), map_name)
 
     def link_map(self, map_name=None):
-        """Where a map's links are kept: young and adult maps of an area share them."""
+        """Where a map's links are kept: young and adult maps of an area share them, also where
+        the two ages are different pictures (kept with the child map)."""
         map_name = map_name or self.current
-        return self.into.get(map_name, map_name)
+        return mm.age_map(self.into.get(map_name, map_name), 'child')
 
     def shown(self):
         """The rows with the team's pin corrections applied (cached until either changes)."""
-        key = (id(self.rows), self.pins.version)
+        key = (id(self.rows), self.pins.version, self.age.get())
         if self.pinned[0] != key:
-            rows, self.into = mm.one_age(self.rows)      # one map per area: young and adult together
+            # Each check on its own area's map: boss rewards by their heart, Lake Hylia off Hyrule
+            # Field's layouts, a check in two areas' layouts on its own one.
+            placed = mm.merged_areas(mm.named_zones(mm.own_places(mm.sub_area_places(mm.boss_places(
+                mm.shared_places(self.rows))))))
+            rows, self.into = mm.one_age(placed)         # one map per area: young and adult together
             if self.pins.rename_maps(self.into):         # links and placed checks move to that map
                 self.save_pins()
-            self.pinned = ((id(self.rows), self.pins.version), mm.one_age(self.pins.apply(rows))[0])
+            age = self.age.get()                         # only what that age can get (both: both)
+            applied = [row for row in mm.shared_places(self.pins.apply(placed)) if age in mm.row_ages(row)]
+            every = mm.one_age(self.pins.apply(placed))[0]
+            self.every = every                               # every age's checks
+            self.pinned = ((id(self.rows), self.pins.version, age), mm.one_age(applied)[0])
         return self.pinned[1]
+
+    def area_maps(self):
+        """[(map, label, checks)]: every area of the seed, the age's own map where the two ages'
+        pictures differ (Market), and areas that age can get nothing from kept with 0, so the age
+        switch never drops the area shown."""
+        shown = self.shown()
+        counts = {name: count for name, _, count in mm.map_list(shown, self.show_filler.get(), ages=False)}
+        age, result, seen = self.age.get(), [], set()
+        every = mm.map_list(getattr(self, 'every', ()), self.show_filler.get(), ages=False)
+        labels = {name: label for name, label, _ in every}
+        for name, label, _ in every:
+            name = mm.age_map(name, age)
+            if name not in seen:
+                seen.add(name)
+                result.append((name, labels.get(name, label), counts.get(name, 0)))
+        return result
 
     def reload(self):
         """The list of areas (after a new seed or the filler toggle), keeping the area shown."""
-        self.maps = mm.map_list(self.shown(), self.show_filler.get(), ages=False)
+        self.maps = self.area_maps()
+        if self.maps:                                    # the world map tops the list
+            self.maps.insert(0, (WORLD, 'World Map', sum(count for _, _, count in self.maps)))
         self.picker.configure(values=[f'{label}  ({count})' for _, label, count in self.maps])
         names = [name for name, _, _ in self.maps]
         if self.current in names:
@@ -199,6 +300,11 @@ class MapView:
         if not self.current:
             return None, None
         images = self.images()
+        if self.current == WORLD:
+            world = images.ui_image(mi.WORLD_TEXTURE)                          # None: still being read
+            if world is not None and self.age.get() == 'adult':   # Ganondorf's smoke over the castle
+                world = images.adult_world() or world
+            return world, mi.WORLD_CALIBRATION
         calibration = images.calibration(self.current)
         if not calibration:
             return None, None
@@ -265,9 +371,17 @@ class MapView:
         floor_of, floor, shapes_ready = self.floors() if self.current else (None, None, True)
         radius = -1 if self.editing.get() else mm.GROUP_RADIUS
         self.found = mm.markers(self.shown(), self.states, self.current, self.notes, self.show_filler.get(),
-                                floor=floor, floor_of=floor_of, radius=radius) if self.current else []
+                                floor=floor, floor_of=floor_of, radius=radius,
+                                groups=self.pins.groups_on(self.link_map()) if self.current else None,
+                                empty_groups=self.editing.get()) if self.current else []
+        self.card = None
+        if self.hover is not None:          # the card shows the marker as it is now (a tick just made)
+            ids = [c.id for c in self.hover.checks]
+            self.hover = next((m for m in self.found if [c.id for c in m.checks] == ids
+                               and m.name == self.hover.name), None)
         self.draw_legend()
         self.fill_side()
+        self.draw_pinned()
         if not self.current:
             canvas.create_text(20, 20, anchor='nw', fill='#d0d0d0',
                                text='No check of this seed has a place on a map.\n'
@@ -286,11 +400,13 @@ class MapView:
             canvas.create_text(8, view.height - 8, anchor='sw', text=status, fill='#d0d0d0',
                                font=self.app.fonts.small)
         self.draw_links(view, floor)
+        self.draw_spots(view)
         for marker in mm.draw_order(self.found):
             self.draw_marker(marker, view)
         self.draw_floor_column(view, floor)
+        self.draw_world_button()
         if self.hover is not None:
-            self.draw_tooltip(self.hover, view)
+            self.draw_card(self.hover, view)
 
     def recheck(self):
         self.waiting = False
@@ -302,7 +418,8 @@ class MapView:
             from PIL import Image, ImageTk
         except ImportError:
             return False
-        key = (self.current, self.floor.get(self.current), round(view.zoom, 4), round(view.pan_x), round(view.pan_y), view.width, view.height)
+        key = (self.current, self.floor.get(self.current), round(view.zoom, 4), round(view.pan_x), round(view.pan_y),
+               view.width, view.height, id(image))
         if key != self.photo_key:
             left, top = view.to_world(0, 0)
             right, bottom = view.to_world(view.width, view.height)
@@ -315,8 +432,18 @@ class MapView:
             size = (max(1, min(int(x1 - x0), 6000)), max(1, min(int(y1 - y0), 6000)))
             part = image.crop(box).resize(size, Image.BILINEAR)
             self.photo, self.photo_key, self.photo_at = ImageTk.PhotoImage(part), key, (x0, y0)
+            # The paper's own grain goes on past its edges, so zooming out shows parchment, not a
+            # flat colour: the map image's pixel (0, 0) is at ``origin``, ``scale`` screen px each.
+            scale = (x1 - x0) / max(box[2] - box[0], 1)
+            origin = (x0 - box[0] * scale, y0 - box[1] * scale)
+            paper = self.images().paper_image(self.current)
+            texture = (parchment(paper, image.height, scale, origin, (view.width, view.height))
+                       if paper is not None else None)
+            self.texture = ImageTk.PhotoImage(texture) if texture is not None else None
         paper = self.images().paper_image(self.current)
         self.canvas.configure(background=mi.paper_colour(paper if paper is not None else image))
+        if getattr(self, 'texture', None) is not None:
+            self.canvas.create_image(0, 0, anchor='nw', image=self.texture)
         if self.photo is not None:
             self.canvas.create_image(*self.photo_at, anchor='nw', image=self.photo)
         return True
@@ -357,12 +484,115 @@ class MapView:
             self.ui_photos[key] = ImageTk.PhotoImage(image)
         return self.ui_photos[key]
 
+    def area_map(self, area):
+        """The map in the area list for a game location (KokiriForest -> KokiriForest_Child), or None."""
+        wanted = {area, mm.age_map(area, self.age.get())}
+        for name, _, _ in self.maps:
+            if name != WORLD and mm.AGE.sub('', name).replace('_Alternative', '') in wanted:
+                return name
+        return None
+
+    def draw_banners(self, view):
+        """The world map's name banners, where the game draws them: a click opens the area, the
+        square on the end tells how much is left there."""
+        self.banner_boxes = []
+        if self.current != WORLD:
+            return
+        images = self.images()
+        fill, outline = images.ui_image('MapLocationNameBgFill_00'), images.ui_image('MapLocationNameBgOutline_00')
+        adult = self.age.get() == 'adult'
+        for banner in images.world_banners():
+            if adult and banner.get('adult_area'):           # Hyrule Castle -> Ganondorf's Castle
+                banner = dict(banner, area=banner['adult_area'], name=banner.get('adult_name') or banner['name'])
+            x0, y0 = view.to_screen(banner['x'] - banner['width'] / 2, banner['z'] - banner['height'] / 2)
+            x1, y1 = view.to_screen(banner['x'] + banner['width'] / 2, banner['z'] + banner['height'] / 2)
+            x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+            width, height = int(x1 - x0), int(y1 - y0)
+            if width < 8 or height < 4:
+                continue
+            cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+            size = max(7, min(int(height * 0.34), 40))
+            text = self.canvas.create_text(cx, cy - height * mi.BANNER_TEXT_RISE, text=banner['name'],
+                                           fill=mi.BANNER_TEXT, font=(self.banner_family(), -size, 'bold'))
+            bbox = self.canvas.bbox(text)
+            if bbox:                                     # the banner fits its name, as in the game
+                width = min(width, int(bbox[2] - bbox[0] + height * 1.9))   # room for the curled ends
+                x0, x1 = cx - width / 2, cx + width / 2
+            art = None
+            if fill is not None and outline is not None:
+                art = self.ui_photo(('banner', width, height), lambda: mi.banner_art(fill, outline, (width, height)))
+            if art is not None:
+                back = self.canvas.create_image(x0, y0, anchor='nw', image=art)
+            else:
+                back = self.canvas.create_rectangle(x0, y0 + height * 0.18, x1, y1 - height * 0.18, fill='#d6c474',
+                                                    outline='#342816', width=2)
+            self.canvas.tag_lower(back, text)
+            target = self.area_map(banner['area'])
+            status = mm.map_status(self.shown(), self.states, target, self.show_filler.get()) if target else None
+            if status:
+                draw_square(self.canvas, x1 - height * 0.2, y0 + height * 0.3, SQUARE, status, self.icons.get())
+            box = (x0 + width * 0.06, y0 + height * 0.18, x1 - width * 0.06, y1 - height * 0.18)
+            self.banner_boxes.append((box, banner, target))
+
+    WORLD_BUTTON_HEIGHT = 46
+
+    def draw_world_button(self):
+        """A "World Map" banner fixed in the top left of every map but the world map: a click
+        goes back to the world map."""
+        self.world_button_box = None
+        if self.current == WORLD or not any(name == WORLD for name, _, _ in self.maps):
+            return
+        images = self.images()
+        fill, outline = images.ui_image('MapLocationNameBgFill_00'), images.ui_image('MapLocationNameBgOutline_00')
+        height = self.WORLD_BUTTON_HEIGHT
+        x0, y0 = 10, 8
+        text = self.canvas.create_text(0, 0, text='World Map', fill=mi.BANNER_TEXT, anchor='center',
+                                       font=(self.banner_family(), -int(height * 0.36), 'bold'))
+        bbox = self.canvas.bbox(text)
+        width = int((bbox[2] - bbox[0]) if bbox else height * 2.6) + int(height * 1.9)
+        self.canvas.coords(text, x0 + width / 2, y0 + height / 2 - height * mi.BANNER_TEXT_RISE)
+        art = None
+        if fill is not None and outline is not None:
+            art = self.ui_photo(('banner', width, height), lambda: mi.banner_art(fill, outline, (width, height)))
+        if art is not None:
+            back = self.canvas.create_image(x0, y0, anchor='nw', image=art)
+        else:
+            back = self.canvas.create_rectangle(x0, y0 + height * 0.18, x0 + width, y0 + height * 0.82,
+                                                fill='#d6c474', outline='#342816', width=2)
+        self.canvas.tag_lower(back, text)
+        self.world_button_box = (x0 + width * 0.06, y0 + height * 0.15, x0 + width * 0.94, y0 + height * 0.85)
+
+    def on_world_button(self, event):
+        box = getattr(self, 'world_button_box', None)
+        return bool(box and box[0] <= event.x <= box[2] and box[1] <= event.y <= box[3])
+
+    def banner_family(self):
+        """A serif font this computer has (the game's names are a serif), else the app's own."""
+        if getattr(self, '_banner_family', None) is None:
+            try:
+                from tkinter import font as tkfont
+                have = set(tkfont.families(self.canvas))
+            except Exception:                            # noqa: BLE001
+                have = set()
+            self._banner_family = next((f for f in mi.BANNER_FONT if f in have), self.app.fonts.small[0])
+        return self._banner_family
+
+    def banner_at(self, event):
+        for (x0, y0, x1, y1), banner, target in reversed(getattr(self, 'banner_boxes', [])):
+            if x0 <= event.x <= x1 and y0 <= event.y <= y1:
+                return banner, target
+        return None
+
     def draw_links(self, view, floor):
         """Buttons that open the map the game moves on to (map_pins links): the game's exit arrow
         and the name of the map."""
+        self.draw_banners(view)
         self.link_boxes = []
+        age = self.age.get()
         for index, link in enumerate(self.pins.links_on(self.link_map())):
             if link.get('floor') and floor and link['floor'] != floor:
+                continue
+            if mm.link_ages(link) not in ('both', age):       # a child-only or adult-only link
                 continue
             angle = link.get('angle', 0)
             arrow = self.ui_photo(('arrow', 26, angle), lambda: turned(self.art('MapIconArrow_00', (26, 26)), angle))
@@ -392,6 +622,8 @@ class MapView:
             return None
         if colour is not None:
             return mi.tinted(image, colour, size, opacity)
+        if name.startswith('Icon/'):                 # item icons keep their own proportions
+            return image.convert('RGBA')
         return image.convert('RGBA').resize(size, Image.LANCZOS)
 
     def link_at(self, event):
@@ -416,6 +648,8 @@ class MapView:
         if not floor or not self.floor_key:
             return
         x0, y0, width, height = 14, 14, 92, 40
+        if self.current != WORLD:                        # below the "World Map" banner
+            y0 += self.WORLD_BUTTON_HEIGHT + 4
         total = len(self.floor_key) * height + 28
         images = self.images()
 
@@ -450,42 +684,351 @@ class MapView:
                 return name
         return None
 
+    # ---- icons ---------------------------------------------------------------------------
+    def icon_of(self, area, name, category=''):
+        """The icon key of a check: set in the pin editor, else from its category and name."""
+        icon = self.pins.get(area, name).get('icon')
+        icon = mm.OLD_ICONS.get(icon, icon)
+        return icon if icon in mm.ICONS else mm.default_icon(category, name)
+
+    def marker_icon(self, marker):
+        """A marker's icon: its check's, or the one most of its checks share."""
+        icons = [self.icon_of(c.area, c.name, c.category) for c in marker.checks]
+        if not icons:
+            return 'chest' if marker.name else 'square'
+        return max(dict.fromkeys(icons), key=icons.count)
+
+    def icon_photo(self, icon, size, grey=False):
+        """The game's own picture for ``icon`` (mm.ICONS), sized; greyed for a cleared check.
+        None for the plain square, or while the art is being read from the game."""
+        art = mm.ICONS.get(icon, (None, None))[1]
+        if not art:
+            return None
+
+        def make():
+            from PIL import ImageEnhance
+            first, corner = (art, None) if isinstance(art, str) else art
+            image = self.art(first, (size, size))
+            if image is None:
+                return None
+            image = fitted(image, size)
+            if corner:                               # a chest with its boss key in the corner
+                small = self.art(corner, (size, size))
+                if small is None:
+                    return None
+                small = fitted(small, round(size * 0.6))
+                image.alpha_composite(small, (size - small.width, size - small.height))
+            if not grey:
+                return image
+            alpha = image.getchannel('A')                # done: the same icon in grey tones
+            image = ImageEnhance.Brightness(ImageEnhance.Color(image).enhance(0.0)).enhance(0.8)
+            image = ImageEnhance.Contrast(image).enhance(0.8)
+            image.putalpha(alpha)
+            return image
+        return self.ui_photo(('icon', icon, size, grey), make)
+
+    def draw_tile(self, canvas, x, y, size, status, icon):
+        """One check in the card or the pinned column: the game's icon (greyed once done), or the
+        plain status square when it has no icon. With the accessibility icons, the status shape
+        sits in the icon's corner."""
+        photo = self.icon_photo(icon, size, grey=status == 'cleared')
+        if photo is None:
+            draw_square(canvas, x, y, size if icon != 'square' else min(size, SQUARE), status, self.icons.get())
+            return
+        half = size / 2
+        canvas.create_image(x, y, image=photo)        # just the icon: greyed once the check is done
+        if self.icons.get():
+            draw_square(canvas, x + half - 4, y + half - 4, 9, status, True)
+
     def draw_marker(self, marker, view):
         x, y = view.to_screen(marker.x, marker.z)
-        draw_square(self.canvas, x, y, SQUARE, marker.status, self.icons.get())
+        size = SQUARE                          # on the map: the status square (icons are in the card)
+        draw_square(self.canvas, x, y, size, marker.status, self.icons.get())
         if marker.by_hand:                     # no save flag here: only a click clears it
             r = 3
-            cx, cy = x - SQUARE / 2, y - SQUARE / 2
+            cx, cy = x - size / 2, y - size / 2
             self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill='#ffffff', outline='#1f2a24')
-        if len(marker.checks) > 1:
-            self.canvas.create_text(x + SQUARE / 2 + 1, y - SQUARE / 2 - 1, anchor='sw', text=str(len(marker.checks)),
+        if len(marker.checks) > 1 and not marker.name:     # a named group shows no count
+            self.canvas.create_text(x + size / 2 + 1, y - size / 2 - 1, anchor='sw', text=str(len(marker.checks)),
                                     fill='#ffffff', font=self.app.fonts.small)
         if marker.notes:
             text = ', '.join(dict.fromkeys(marker.notes.values()))
-            self.canvas.create_text(x, y + SQUARE / 2 + 2, anchor='n', text=text, fill='#9cc3ff',
+            self.canvas.create_text(x, y + size / 2 + 2, anchor='n', text=text, fill='#9cc3ff',
                                     font=self.app.fonts.small)
 
-    def draw_tooltip(self, marker, view):
+    # ---- spots: game places still to name (pin editor) ----------------------------------------
+    def open_spots(self):
+        """This map's spots that no check stands on yet."""
+        if not self.current:
+            return []
+        taken = [(p.get('x'), p.get('z')) for row in self.shown() for p in row.get('places') or ()
+                 if self.into.get(p.get('map'), p.get('map')) == self.current]
+        result = []
+        for spot in self.spots:
+            if self.into.get(spot['map'], spot['map']) != self.current:
+                continue
+            if any(abs(spot['x'] - x) < 0.5 and abs(spot['z'] - z) < 0.5 for x, z in taken):
+                continue
+            result.append(spot)
+        return result
+
+    def draw_spots(self, view):
+        """Pin editor: the game's Gold Skulltulas that no check is on yet, as faint skulls to
+        right-click and name."""
+        self.spot_boxes = []
+        if not self.editing.get():
+            return
+        photo = self.icon_photo('skulltula', 16, grey=True)
+        for spot in self.open_spots():
+            x, y = view.to_screen(spot['x'], spot['z'])
+            if photo is not None:
+                self.canvas.create_image(x, y, image=photo)
+            else:
+                self.canvas.create_oval(x - 6, y - 6, x + 6, y + 6, outline='#f2c94c', dash=(2, 2))
+            self.spot_boxes.append(((x - 9, y - 9, x + 9, y + 9), spot))
+
+    def spot_at(self, event):
+        for (x0, y0, x1, y1), spot in self.spot_boxes:
+            if x0 <= event.x <= x1 and y0 <= event.y <= y1:
+                return spot
+        return None
+
+    def snapped(self, sx, sy):
+        """A point of the map, moved onto a spot within reach (pin editor): (x, z, spot id or None)."""
+        view = self.view()
+        for spot in self.open_spots():
+            x, y = view.to_screen(spot['x'], spot['z'])
+            if abs(sx - x) <= 12 and abs(sy - y) <= 12:
+                return spot['x'], spot['z'], spot['id']
+        return (*view.to_world(sx, sy), None)
+
+    def spot_menu(self, spot, event):
+        """Pin editor: name a spot with one of its area's Gold Skulltulas still without a place."""
+        placed = {row.get('name') for row in self.shown() if row.get('places')}
+        names = [n for n in spot['candidates'] if n not in placed]
+        menu = tk.Menu(self.canvas, tearoff=False)
+        menu.add_command(label='Gold Skulltula of the game', state='disabled')
+        sub = tk.Menu(menu, tearoff=False)
+        for name in names:
+            sub.add_command(label=name, command=lambda n=name: self.name_spot(spot, n))
+        if not names:
+            sub.add_command(label='(every Gold Skulltula of this area has a place)', state='disabled')
+        menu.add_cascade(label='This one is', menu=sub)
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def name_spot(self, spot, name):
+        floor = self.floor.get(self.current) if self.images().floors(self.current) else None
+        self.pins.set(spot['area'], name, maps=[self.current], x=spot['x'], z=spot['z'], floor=floor, spot=spot['id'])
+        self.save_pins()
+        self.reload()
+
+    # ---- hover card ----------------------------------------------------------------------
+    def draw_card(self, marker, view):
+        """The card beside a hovered marker: its name, the note and pin buttons, and each check's
+        icon side by side (click one: tick it; right-click: note the item seen there)."""
+        canvas, colors, fonts = self.canvas, self.app.colors, self.app.fonts
         x, y = view.to_screen(marker.x, marker.z)
-        lines = [marker.title()] + (marker.lines() if len(marker.checks) > 1 else [mm.LABELS[marker.status]] +
-                                    ([f'Item seen: {n}' for n in marker.notes.values()]))
-        if marker.by_hand:
-            lines.append('Not saved by the game: tick it yourself')
-        lines.append('Click: tick by hand · Right-click: note the item')
-        text = self.canvas.create_text(x + 14, y + 12, anchor='nw', text='\n'.join(lines),
-                                       fill=self.app.colors['text'], font=self.app.fonts.small)
-        box = self.canvas.bbox(text)
-        if box[2] > view.width - 4:                          # keep it on screen
-            self.canvas.move(text, -(box[2] - box[0]) - 28, 0)
-        if box[3] > view.height - 4:
-            self.canvas.move(text, 0, -(box[3] - box[1]) - 24)
-        box = self.canvas.bbox(text)
-        back = self.canvas.create_rectangle(box[0] - 6, box[1] - 4, box[2] + 6, box[3] + 4,
-                                            fill=self.app.colors['surface'], outline=self.app.colors['line_strong'])
-        self.canvas.tag_lower(back, text)
+        bold = (fonts.small[0], max(fonts.small[1], 9) + 1, 'bold')
+        title = canvas.create_text(0, 0, anchor='nw', text=marker.title(), fill=colors['text'], font=bold)
+        tx0, ty0, tx1, ty1 = canvas.bbox(title)
+        gap, pad, button = 4, 8, 20
+        tiles = max(len(marker.checks), 1)
+        width = max(tx1 - tx0 + 2 * button + 3 * gap + 2 * pad, tiles * (CARD_TILE + gap) - gap + 2 * pad, 170)
+        hovered = next((c for c in marker.checks if c.id == self.card_tile), None)
+        if hovered is None and len(marker.checks) == 1:
+            hovered = marker.checks[0]
+        footer = ''                            # the colours tell the status: only names and notes here
+        if hovered is not None:
+            parts = [mm.shown_name(hovered.name)] if len(marker.checks) > 1 else []
+            if marker.notes.get(hovered.id):
+                parts.append(f'seen: {marker.notes[hovered.id]}')
+            footer = ' · '.join(parts)
+        height = pad + (ty1 - ty0) + 11 + CARD_TILE + (20 if footer else pad)
+        left = x + TILE / 2 + 1
+        if left + width > view.width - 4:                        # keep it on screen
+            left = x - TILE / 2 - 1 - width
+        top = min(max(y - TILE / 2 - 4, 4), max(view.height - height - 4, 4))
+        back = canvas.create_rectangle(left, top, left + width, top + height, fill=colors['surface'],
+                                       outline=colors['line_strong'])
+        canvas.tag_lower(back, title)
+        canvas.coords(title, left + pad, top + pad - 2)
+        boxes = []
+        pinned = self.is_pinned(marker)
+        for index, (kind, action, on) in enumerate((('pencil', 'note', bool(marker.notes)), ('pin', 'pin', pinned))):
+            bx1 = left + width - pad - index * (button + gap)
+            box = (bx1 - button, top + pad - 4, bx1, top + pad - 4 + button)
+            colour = '#f2c94c' if on else colors['text']
+            photo = self.ui_photo(('glyph', kind, button - 4, colour, on), lambda: glyph(kind, button - 4, colour, on))
+            if photo is not None:
+                canvas.create_image((box[0] + box[2]) / 2, (box[1] + box[3]) / 2, image=photo)
+            else:                                        # no PIL: a plain letter
+                canvas.create_text((box[0] + box[2]) / 2, (box[1] + box[3]) / 2, text='N' if kind == 'pencil' else 'P',
+                                   fill=colour, font=fonts.small)
+            boxes.append((box, action))
+        rule_y = top + pad + (ty1 - ty0) + 3                    # the header line under the name
+        canvas.create_line(left + pad, rule_y, left + width - pad, rule_y, fill=colors['line_strong'])
+        row_y = top + pad + (ty1 - ty0) + 11 + CARD_TILE / 2
+        tile_boxes = []
+        for index, check in enumerate(marker.checks):
+            cx = left + pad + CARD_TILE / 2 + index * (CARD_TILE + gap)
+            self.draw_tile(canvas, cx, row_y, CARD_TILE, marker.statuses[check.id],
+                           self.icon_of(check.area, check.name, check.category))
+            if check.id == self.card_tile:
+                canvas.create_rectangle(cx - CARD_TILE / 2 - 2, row_y - CARD_TILE / 2 - 2,
+                                        cx + CARD_TILE / 2 + 2, row_y + CARD_TILE / 2 + 2, outline='#f2c94c', width=2)
+            tile_boxes.append(((cx - CARD_TILE / 2, row_y - CARD_TILE / 2, cx + CARD_TILE / 2, row_y + CARD_TILE / 2), check))
+        if not marker.checks:
+            canvas.create_text(left + pad, row_y, anchor='w', text='Empty group: drag checks onto it',
+                               fill=colors['muted'] if 'muted' in colors else colors['text'], font=fonts.small)
+        if footer:
+            canvas.create_text(left + pad, top + height - 6, anchor='sw', text=footer, fill=colors['text'],
+                               font=fonts.small, width=width - 2 * pad)
+        # The card touches its marker, so the pointer can move from one to the other.
+        self.card = {'box': (min(left, x - TILE / 2), top, max(left + width, x + TILE / 2), top + height),
+                     'marker': marker, 'buttons': boxes, 'tiles': tile_boxes}
+
+    def card_at(self, event):
+        """What the pointer is on in the hover card: ('button', action), ('tile', check),
+        ('card', None) or None (outside the card)."""
+        if not self.card:
+            return None
+        x0, y0, x1, y1 = self.card['box']
+        if not (x0 <= event.x <= x1 and y0 <= event.y <= y1):
+            return None
+        for (bx0, by0, bx1, by1), action in self.card['buttons']:
+            if bx0 <= event.x <= bx1 and by0 <= event.y <= by1:
+                return 'button', action
+        for (bx0, by0, bx1, by1), check in self.card['tiles']:
+            if bx0 <= event.x <= bx1 and by0 <= event.y <= by1:
+                return 'tile', check
+        return 'card', None
+
+    def card_note(self, marker, event=None):
+        if len(marker.checks) == 1:
+            self.ask_note(marker.checks[0])
+            return
+        menu = tk.Menu(self.canvas, tearoff=False)
+        for check in marker.checks:
+            menu.add_command(label=mm.shown_name(check.name) + (f'  [{marker.notes[check.id]}]' if marker.notes.get(check.id) else ''),
+                             command=lambda c=check: self.ask_note(c))
+        x, y = (event.x_root, event.y_root) if event is not None else self.canvas.winfo_pointerxy()
+        menu.tk_popup(x, y)
+
+    # ---- pinned column -------------------------------------------------------------------
+    def seed_key(self):
+        return str(getattr(getattr(self.app, 'tracker', None), 'seed_id', '') or '')
+
+    def pinned_entries(self):
+        """This seed's pinned entries: [{'title', 'ids', 'map'}], in the order pinned."""
+        state = getattr(self.app, 'app_state', {}) or {}
+        return [dict(e) for e in (state.get('map_pinned') or {}).get(self.seed_key(), [])]
+
+    def write_pinned(self, entries):
+        if not self.seed_key() or not hasattr(self.app, 'write_app_state'):
+            return
+        every = dict((getattr(self.app, 'app_state', {}) or {}).get('map_pinned') or {})
+        if entries:
+            every[self.seed_key()] = entries
+        else:
+            every.pop(self.seed_key(), None)
+        self.app.write_app_state(map_pinned=every)
+
+    def is_pinned(self, marker):
+        ids = sorted(c.id for c in marker.checks)
+        return bool(ids) and any(sorted(e['ids']) == ids for e in self.pinned_entries())
+
+    def toggle_pin(self, marker):
+        if not self.seed_key():
+            self.app.status.set('Pins are kept per seed: load a seed in the tracker first.')
+            return
+        ids = sorted(c.id for c in marker.checks)
+        entries = self.pinned_entries()
+        kept = [e for e in entries if sorted(e['ids']) != ids]
+        if len(kept) == len(entries) and ids:
+            kept.append({'title': marker.title(), 'ids': ids, 'map': self.current})
+        self.write_pinned(kept)
+        self.draw()
+
+    def draw_pinned(self):
+        """The pinned column: each pinned check or group with its icons (click an icon: tick it;
+        click the name: open its map; ×: unpin)."""
+        canvas = self.pinned_canvas
+        canvas.delete('all')
+        self.pinned_boxes = []
+        colors, fonts = self.app.colors, self.app.fonts
+        width = max(canvas.winfo_width(), 200)
+        entries = self.pinned_entries()
+        if not entries:
+            canvas.create_text(10, 10, anchor='nw', width=width - 20, fill=colors['text'], font=fonts.small,
+                               text='Pin a check or a group with ☆ on its card, and it stays here, with its state.')
+            canvas.configure(scrollregion=(0, 0, width, 60))
+            return
+        by_id = {row['id']: row for row in self.rows}
+        bold = (fonts.small[0], max(fonts.small[1], 9), 'bold')
+        y, gap, per_row = 8, 4, max(1, int((width - 16 + 4) // (CARD_TILE + 4)))
+        for entry in entries:
+            rows = [by_id[i] for i in entry['ids'] if i in by_id]
+            title = canvas.create_text(10, y, anchor='nw', text=mm.shown_name(entry['title']), fill=colors['text'], font=bold,
+                                       width=width - 40)
+            x0, y0, x1, y1 = canvas.bbox(title)
+            self.pinned_boxes.append(((x0, y0, x1, y1), 'open', entry))
+            cross = canvas.create_text(width - 12, y, anchor='ne', text='×', fill=colors['text'],
+                                       font=(fonts.small[0], 12))
+            self.pinned_boxes.append((canvas.bbox(cross), 'unpin', entry))
+            y = y1 + 6
+            for index, row in enumerate(rows):
+                cx = 10 + CARD_TILE / 2 + (index % per_row) * (CARD_TILE + gap)
+                cy = y + CARD_TILE / 2 + (index // per_row) * (CARD_TILE + gap)
+                status = mm.check_status(row, self.states.get(row['id'], {}))
+                area = next((p.get('area') for p in row.get('places') or () if p.get('area')), '')
+                self.draw_tile(canvas, cx, cy, CARD_TILE, status, self.icon_of(area, row.get('name', ''),
+                                                                             row.get('category', '')))
+                self.pinned_boxes.append(((cx - CARD_TILE / 2, cy - CARD_TILE / 2, cx + CARD_TILE / 2, cy + CARD_TILE / 2),
+                                          'tick', row))
+            if not rows:
+                canvas.create_text(10, y, anchor='nw', text='Not in this seed', fill=colors['text'], font=fonts.small)
+            lines = max(1, (len(rows) + per_row - 1) // per_row)
+            y += lines * (CARD_TILE + gap) + 10
+            canvas.create_line(8, y - 5, width - 8, y - 5, fill=colors['line'])
+        canvas.configure(scrollregion=(0, 0, width, y))
+
+    def pinned_at(self, event):
+        x, y = self.pinned_canvas.canvasx(event.x), self.pinned_canvas.canvasy(event.y)
+        for (x0, y0, x1, y1), action, value in reversed(self.pinned_boxes):
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return action, value
+        return None
+
+    def on_pinned_motion(self, event):
+        hit = self.pinned_at(event)
+        self.pinned_canvas.configure(cursor='hand2' if hit else '')
+        if hit and hit[0] == 'tick':
+            self.app.status.set(mm.shown_name(hit[1].get('name')) or hit[1]['id'])
+
+    def on_pinned_click(self, event, ticks_only=False):
+        hit = self.pinned_at(event)
+        if hit is None or (ticks_only and hit[0] != 'tick'):
+            return
+        action, value = hit
+        if action == 'tick':
+            self.toggle(value['id'])
+        elif action == 'unpin':
+            self.write_pinned([e for e in self.pinned_entries() if e != value])
+            self.draw()
+        elif action == 'open':
+            names = [name for name, _, _ in self.maps]
+            target = self.for_age(value.get('map') or '')
+            if target in names:
+                self.select(names.index(target))
+
+    def on_pinned_wheel(self, event):
+        delta = -1 if (getattr(event, 'delta', 0) > 0 or getattr(event, 'num', 0) == 4) else 1
+        self.pinned_canvas.yview_scroll(delta, 'units')
 
     def draw_legend(self):
         legend = self.legend
+        if legend is None:
+            return
         legend.delete('all')
         totals = mm.counts(self.found)
         x = 8
@@ -505,19 +1048,19 @@ class MapView:
         self.side.delete(*self.side.get_children())
         if not self.current:
             return
-        regions = {}
         rows = self.shown()
-        for row in self.rows:
-            for place in row.get('places') or ():
-                if place.get('map') == self.current:
-                    regions[row.get('region')] = True
-        for row in rows:
-            if row.get('places') or row.get('region') not in regions:
-                continue
+        area = self.map_area()
+        own = [row for row in rows if not row.get('places') and row.get('zone') == area]
+        if not own and not any(row.get('zone') == area for row in rows):
+            # A map whose area is no zone of the tracker: fall back on the regions drawn here.
+            regions = {row.get('region') for row in self.rows for place in row.get('places') or ()
+                       if place.get('map') == self.current}
+            own = [row for row in rows if not row.get('places') and row.get('region') in regions]
+        for row in own:
             if mm.is_filler_only(row) and not self.show_filler.get():
                 continue
             status = mm.check_status(row, self.states.get(row['id'], {}))
-            self.side.insert('', 'end', iid=row['id'], text=row.get('name') or row['id'],
+            self.side.insert('', 'end', iid=row['id'], text=mm.shown_name(row.get('name')) or row['id'],
                              values=(mm.LABELS[status],), tags=(status,))
         if selected and self.side.exists(selected[0]):
             self.side.selection_set(selected[0])
@@ -530,26 +1073,58 @@ class MapView:
 
     def set_hover(self, marker):
         same = (marker is None and self.hover is None) or (
-            marker is not None and self.hover is not None and marker.checks == self.hover.checks)
+            marker is not None and self.hover is not None and marker.checks == self.hover.checks
+            and marker.name == self.hover.name)
         if not same:
-            self.hover = marker
+            self.hover, self.card_tile = marker, None
             self.draw()
 
     def on_motion(self, event):
         if self.drag is None:
+            inside = self.card_at(event)
+            if inside is not None:                     # on the hover card: it stays
+                tile = inside[1].id if inside[0] == 'tile' else None
+                if tile != self.card_tile:
+                    self.card_tile = tile
+                    self.draw()
+                if self.placing is None:
+                    self.canvas.configure(cursor='hand2' if inside[0] in ('button', 'tile') else 'arrow')
+                return
             marker = self.marker_at(event)
             self.set_hover(marker)
-            button = marker is not None or self.floor_at(event) is not None or self.link_at(event) is not None
+            button = (marker is not None or self.floor_at(event) is not None or self.link_at(event) is not None
+                      or self.on_world_button(event)
+                      or (not self.editing.get() and (self.banner_at(event) or (None, None))[1] is not None))
             if self.placing is None:                   # placing a listed check keeps its own cursor
                 self.canvas.configure(cursor='hand2' if button else 'crosshair')
 
     def on_press(self, event):
         self.drag = (event.x, event.y, False)
-        self.link_drag = None
+        self.link_drag = self.group_drag = None
+        inside = self.card_at(event)
+        if inside is not None and not (self.editing.get() and inside[0] == 'card'):
+            self.drag = None
+            marker = self.card['marker']
+            if inside == ('button', 'note'):
+                self.card_note(marker, event)
+            elif inside == ('button', 'pin'):
+                self.toggle_pin(marker)
+            elif inside[0] == 'tile' and not self.editing.get():
+                self.toggle(inside[1].id)
+            return
         floor = self.floor_at(event)
         if floor is not None:
             self.drag = None
             self.set_floor(floor)
+            return
+        if self.on_world_button(event):                          # the "World Map" banner
+            self.drag = None
+            self.select([name for name, _, _ in self.maps].index(WORLD))
+            return
+        banner = None if self.editing.get() else self.banner_at(event)
+        if banner is not None and banner[1] is not None:         # a world map name: open the area
+            self.drag = None
+            self.select([name for name, _, _ in self.maps].index(banner[1]))
             return
         link = self.link_at(event)
         if link is not None:
@@ -559,6 +1134,24 @@ class MapView:
                 self.drag = None
                 self.go_to(link[1])
             return
+        if self.editing.get() and self.linking is not None:      # the click on the twin's pin
+            row, self.linking = self.linking, None
+            self.canvas.configure(cursor='crosshair')
+            self.drag = None
+            marker = self.marker_at(event)
+            if marker is None or len(marker.checks) != 1:
+                self.app.status.set('No single check there: nothing linked.')
+                return
+            target = next((r for r in self.rows if r['id'] == marker.checks[0].id), {})
+            if target.get('logic') not in ('junk', None) and not target.get('twin'):
+                self.app.status.set(f'{marker.checks[0].name} is already linked to the logic: nothing to merge.')
+                return
+            self.twins.link(row.get('name'), marker.checks[0].name)
+            self.twins.save()
+            self.app.status.set(f'{row.get("name")} is now listed once, as {marker.checks[0].name}.')
+            if hasattr(self.app, 'relink_twins'):
+                self.app.relink_twins()
+            return
         if self.editing.get() and self.placing is not None:      # the click that places a listed check
             row, self.placing = self.placing, None
             self.canvas.configure(cursor='crosshair')
@@ -567,7 +1160,12 @@ class MapView:
             return
         if self.editing.get():
             marker = self.marker_at(event)
+            if marker is not None and marker.group is not None:     # move the whole group
+                self.group_drag, self.pin_drag = marker.group, None
+                return
             self.pin_drag = marker.checks[0] if marker is not None else None
+            if self.pin_drag is not None:                          # to undo the move if dropped in a group
+                self.drag_start = self.pins.get(self.pin_drag.area, self.pin_drag.name)
 
     def on_drag(self, event):
         if self.drag is None or not self.current:
@@ -580,6 +1178,13 @@ class MapView:
             x, z = view.to_world(event.x, event.y)
             self.pins.move_link(self.link_map(), self.link_drag, x, z)
             self.drag = (event.x, event.y, True)
+            self.draw()
+            return
+        if self.group_drag is not None:                      # pin editor: move this group
+            x, z = view.to_world(event.x, event.y)
+            self.pins.move_group(self.link_map(), self.group_drag, x, z)
+            self.drag = (event.x, event.y, True)
+            self.hover = None
             self.draw()
             return
         if self.pin_drag is not None:                        # pin editor: move this check
@@ -599,11 +1204,22 @@ class MapView:
         drag, self.drag = self.drag, None
         moved_pin, self.pin_drag = self.pin_drag, None
         moved_link, self.link_drag = self.link_drag, None
-        if moved_link is not None and drag is not None and drag[2]:
+        moved_group, self.group_drag = self.group_drag, None
+        if (moved_link is not None or moved_group is not None) and drag is not None and drag[2]:
             self.save_pins()
             return
         if moved_pin is not None and drag is not None and drag[2]:
+            target = next((m for m in self.found if m.group is not None and m is not self.marker_with(moved_pin)
+                           and self.near(m, event)), None)
+            if target is not None:                           # dropped on a group: into it, place unchanged
+                start, self.drag_start = self.drag_start or {}, None
+                self.pins.reset(moved_pin.area, moved_pin.name)
+                if start:
+                    self.pins.set(moved_pin.area, moved_pin.name, **start)
+                self.pins.add_to_group(self.link_map(), target.group, moved_pin.area, moved_pin.name)
+                self.app.status.set(f'{moved_pin.name} is now in {target.name}.')
             self.save_pins()
+            self.draw()
             return
         if self.editing.get() or drag is None or drag[2]:
             return
@@ -616,11 +1232,28 @@ class MapView:
             menu = tk.Menu(self.canvas, tearoff=False)
             for check in marker.checks:
                 done = marker.statuses[check.id] == 'cleared'
-                menu.add_command(label=('✓ ' if done else '    ') + check.name,
+                menu.add_command(label=('✓ ' if done else '    ') + mm.shown_name(check.name),
                                  command=lambda ident=check.id: self.toggle(ident))
             menu.tk_popup(event.x_root, event.y_root)
 
+    def marker_with(self, check):
+        return next((m for m in self.found if check in m.checks), None)
+
+    def near(self, marker, event):
+        x, y = self.view().to_screen(marker.x, marker.z)
+        return abs(event.x - x) <= TILE and abs(event.y - y) <= TILE
+
     def on_menu(self, event):
+        if self.editing.get():
+            spot = self.spot_at(event)
+            if spot is not None and self.marker_at(event) is None:
+                self.spot_menu(spot, event)
+                return
+        inside = self.card_at(event)
+        if inside is not None and not self.editing.get():
+            if inside[0] == 'tile':                      # right-click an icon: tick it too
+                self.toggle(inside[1].id)
+            return                                       # notes: only with the note button
         if self.editing.get() and self.current:
             link = self.link_at(event)
             if link is not None:
@@ -632,21 +1265,18 @@ class MapView:
                 self.add_link_menu(event)
             return
         if self.editing.get():
-            self.pin_menu(marker.checks[0], event)
+            if marker.group is not None:
+                self.group_menu(marker, event)
+            else:
+                self.pin_menu(marker.checks[0], event)
             return
-        menu = tk.Menu(self.canvas, tearoff=False)
-        for check in marker.checks:
-            prefix = '' if len(marker.checks) == 1 else check.name + ': '
-            menu.add_command(label=prefix + 'Note the item seen here…', command=lambda c=check: self.ask_note(c))
-            if marker.notes.get(check.id):
-                menu.add_command(label=prefix + f'Clear the note ({marker.notes[check.id]})',
-                                 command=lambda c=check: self.set_note(c.id, ''))
-        menu.tk_popup(event.x_root, event.y_root)
+        if len(marker.checks) == 1:                      # right-click a square: tick it (notes: the card's button)
+            self.toggle(marker.checks[0].id)
 
     # ---- pin editor ----------------------------------------------------------------------
     def pin_menu(self, check, event):
         menu = tk.Menu(self.canvas, tearoff=False)
-        menu.add_command(label=check.name, state='disabled')
+        menu.add_command(label=mm.shown_name(check.name), state='disabled')
         fix = self.pins.get(check.area, check.name)
         added = bool(fix.get('maps'))                     # placed by hand: no game position to go back to
         menu.add_command(label='Take off the map (back to the list)' if added else 'Reset to the game position',
@@ -662,6 +1292,87 @@ class MapView:
         if not added:
             menu.add_command(label='Hide from the map (list it beside the map)',
                              command=lambda: self.change_pin(check, hidden=True))
+        menu.add_cascade(label='Icon', menu=self.icon_menu(menu, check))
+        if fix.get('maps'):                       # placed by hand: which age switch position shows it
+            ages = tk.Menu(menu, tearoff=False)
+            now = fix.get('age') or 'both'
+            for age, label in (('both', 'Both ages'), ('child', 'Child map only'), ('adult', 'Adult map only')):
+                ages.add_command(label=('● ' if now == age else '    ') + label,
+                                 command=lambda a=age: self.change_pin(check, age=None if a == 'both' else a))
+            menu.add_cascade(label='Show on', menu=ages)
+        row = next((r for r in self.rows if r['id'] == check.id), {})
+        if row.get('twin_name') in self.twins.names:     # linked by hand: can be undone
+            def unlink():
+                self.twins.unlink(row['twin_name'])
+                self.twins.save()
+                if hasattr(self.app, 'relink_twins'):
+                    self.app.relink_twins()
+            menu.add_command(label=f'Not the same check as {row["twin_name"]}', command=unlink)
+        groups = self.pins.groups_on(self.link_map())
+        sub = tk.Menu(menu, tearoff=False)
+        for index, group in enumerate(groups):
+            sub.add_command(label=group['name'], command=lambda i=index: self.into_group(check, i))
+        if groups:
+            sub.add_separator()
+        sub.add_command(label='New group here…', command=lambda: self.new_group(check))
+        menu.add_cascade(label='Put in a group', menu=sub)
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def icon_menu(self, parent, check):
+        current = self.icon_of(check.area, check.name, check.category)
+        chosen = self.pins.get(check.area, check.name).get('icon')
+        sub = tk.Menu(parent, tearoff=False)
+        for key, (label, _) in mm.ICONS.items():
+            sub.add_command(label=('● ' if key == current else '    ') + label,
+                            command=lambda k=key: self.change_pin(check, icon=k))
+        sub.add_separator()
+        sub.add_command(label='Automatic (from its kind)', state='normal' if chosen else 'disabled',
+                        command=lambda: self.change_pin(check, icon=None))
+        return sub
+
+    def into_group(self, check, index):
+        self.pins.add_to_group(self.link_map(), index, check.area, check.name)
+        self.save_pins()
+        self.draw()
+
+    def new_group(self, check=None, x=None, z=None):
+        """Pin editor: a new named group, at a check's place (with it inside) or at a point."""
+        name = simpledialog.askstring('New group', 'Name of the group (shown on its card):', parent=self.canvas)
+        if not name or not name.strip():
+            return
+        if check is not None:
+            marker = self.marker_with(check)
+            x, z = (marker.x, marker.z) if marker is not None else (check.x, check.z)
+        floor = self.floor.get(self.current) if self.images().floors(self.current) else None
+        index = self.pins.add_group(self.link_map(), name.strip(), x, z, floor)
+        if check is not None:
+            self.pins.add_to_group(self.link_map(), index, check.area, check.name)
+        self.save_pins()
+        self.draw()
+
+    def group_menu(self, marker, event):
+        index = marker.group
+        menu = tk.Menu(self.canvas, tearoff=False)
+        menu.add_command(label=marker.name, state='disabled')
+
+        def rename():
+            name = simpledialog.askstring('Rename group', 'New name:', initialvalue=marker.name, parent=self.canvas)
+            if name and name.strip():
+                self.pins.rename_group(self.link_map(), index, name.strip())
+                self.save_pins()
+                self.draw()
+        menu.add_command(label='Rename…', command=rename)
+        if marker.checks:
+            icons = tk.Menu(menu, tearoff=False)
+            out = tk.Menu(menu, tearoff=False)
+            for check in marker.checks:
+                icons.add_cascade(label=mm.shown_name(check.name), menu=self.icon_menu(icons, check))
+                out.add_command(label=mm.shown_name(check.name), command=lambda c=check: (
+                    self.pins.take_from_group(self.link_map(), c.area, c.name), self.save_pins(), self.draw()))
+            menu.add_cascade(label='Icon of', menu=icons)
+            menu.add_cascade(label='Take out of the group', menu=out)
+        menu.add_command(label='Remove the group (its checks go back on the map)', command=lambda: (
+            self.pins.remove_group(self.link_map(), index), self.save_pins(), self.draw()))
         menu.tk_popup(event.x_root, event.y_root)
 
     def link_menu(self, link, event):
@@ -674,6 +1385,11 @@ class MapView:
             point.add_command(label=('● ' if data.get('angle', 0) == angle else '    ') + name, command=lambda a=angle: (
                 self.pins.point_link(self.link_map(), index, a), self.save_pins(), self.draw()))
         menu.add_cascade(label='Point the arrow', menu=point)
+        ages = tk.Menu(menu, tearoff=False)
+        for age, label in (('both', 'Both ages'), ('child', 'Child map only'), ('adult', 'Adult map only')):
+            ages.add_command(label=('● ' if mm.link_ages(data) == age else '    ') + label, command=lambda a=age: (
+                self.pins.link_age(self.link_map(), index, a), self.save_pins(), self.draw()))
+        menu.add_cascade(label='Show on', menu=ages)
         menu.add_command(label='Remove this link', command=lambda: (
             self.pins.remove_link(self.link_map(), index), self.save_pins(), self.draw()))
         menu.tk_popup(event.x_root, event.y_root)
@@ -689,6 +1405,7 @@ class MapView:
                 sub.add_command(label=label, command=lambda n=name: (
                     self.pins.add_link(self.link_map(), self.link_map(n), x, z, floor), self.save_pins(), self.draw()))
         menu.add_cascade(label='Add a link here to', menu=sub)
+        menu.add_command(label='Add a group here…', command=lambda: self.new_group(x=x, z=z))
         menu.tk_popup(event.x_root, event.y_root)
 
     def change_pin(self, check, reset=False, **fields):
@@ -716,6 +1433,12 @@ class MapView:
                 self.canvas.configure(cursor='plus')
                 self.app.status.set(f'Click on the map where {row.get("name")} is.')
             menu.add_command(label='Put on this map (then click where it is)', command=start)
+            if str(row['id']).startswith('ap#'):
+                def link():
+                    self.linking = row
+                    self.canvas.configure(cursor='plus')
+                    self.app.status.set(f'Click the pin that is the same check as {row.get("name")}.')
+                menu.add_command(label='Same check as a pin on the map (then click the pin)', command=link)
             menu.tk_popup(event.x_root, event.y_root)
             return
         menu.add_command(label='Show on the map again', command=lambda: [
@@ -751,9 +1474,10 @@ class MapView:
 
     def place(self, row, sx, sy):
         """Give a check with no place in the game a place on the map shown, at screen (sx, sy)."""
-        x, z = self.view().to_world(sx, sy)
+        x, z, spot = self.snapped(sx, sy)           # onto a game spot (a Gold Skulltula) within reach
         floor = self.floor.get(self.current) if self.images().floors(self.current) else None
-        self.pins.set(self.map_area(), row.get('name') or row['id'], maps=[self.current], x=x, z=z, floor=floor)
+        self.pins.set(self.map_area(), row.get('name') or row['id'], maps=[self.current], x=x, z=z, floor=floor,
+                      spot=spot)
         self.save_pins()
         self.reload()
 
@@ -763,6 +1487,8 @@ class MapView:
             self.app.status.set(f'Pin corrections saved to {self.pins.path.name}.')
         except OSError as error:
             self.app.error(error)
+        if hasattr(self.app, 'spot_flags'):          # a Gold Skulltula named: its save flag ticks it
+            self.app.spot_flags()
 
     def on_wheel(self, event):
         steps = theme.wheel_units(getattr(event, 'num', 0), getattr(event, 'delta', 0))
@@ -803,7 +1529,7 @@ class MapView:
 
     def ask_note(self, check):
         current = self.notes.get(check.id, '')
-        item = simpledialog.askstring('Item seen', f'What did you see at\n{check.name}?',
+        item = simpledialog.askstring('Item seen', f'What did you see at\n{mm.shown_name(check.name)}?',
                                       initialvalue=current, parent=self.canvas)
         if item is not None:
             self.set_note(check.id, item)
@@ -821,6 +1547,65 @@ class MapView:
 
 DIRECTIONS = (('Up', 0), ('Up right', 45), ('Right', 90), ('Down right', 135),
               ('Down', 180), ('Down left', 225), ('Left', 270), ('Up left', 315))
+
+
+_GRAIN = {}                            # (paper id, map height) -> the grain the map was drawn on
+
+
+def parchment(paper, map_height, scale, origin, size):
+    """The canvas filled with the same grain as behind the map (map_images.on_paper), at the
+    map's scale and aligned on its corner (``origin``: where the map image's pixel 0, 0 is), so
+    the parchment goes on seamlessly past the map. None when zoomed in too far to need it."""
+    key = (id(paper), map_height)
+    if key not in _GRAIN:
+        if len(_GRAIN) > 8:
+            _GRAIN.clear()
+        ratio = map_height / paper.height                # the paper as on_paper sized it
+        sized = paper if abs(ratio - 1) <= 0.001 else paper.resize((round(paper.width * ratio), map_height))
+        _GRAIN[key] = mi.grain(sized)
+    tile = _GRAIN[key]
+    if tile.width * scale > 4 * size[0] and tile.height * scale > 4 * size[1]:
+        return None                                      # zoomed in: the map fills the view
+    return mi.parchment(tile, size, origin, scale)
+
+
+def glyph(kind, size, colour, filled=False):
+    """A small, smooth button icon drawn at four times its size and scaled down: ``pencil`` (the
+    note button) or ``pin`` (a push pin; ``filled`` once pinned). RGBA PIL image."""
+    from PIL import Image, ImageColor, ImageDraw
+    big = size * 4
+    image = Image.new('RGBA', (big, big))
+    draw = ImageDraw.Draw(image)
+    rgb = ImageColor.getrgb(colour)
+    s = big / 24                                       # drawn on a 24-unit grid
+
+    def p(*points):
+        return [(x * s, y * s) for x, y in points]
+    if kind == 'pencil':
+        draw.polygon(p((15.5, 3.5), (20.5, 8.5), (8.5, 20.5), (3.5, 15.5)), fill=rgb)          # body
+        draw.polygon(p((3.5, 15.5), (8.5, 20.5), (2.5, 21.5)), fill=rgb)                       # tip
+        draw.line(p((13.4, 5.6), (18.4, 10.6)), fill=(0, 0, 0, 0), width=round(1.6 * s))       # ferrule gap
+        draw.line(p((4.6, 16.6), (7.4, 19.4)), fill=(0, 0, 0, 0), width=round(1.2 * s))        # sharpened edge
+    else:
+        width = round(1.8 * s)
+        head = p((7, 3), (17, 3), (15, 4.5), (15, 11), (18.5, 14.5), (5.5, 14.5), (9, 11), (9, 4.5))
+        draw.polygon(head, fill=rgb if filled else None, outline=rgb, width=width)
+        draw.line(p((12, 14.5), (12, 21.5)), fill=rgb, width=width)                          # needle
+    return image.resize((size, size), Image.LANCZOS)
+
+
+def fitted(image, size):
+    """``image`` scaled to fit a ``size`` square, centred on a transparent square of that size."""
+    from PIL import Image
+    image = image.convert('RGBA')
+    box = image.getbbox()                           # trim the empty border first: icons fill the space
+    if box:
+        image = image.crop(box)
+    scale = size / max(image.width, image.height)
+    image = image.resize((max(1, round(image.width * scale)), max(1, round(image.height * scale))), Image.LANCZOS)
+    out = Image.new('RGBA', (size, size))
+    out.alpha_composite(image, ((size - image.width) // 2, (size - image.height) // 2))
+    return out
 
 
 def turned(image, angle):

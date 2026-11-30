@@ -1023,6 +1023,12 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
             placed = map_places.attach(checks['checks'], full['matches'],
                                        map_places.cached(lambda path: Byml(decompress(read(path), d)).root))
             report(f'Map places of {placed} checks recorded for the tracker.')
+            # Gold Skulltulas left in place: their rows get the game's position where it can
+            # only be theirs; the other positions are kept for the pin editor to name.
+            checks['map_spots'] = map_places.attach_spots(checks['checks'], full.get('skulltula_spots') or [])
+            for row in checks['checks']:                 # NPC gifts and other event rewards
+                if not row.get('places') and row['id'] in (full.get('event_places') or {}):
+                    row['places'] = full['event_places'][row['id']]
         spoiler = {'schema_version': 1, 'seed_id': manifest['seed_id'],
                    'placements': [dict(c, id=c['hash'], category='kokiri_chests', resources=[MAP, ADULT_MAP])
                                   for c in chests] + world['placements']
@@ -1098,6 +1104,9 @@ def _build_full(nup, dictionaries_, members, settings, raw_maps, sources, read, 
         report('Glitchless placement and independent check…')
         plan = full_randomizer.plan(data, settings.full, groups, enemies, settings_identity(settings),
                                     settings.open_forest, report, extra=extra)
+    from oot_rando.tracker import map_places
+    plan['skulltula_spots'] = map_places.skulltula_spots(extra, data, skip=set(plan['matches']))
+    plan['event_places'] = map_places.event_places(plan['matches'], maps)     # NPC gifts: where the NPC stands
     from oot_rando.patching.repeatable_adapter import (prepare_repeatables, patch_repeatable_sources,
                                      build_repeatable_packs, register_repeatable_flags)
     repeatables = prepare_repeatables(plan, maps)

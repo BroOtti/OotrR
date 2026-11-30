@@ -1,7 +1,88 @@
 {
  "version": 1,
  "pins": {
+  "DeathMountainCrater": {
+   "DMC Great Fairy Reward": {
+    "maps": [
+     "DeathMountainCrater_Adult"
+    ],
+    "x": -36.286,
+    "z": 24.238
+   }
+  },
+  "DesertColossus": {
+   "Colossus Great Fairy Reward": {
+    "maps": [
+     "DesertColossus_Child"
+    ],
+    "x": -47.111,
+    "z": -29.48
+   }
+  },
+  "GerudoFortress": {
+   "Fortress HBA 1400 Points": {
+    "maps": [
+     "GerudoFortress_Adult"
+    ],
+    "x": 101.098,
+    "z": 34.79
+   },
+   "Fortress HBA 750 Points": {
+    "maps": [
+     "GerudoFortress_Adult"
+    ],
+    "x": 72.508,
+    "z": 39.416
+   }
+  },
+  "HyruleCastle": {
+   "HC Great Fairy Reward": {
+    "maps": [
+     "HyruleCastle"
+    ],
+    "x": 60.677,
+    "z": -63.035
+   }
+  },
+  "HyruleField": {
+   "HF Ocarina of Time Item": {
+    "maps": [
+     "HyruleField_Child"
+    ],
+    "x": 21.182,
+    "z": 46.671
+   }
+  },
   "KokiriForest": {
+   "KF GS Bean Patch": {
+    "maps": [
+     "KokiriForest_Child"
+    ],
+    "x": 8.242,
+    "z": -23.306
+   },
+   "KF GS House of Twins": {
+    "maps": [
+     "KokiriForest_Child"
+    ],
+    "x": 18.04,
+    "z": 18.876
+   },
+   "KF GS Know It All House": {
+    "maps": [
+     "KokiriForest_Child"
+    ],
+    "x": -83.79,
+    "z": -17.619
+   },
+   "KF Hyrule Exit Gift from Saria": {
+    "age": "child",
+    "maps": [
+     "KokiriForest_Child"
+    ],
+    "x": -92.001,
+    "z": -37.727
+   },
    "KF Kokiri Sword Chest": {
     "x": -80.938,
     "z": 34.473
@@ -21,10 +102,201 @@
    "KF Mido House Chest 4": {
     "x": -47.767,
     "z": -38.613
+   },
+   "KF Storms Grotto Chest": {
+    "x": -51.627,
+    "z": -61.806
+   }
+  },
+  "LakeHylia": {
+   "LH Child Fishing": {
+    "age": "child",
+    "maps": [
+     "LakeHylia_Child"
+    ],
+    "x": -98.59,
+    "z": 492.526
+   },
+   "LH Adult Fishing": {
+    "age": "adult",
+    "maps": [
+     "LakeHylia_Child"
+    ],
+    "x": -98.59,
+    "z": 492.526
+   }
+  },
+  "ZoraDomain": {
+   "ZD King Zora Thawed": {
+    "maps": [
+     "ZoraDomain_Child"
+    ],
+    "x": 66.063,
+    "z": 12.976
    }
   }
  },
  "links": {
+  "DeathMountainCrater_Adult": [
+   {
+    "to": "DeathMountainTrail_Child",
+    "x": 19.876,
+    "z": 66.17,
+    "angle": 135
+   },
+   {
+    "to": "GoronCity_Child",
+    "x": -66.834,
+    "z": -23.007,
+    "angle": 315
+   },
+   {
+    "to": "FireTemple",
+    "x": 0.712,
+    "z": -43.119
+   }
+  ],
+  "DeathMountainTrail_Child": [
+   {
+    "to": "GoronCity_Child",
+    "x": -29.581,
+    "z": -91.742,
+    "angle": 315
+   },
+   {
+    "to": "KakarikoVillage_Child",
+    "x": -30.447,
+    "z": 74.406,
+    "angle": 180
+   },
+   {
+    "to": "DeathMountainCrater_Adult",
+    "x": -0.139,
+    "z": -163.331
+   }
+  ],
+  "DesertColossus_Child": [
+   {
+    "to": "SpiritTemple",
+    "x": -173.697,
+    "z": 10.369,
+    "angle": 270
+   },
+   {
+    "to": "HountedWasteland_Child",
+    "x": 15.935,
+    "z": -0.22,
+    "angle": 90
+   }
+  ],
+  "GerudoFortress_Adult": [
+   {
+    "to": "GerudoValley_Child",
+    "x": -32.384,
+    "z": -14.966,
+    "angle": 225
+   },
+   {
+    "to": "HountedWasteland_Child",
+    "x": -47.14,
+    "z": -119.281,
+    "angle": 315
+   }
+  ],
+  "GerudoValley_Child": [
+   {
+    "to": "HyruleField_Child",
+    "x": 84.257,
+    "z": 20.969,
+    "angle": 135
+   },
+   {
+    "to": "GerudoFortress_Adult",
+    "x": -51.835,
+    "z": -6.581,
+    "angle": 270
+   }
+  ],
+  "GoronCity_Child": [
+   {
+    "to": "DeathMountainTrail_Child",
+    "x": 1.77,
+    "z": 39.124,
+    "angle": 180
+   }
+  ],
+  "Graveyard_Child": [
+   {
+    "to": "KakarikoVillage_Child",
+    "x": -39.507,
+    "z": 8.672,
+    "angle": 270
+   },
+   {
+    "to": "ShadowTemple",
+    "x": 85.365,
+    "z": 2.697,
+    "angle": 90
+   }
+  ],
+  "HountedWasteland_Child": [
+   {
+    "to": "GerudoFortress_Adult",
+    "x": 14.36,
+    "z": 47.608,
+    "angle": 180
+   },
+   {
+    "to": "DesertColossus_Child",
+    "x": 1.336,
+    "z": -182.23
+   }
+  ],
+  "HyruleCastle": [
+   {
+    "to": "Market_Child",
+    "x": 11.402,
+    "z": -6.616,
+    "angle": 225
+   }
+  ],
+  "HyruleField_Child": [
+   {
+    "to": "KokiriForest_Child",
+    "x": 187.956,
+    "z": 305.078,
+    "angle": 135
+   },
+   {
+    "to": "Market_Child",
+    "x": -0.862,
+    "z": 22.364
+   },
+   {
+    "to": "GerudoValley_Child",
+    "x": -318.819,
+    "z": 158.74,
+    "angle": 315
+   },
+   {
+    "to": "KakarikoVillage_Child",
+    "x": 203.555,
+    "z": 16.127,
+    "angle": 45
+   },
+   {
+    "to": "LakeHylia_Child",
+    "x": -92.347,
+    "z": 400.092,
+    "angle": 225
+   },
+   {
+    "to": "ZoraRiver_Child",
+    "x": 219.154,
+    "z": 149.089,
+    "angle": 135
+   }
+  ],
   "InsideTheDekuTree": [
    {
     "to": "KokiriForest_Child",
@@ -34,12 +306,216 @@
     "angle": 180
    }
   ],
+  "KakarikoVillage_Child": [
+   {
+    "to": "HyruleField_Child",
+    "x": -129.696,
+    "z": 55.283,
+    "angle": 270
+   },
+   {
+    "to": "Graveyard_Child",
+    "x": 31.186,
+    "z": 67.945,
+    "angle": 90
+   },
+   {
+    "to": "DeathMountainTrail_Child",
+    "x": -40.566,
+    "z": -26.648
+   },
+   {
+    "to": "BottomOfTheWell",
+    "x": -26.939,
+    "z": 44.019,
+    "angle": 180
+   }
+  ],
   "KokiriForest_Child": [
    {
     "to": "InsideTheDekuTree",
     "x": 94.212,
     "z": -26.624,
     "angle": 180
+   },
+   {
+    "to": "HyruleField_Child",
+    "x": -119.063,
+    "z": -37.858,
+    "angle": 270
+   },
+   {
+    "to": "LostWood_Child",
+    "x": -34.975,
+    "z": -73.614,
+    "angle": 315
+   }
+  ],
+  "LakeHylia_Child": [
+   {
+    "to": "HyruleField_Child",
+    "x": -87.136,
+    "z": 391.83,
+    "angle": 45
+   },
+   {
+    "to": "WaterTemple",
+    "x": -180.834,
+    "z": 494.472,
+    "angle": 225
+   },
+   {
+    "to": "ZoraDomain_Child",
+    "x": -134.805,
+    "z": 443.8,
+    "angle": 45
+   }
+  ],
+  "Market_Child": [
+   {
+    "to": "HyruleField_Child",
+    "x": -1.728,
+    "z": 70.061,
+    "angle": 180
+   },
+   {
+    "to": "HyruleCastle",
+    "x": -2.808,
+    "z": -41.168
+   }
+  ],
+  "SacredForestMeadow_Child": [
+   {
+    "to": "LostWood_Child",
+    "x": -7.201,
+    "z": 81.057,
+    "angle": 180
+   },
+   {
+    "to": "ForestTemple",
+    "x": -7.521,
+    "z": -122.419
+   }
+  ],
+  "ZoraDomain_Child": [
+   {
+    "to": "ZoraRiver_Child",
+    "x": 3.521,
+    "z": -43.222
+   },
+   {
+    "to": "ZoraFountain_Child",
+    "x": 100.597,
+    "z": 15.603,
+    "angle": 90
+   },
+   {
+    "to": "LakeHylia_Child",
+    "x": 1.959,
+    "z": -3.713,
+    "angle": 270
+   }
+  ],
+  "ZoraFountain_Child": [
+   {
+    "to": "InsideJabuJabuBelly",
+    "x": 30.748,
+    "z": -24.631,
+    "angle": 90,
+    "age": "child"
+   },
+   {
+    "to": "ZoraDomain_Child",
+    "x": -25.584,
+    "z": -24.939,
+    "angle": 270
+   },
+   {
+    "to": "IceCavern",
+    "x": 46.531,
+    "z": -66.826,
+    "age": "adult"
+   }
+  ],
+  "ZoraRiver_Child": [
+   {
+    "to": "HyruleField_Child",
+    "x": -101.155,
+    "z": 30.065,
+    "angle": 270
+   },
+   {
+    "to": "ZoraDomain_Child",
+    "x": 149.245,
+    "z": -41.411,
+    "angle": 90
+   },
+   {
+    "to": "LostWood_Child",
+    "x": 123.503,
+    "z": -9.785,
+    "angle": 180
+   }
+  ]
+ },
+ "groups": {
+  "GerudoFortress_Adult": [
+   {
+    "name": "Horseback Archery",
+    "x": 72.508,
+    "z": 40.075,
+    "checks": [
+     [
+      "GerudoFortress",
+      "Fortress HBA 750 Points"
+     ],
+     [
+      "GerudoFortress",
+      "Fortress HBA 1400 Points"
+     ]
+    ]
+   }
+  ],
+  "HountedWasteland_Child": [
+   {
+    "name": "Mirage Desert Structure",
+    "x": 15.661,
+    "z": -99.117,
+    "checks": [
+     [
+      "HountedWasteland",
+      "Wasteland GS"
+     ],
+     [
+      "HountedWasteland",
+      "Wasteland Chest"
+     ]
+    ]
+   }
+  ],
+  "KokiriForest_Child": [
+   {
+    "name": "KF Mido's House",
+    "x": -51.653,
+    "z": -37.903,
+    "checks": [
+     [
+      "KokiriForest",
+      "KF Mido House Chest 4"
+     ],
+     [
+      "KokiriForest",
+      "KF Mido House Chest 1"
+     ],
+     [
+      "KokiriForest",
+      "KF Mido House Chest 2"
+     ],
+     [
+      "KokiriForest",
+      "KF Mido House Chest 3"
+     ]
+    ]
    }
   ]
  }

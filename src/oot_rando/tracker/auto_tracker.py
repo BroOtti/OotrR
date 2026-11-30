@@ -184,6 +184,46 @@ def soul_zones(metadata, counts):
             for zone, entries in sorted(zones.items(), key=lambda z: (order.index(z[0]) if z[0] in order else -1, z[0]))]
 
 
+ADULT_GEAR = ('Master', 'Biggoron', 'Giant', 'Mirror')     # only adult Link holds these
+CHILD_GEAR = ('Kokiri', 'Deku')                            # only young Link holds these
+
+
+def played_age(snapshot):
+    """Link's age in a save or in the live game: the game's ``Sequence_IsChildhood`` flag, else
+    the sword and shield he holds (PlayerStatus.EquipWeapon / EquipShield) or, failing those,
+    the ones kept for the other age (AnotherEraEquip…).
+    'child', 'adult' or None (the save does not tell)."""
+    from oot_rando.catalog.hashing import murmur3
+    childhood = ((snapshot or {}).get('bool') or {}).get(murmur3('Sequence_IsChildhood'))
+    if childhood is not None:                 # the game's own flag: live from memory, or saved
+        return 'child' if childhood else 'adult'
+    strings = (snapshot or {}).get('strings') or {}
+
+    def age_of(*names):
+        for name in names:
+            value = strings.get(murmur3(name)) or ''
+            if any(word in value for word in ADULT_GEAR):
+                return 'adult'
+            if any(word in value for word in CHILD_GEAR):
+                return 'child'
+        return None
+    held = age_of('PlayerStatus.EquipWeapon', 'PlayerStatus.EquipShield')
+    if held:
+        return held
+    other = age_of('PlayerStatus.AnotherEraEquipWeapon', 'PlayerStatus.AnotherEraEquipShield')
+    return {'adult': 'child', 'child': 'adult'}.get(other)
+
+
+def played_map(snapshot):
+    """The map Link is on in a save (``Sequence_CurrentBanc``: "KokiriForest_Child",
+    "InsideTheDekuTree"…), its folder and file suffixes taken off; None if the save does not say."""
+    import re
+    from oot_rando.catalog.hashing import murmur3
+    value = ((snapshot or {}).get('strings') or {}).get(murmur3('Sequence_CurrentBanc')) or ''
+    name = re.sub(r'(?:_(?:Static|Dynamic))?(?:\..*)?$', '', value.replace('\\', '/').rsplit('/', 1)[-1])
+    return name or None
+
+
 class TrackerSession:
     """A session observes one selected save; rollbacks replace its automatic state."""
     def __init__(self, directory, slot, save_path='', live=None, manual_directory=None):
@@ -203,10 +243,13 @@ class TrackerSession:
         self._lock = threading.RLock()
         self._automatic, self._access = set(), {}
         self._soul_reasons = {}
+        self.twins = {}                  # remake check id -> its logic row's id (tracker/check_twins)
+        self.game_age = None             # 'child' or 'adult' in the latest save read, None until known
+        self.game_map = None             # the map Link is on in the latest save read (Sequence_CurrentBanc)
         self._inventory = (Counter(), set())
         self._keys = dungeon_keys((self.metadata or {}).get('keys'), None)   # 0 found until a save is read
         self._fingerprint = None
-        self._logic, self._logic_error, self._fixed = None, '', {}
+        self._logic, self._logic_error, self._fixed, self._earned = None, '', {}, frozenset()
         self._observed, self._goal = False, False
         self._link = 'none'   # see ``link``
         self._source_path = ''
@@ -256,10 +299,23 @@ class TrackerSession:
             # No saved flag to read (an NPC gift, a shop refill, a source left in place
             # that keeps no flag): only a manual tick completes the row.
             untracked = self.metadata is not None and not row.get('collection')
-            return {'completed': completed, 'access': self._access.get(ident, 'unknown'),
+            access = self._access.get(ident, 'unknown')
+            if ident in self.twins:                  # the logic row of the same place decides
+                access = self._access.get(self.twins[ident], access)
+            return {'completed': completed, 'access': access,
                     'reward': reward, 'source': 'save' if automatic else (
                         'manual' if completed else ''), 'observed': automatic,
                     'untracked': untracked, 'missing_souls': tuple(self._soul_reasons.get(ident, ()))}
+
+    def add_collections(self, refs):
+        """Save flags found after the seed was made ({check id: {'type', 'hash'}}), for checks
+        that had none (Gold Skulltulas named in the Map Tracker's pin editor)."""
+        with self._lock:
+            rows = (self.metadata or {}).get('checks', {})
+            for ident, ref in refs.items():
+                if ident in rows and not rows[ident].get('collection'):
+                    rows[ident]['collection'] = ref
+            self._fingerprint = None             # read the save again with them
 
     def _get_logic(self):
         if self._logic is not None or self._logic_error:
@@ -278,6 +334,7 @@ class TrackerSession:
             self._logic = Logic(data, graph['settings'], exits, graph['locations'])
             self._logic.virtual = graph['virtual']
             self._fixed = self.fixed_items(data, self._logic)
+            self._earned = self.earned_items(data, self._fixed)
         except (OSError, ValueError, KeyError, ImportError) as error:
             self._logic_error = str(error)
         return self._logic
@@ -361,6 +418,15 @@ class TrackerSession:
                 counts[rule['item']] = max(counts[rule['item']], int(ints[key] or 0))
                 known.add(rule['item'])
 
+    @staticmethod
+    def earned_items(data, fixed):
+        """What the logic earns by itself as it goes: the story events of its regions ("Showed
+        Mido Sword & Shield", "Deku Tree Clear", "Drain Well"…) and the fixed items above. They
+        are never assumed as unknowns: the logic proves them from what the player has, so a
+        check behind one that is not earned yet shows blocked, not "logic unknown"."""
+        events = {name for region in data.regions for name in region.get('events', {})}
+        return frozenset(events | set(fixed.values()))
+
     def _availability(self, snapshot, metadata):
         self._soul_reasons = {}
         logic = self._get_logic()
@@ -385,7 +451,7 @@ class TrackerSession:
         state, available, _ = logic.sweep(placements, logic.new_state(dict(counts)))
         # Missing counters/flags are uncertainty, not proof that a check is blocked.
         optimistic = dict(counts)
-        for item in logic.referenced - known:
+        for item in logic.referenced - known - self._earned:
             optimistic[item] = max(99, optimistic.get(item, 0))
         best, possible, _ = logic.sweep(placements, logic.new_state(optimistic))
         result = {}
@@ -529,6 +595,8 @@ class TrackerSession:
                 self._goal = self._goal or goal
                 self._inventory = inventory
                 self._keys = keys
+                self.game_age = played_age(snapshot) or self.game_age
+                self.game_map = played_map(snapshot) or self.game_map
                 self._fingerprint, self._observed, self._source_path = token, True, path
                 self._link = 'linked'
                 self._summary = {'status': status, 'updated_at': stamp, 'automatic': len(automatic),
