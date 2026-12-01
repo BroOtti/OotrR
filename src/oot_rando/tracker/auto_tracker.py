@@ -207,6 +207,7 @@ def _apply_dungeon_keys(counts, known, metadata, snapshot, observed_checks=None)
             known.add(sk)
             counts[sk] = max(int(counts.get(sk, 0)), ring_totals.get(norm, int(amt)))
 
+
 class TrackerSession:
     """A session observes one selected save; rollbacks replace its automatic state."""
     def __init__(self, directory, slot, save_path='', live=None, manual_directory=None):
