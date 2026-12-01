@@ -747,10 +747,8 @@ def plan(data, options, groups, enemies, seed_key, open_forest=True, progress=No
         rest_counter = Counter(rest)
         rest_counter[CASTLE_JUNK] -= len(c.castle_junk)
         # Dungeon-bound items outside the logic (maps, compasses) first, in
-        # chests the logic cannot use whenever possible; then the fake item traps
-        # (chests and ground checks, item_forms.can_take).
-        for item in (rng.shuffle([i for i in rest if i in restricted_dungeon])
-                     + rng.shuffle([i for i in rest if is_trap_item(i)])):
+        # chests the logic cannot use whenever possible.
+        for item in rng.shuffle([i for i in rest if i in restricted_dungeon]):
             free = [g for g in shuffled if g not in placed and allowed(item, g)]
             junk_free = [g for g in free if vname(g) not in logic.virtual]
             if not free:
@@ -779,6 +777,18 @@ def plan(data, options, groups, enemies, seed_key, open_forest=True, progress=No
                 if deep:
                     options_here = deep
             placed[rng.choice(options_here)] = item
+        if failed:
+            continue
+        # Fake item traps (chests and ground checks, item_forms.can_take): placed
+        # after progression across all remaining allowed spots so they are not
+        # concentrated in non-logic chests while still avoiding NPC gifts and shops.
+        for item in rng.shuffle([i for i in rest if is_trap_item(i)]):
+            free = [g for g in shuffled if g not in placed and allowed(item, g)]
+            if not free:
+                failed, last_error = True, f"no free trap spot for {item}"
+                break
+            placed[rng.choice(free)] = item
+            rest_counter[item] -= 1
         if failed:
             continue
         free = rng.shuffle([g for g in shuffled if g not in placed])
