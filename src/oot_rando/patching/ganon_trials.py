@@ -6,12 +6,17 @@ BarrierRemove_<Trial>``, which sets the saved Bool of the same name and subtract
 the saved Int ``InsideGanonCastle_Dungeon_Barrier_Count`` (6 in a new game). Back in the
 central room (``InsideGanonCastle_Level_Room_01`` logic) a count of 0 clears the room step,
 whose entry ``..._BarrierRemove_All`` sets ``InsideGanonCastle_IsAllBarrierClear``: the
-tower barrier (``Obj_GanonCastle_Barrier_A_01``) is deleted on that flag.
+tower barrier (``Obj_GanonCastle_Barrier_A_01``) is deleted on that flag. The same entry
+then plays ``Dm_InsideGanonCastle_0090``, whose ``HavePlayedEvent`` flag creates the area
+that sends the tower elevator (``Obj_InsideGanonCastle_ElevatedFloor_A_01``, module
+``..._Prefab_e183``) and four pots of the room (``..._Prefab_75af``).
 
 * **Trials skipped** (:func:`start_values`): written at the end of the opening, each trial
   not required starts done (its Bool set: its dark magic is deleted by its room's logic,
   the lobby shows it completed) and the count starts at the number of required trials.
-  With no trial left the barrier flag is set too, so the tower is open from the start.
+  With no trial left the barrier flag and the cutscene flag are set too, so the tower
+  is open from the start (barrier gone, elevator working; seen in game: without the
+  cutscene flag the elevator never comes).
   The rooms and chests of a skipped trial stay open.
 * **Medallion locked trials** (:func:`door_records`): the trial doors of the lobby
   (``Obj_InsideGanonCastle_SwitchShutter_A_01``) open through their ``NomralEvent`` row,
@@ -29,6 +34,7 @@ from oot_rando.formats.evfl_tools import params_by_event, parse_flow
 BARRIER_FLAG = 'InsideGanonCastle_Dungeon_BarrierRemove_'
 BARRIER_COUNT = 'InsideGanonCastle_Dungeon_Barrier_Count'
 ALL_CLEAR = 'InsideGanonCastle_IsAllBarrierClear'
+ALL_CLEAR_CUTSCENE = 'HavePlayedEvent.Dm_InsideGanonCastle_0090'
 MEDAL_FLAG = 'IsGet.Item_Medal_'
 MAP = 'Banc/InsideGanonCastle/InsideGanonCastle_Static.bcett.byml.zs'
 DOOR = 'Obj_InsideGanonCastle_SwitchShutter_A_01'
@@ -58,6 +64,7 @@ def start_values(required):
     values[BARRIER_COUNT] = len(required)
     if not required:
         values[ALL_CLEAR] = True
+        values[ALL_CLEAR_CUTSCENE] = True
     return values
 
 

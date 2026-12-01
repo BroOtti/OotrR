@@ -71,11 +71,13 @@ class StartValuesTest(unittest.TestCase):
         self.assertEqual({k for k in values if k.startswith(g.BARRIER_FLAG)},
                          {g.BARRIER_FLAG + t for t in ('Fire', 'Water', 'Shadow', 'Spirit')})
         self.assertNotIn(g.ALL_CLEAR, values)
+        self.assertNotIn(g.ALL_CLEAR_CUTSCENE, values)
 
     def test_skip_opens_the_tower(self):
         values = g.start_values(())
         self.assertEqual(values[g.BARRIER_COUNT], 0)
         self.assertIs(values[g.ALL_CLEAR], True)
+        self.assertIs(values[g.ALL_CLEAR_CUTSCENE], True)  # the tower elevator waits for it
         self.assertEqual(sum(1 for k in values if k.startswith(g.BARRIER_FLAG)), 6)
         with self.assertRaises(ValueError):
             g.start_values(('Ice',))
@@ -137,6 +139,15 @@ class GameTest(unittest.TestCase):
         gamedata = self.read(GAMEDATA)
         check_start_values(gamedata, g.start_values(()))
         check_start_values(gamedata, {g.MEDAL_FLAG + t: True for t in g.TRIALS})
+
+    def test_cutscene_flag_drives_the_elevator(self):
+        # The tower elevator's area and the barrier's pots wait for the cutscene flag.
+        for module in ('e183', '75af'):
+            raw = self.nup.read(self.nup.latest(
+                f'romfs/Logic/InsideGanonCastle_Level_Room_01_Prefab_{module}.logic.module.ainb'))
+            self.assertIn(g.ALL_CLEAR_CUTSCENE.encode(), raw)
+        self.assertIn(b'Obj_InsideGanonCastle_ElevatedFloor_A_01', self.nup.read(self.nup.latest(
+            'romfs/Logic/InsideGanonCastle_Level_Room_01_Prefab_e183.logic.module.ainb')))
 
     def test_doors_and_entries(self):
         from oot_rando.formats.byml_writer import patch_strings
