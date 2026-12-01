@@ -349,17 +349,21 @@ def add_key_hook(raw, records):
 
 def dungeon_keys(rows, snapshot):
     """``[(dungeon, (found, total) or None, has boss key or None)]`` from a save snapshot."""
+    from oot_rando.patching.soul_adapter import murmur3
     ints, bools = (snapshot or {}).get('int', {}), (snapshot or {}).get('bool', {})
     result = []
     for row in rows or ():
+        folder = row.get('folder')
         small = row.get('small')
         if small:
             found = max(int(ints.get(int(small['found']), 0) or 0), int(ints.get(int(small['held']), 0) or 0))
-            if small['all'] or (small['ring'] and bools.get(int(small['ring']))):
+            ring_got = bool(folder and bools.get(murmur3(got_flag(ring_actor(folder)))))
+            if small['all'] or (small['ring'] and bools.get(int(small['ring']))) or ring_got:
                 found = max(found, small['total'])
             small = (found, max(small['total'], found))
         boss = row.get('boss')
         if boss:
-            boss = bool(boss['all'] or bools.get(int(boss['hash'])))
+            boss_got = bool(folder and bools.get(murmur3(got_flag(boss_actor(folder)))))
+            boss = bool(boss['all'] or bools.get(int(boss['hash'])) or boss_got)
         result.append((row['dungeon'], small, boss))
     return result

@@ -415,3 +415,5 @@ def open_in_file_manager(target, env=None):
         if env is None:
             env = clean_native_env()
         subprocess.Popen(["xdg-open", target_str], env=env)
+
+_clean_native_env = clean_native_env

@@ -34,6 +34,31 @@ class PatchTests(unittest.TestCase):
         raw = byml_codec.build_sarc({path: document({'GetType': 1})})
         self.assertEqual(b.patch_pack(raw), (raw, []))
 
+    def test_bombchu_bundle_actor_mappings_and_kak40_vanilla(self):
+        import json
+        from pathlib import Path
+        from oot_rando.game.extra_sources import NPC_GIFTS
+        from oot_rando.game.remake_world import actor_item, item_actor
+
+        expected = {
+            'Item_BombchuBundle_Small': 'Bombchus (5)',
+            'Item_BombchuBundle_Medium': 'Bombchus (10)',
+            'Item_BombchuBundle_Large': 'Bombchus (20)',
+        }
+        for actor, item in expected.items():
+            self.assertEqual(actor_item(actor, ''), item)
+            self.assertEqual(item_actor(item, ''), actor)
+
+        kak40 = next(row for row in NPC_GIFTS if row[0] == ('Kak 40 Gold Skulltula Reward',))
+        (_, vanilla_actor), = kak40[3]
+        self.assertEqual(vanilla_actor, 'Item_BombchuBundle_Large')
+        self.assertEqual(actor_item(vanilla_actor, ''), 'Bombchus (20)')
+
+        locs_path = Path(__file__).resolve().parents[1] / 'src/oot_rando/logic/world/locations.json'
+        locs = json.loads(locs_path.read_text(encoding='utf-8'))
+        # N64 gives 10 at 40 tokens, whereas remake Event200 gives Item_BombchuBundle_Large (20).
+        self.assertEqual(locs['Kak 40 Gold Skulltula Reward']['vanilla'], 'Bombchus (10)')
+
 
 @unittest.skipUnless(os.environ.get('OOT_NUP'), 'OOT_NUP not set')
 class GamePacks(unittest.TestCase):
@@ -92,7 +117,7 @@ class GamePacks(unittest.TestCase):
         # Chest/NPC/AP bundles resolve Item_Bomb; world/drop/shop copies can
         # embed its pouch data, just as bombchu refills embed Item_Bombchu.
         generated = {}
-        for actor in ('Item_BombBundle_Small', 'Item_BombchuBundle_Small', 'Item_Bomb', 'Item_Bombchu'):
+        for actor in ('Item_BombBundle_Small', 'Item_BombchuBundle_Small', 'Item_BombchuBundle_Medium', 'Item_BombchuBundle_Large', 'Item_Bomb', 'Item_Bombchu'):
             for prefix in ('Obj_Rando_', 'Obj_RandoDrop_', 'Obj_RandoWater_',
                            'Obj_RandoWaterDrop_', 'Shop_Rando_'):
                 derived = prefix + actor
@@ -115,6 +140,18 @@ class GamePacks(unittest.TestCase):
         for actor in ('Item_BombBag_Small', 'Item_BombBag_Medium', 'Item_BombBag_Large'):
             raw = self.read(f'Pack/Actor/{actor}.pack.zs')
             self.assertEqual(b.patch_pack(raw), (raw, []))
+
+    def test_bombchu_bundle_counts_match_rsdb(self):
+        from oot_rando.game.remake_world import actor_item
+        rsdb_path = sorted(m for m in self.members if m.startswith('RSDB/PouchActorInfo.'))[-1]
+        rows = {r['__RowId']: r for r in byml_codec.load(self.read(rsdb_path))['root']}
+        for actor, count in (
+            ('Item_BombchuBundle_Small', 5),
+            ('Item_BombchuBundle_Medium', 10),
+            ('Item_BombchuBundle_Large', 20),
+        ):
+            self.assertEqual(rows[actor]['BundleActorNum'], count)
+            self.assertEqual(actor_item(actor, ''), f'Bombchus ({count})')
 
 
 if __name__ == '__main__':
