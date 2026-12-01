@@ -18,8 +18,8 @@ that sends the tower elevator (``Obj_InsideGanonCastle_ElevatedFloor_A_01``, mod
   is open from the start (barrier gone, elevator working; seen in game: without the
   cutscene flag the elevator never comes).
   The rooms and chests of a skipped trial stay open.
-* **Medallion locked trials** (:func:`door_records`): the trial doors of the lobby
-  (``Obj_InsideGanonCastle_SwitchShutter_A_01``) open through their ``NomralEvent`` row,
+* **Medallion locked trials** (:func:`door_records`): the lobby doors leading into the
+  trials (``Obj_InsideGanonCastle_SwitchShutter_A_01``) open through their ``NomralEvent`` row,
   whose flow moves Link and opens the door (``Common_Dungeon_OpenShutterMove``). Each door
   gets its own row ``RandoTrialDoor_<Trial>``, a copy of its row with a new entry point in
   the same flowchart: while ``IsGet.Item_Medal_<Trial>`` is false the entry ends at once
@@ -38,14 +38,17 @@ ALL_CLEAR_CUTSCENE = 'HavePlayedEvent.Dm_InsideGanonCastle_0090'
 MEDAL_FLAG = 'IsGet.Item_Medal_'
 MAP = 'Banc/InsideGanonCastle/InsideGanonCastle_Static.bcett.byml.zs'
 DOOR = 'Obj_InsideGanonCastle_SwitchShutter_A_01'
-# Lobby side door of each trial (hash) and its native ``NomralEvent`` (None: the door's default).
+# Door of the lobby (around the tower barrier, room 1) leading into each trial, by hash: they
+# all use the door's default ``NomralEvent``. (The doors with ``InsideGanonCastle_LookBarrierFrom
+# Door_<Trial>`` are the last doors of the trials, before their barrier room: locking those
+# left the whole trial open; seen in game.)
 DOORS = {
-    'Forest': (16547757579712762477, 'InsideGanonCastle_LookBarrierFromDoor_Forest'),
-    'Fire': (8540530808124215779, 'InsideGanonCastle_LookBarrierFromDoor_Fire'),
-    'Water': (9454360734666596216, 'InsideGanonCastle_LookBarrierFromDoor_Water'),
-    'Shadow': (15970872372384393881, 'InsideGanonCastle_LookBarrierFromDoor_Shadow'),
-    'Spirit': (9280501248130802789, 'InsideGanonCastle_LookBarrierFromDoor_Spirit'),
-    'Light': (936558425084482814, None),
+    'Forest': 2419854912261814384,
+    'Fire': 399054663657392680,
+    'Water': 7124800717538768497,
+    'Shadow': 8495610940054253979,
+    'Spirit': 609021425778003787,
+    'Light': 936558425084482814,
 }
 # Blackboard default of ``NomralEvent`` (DoorShutter.engine__component__BlackboardParamTable).
 DEFAULT_DOOR_EVENT = 'Common_Dungeon_OpenShutterMoveToPlusZ'
@@ -75,13 +78,13 @@ def door_records(map_root, settings_rows):
     actors = map_root.get('Actors', [])
     records = []
     for trial in TRIALS:
-        ident, event = DOORS[trial]
+        ident = DOORS[trial]
         found = [i for i, actor in enumerate(actors) if actor.get('Hash') == ident]
         if len(found) != 1:
             raise ValueError(f'{trial} trial door not found.')
         actor = actors[found[0]]
         current = (actor.get('Dynamic') or {}).get('NomralEvent')
-        if actor.get('Gyaml') != DOOR or current != event:
+        if actor.get('Gyaml') != DOOR or current is not None:
             raise ValueError(f'Unexpected {trial} trial door.')
         base = current or DEFAULT_DOOR_EVENT
         row = settings_rows.get(base)

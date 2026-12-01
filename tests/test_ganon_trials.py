@@ -156,8 +156,16 @@ class GameTest(unittest.TestCase):
         from oot_rando.patching import chest_flags
         records, rows = self.records()
         self.assertEqual([r['trial'] for r in records], list(g.TRIALS))
-        self.assertEqual({r['flow'] for r in records}, {'Event/EventFlow/InsideGanonCastle_CommonGimmick.bfevfl.zs',
-                                                        'Event/EventFlow/Common_Dungeon_OpenShutterMove.bfevfl.zs'})
+        self.assertEqual({r['flow'] for r in records}, {'Event/EventFlow/Common_Dungeon_OpenShutterMove.bfevfl.zs'})
+        # The lobby doors: in room 1, around the tower barrier (not the trials' last doors).
+        from oot_rando.formats.inspect_resources import Byml as B
+        actors = B(self.read(g.MAP)).root['Actors']
+        barrier = next(a for a in actors if a.get('Gyaml') == 'Obj_GanonCastle_Barrier_A_01')['Translate']
+        for record in records:
+            door = actors[record['index']]
+            self.assertIsNone(record['before'])
+            distance = ((door['Translate'][0] - barrier[0]) ** 2 + (door['Translate'][2] - barrier[2]) ** 2) ** .5
+            self.assertAlmostEqual(distance, 33, delta=2, msg=record['trial'])
         patched = Byml(patch_strings(self.read(g.MAP), g.map_edits(records))).root
         for record in records:
             self.assertEqual(patched['Actors'][record['index']]['Dynamic']['NomralEvent'], record['event'])
