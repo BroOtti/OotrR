@@ -95,8 +95,9 @@ OPTION_COPY = {
     'fake_item_traps': ('Fake item traps', 'Fake copies of items hide in chests and on the ground. They look '
                         'real, but Link is frozen. Some: one per major item. Plentiful: two per major item, '
                         'plus the medallions, spiritual stones and songs. Not tested in game yet.'),
-    'fill_hardness': ('Placement difficulty', 'Medium and hard put the items the world depends on most deeper '
-                      'in the game and fill the early locations with junk. The seed stays beatable. '
+    'fill_hardness': ('Placement difficulty', 'Medium and hard put the items the world depends on most, and '
+                      'the items needed to beat the game, deeper in the game; the early locations get more '
+                      'junk. Hard is only slightly deeper than medium. The seed stays beatable. '
                       'Not tested in game yet.'),
     'logic_no_night_tokens_without_suns_song': ("Night skulltulas need Sun's Song",
                                                  'Waiting for the night is not expected by the logic.'),

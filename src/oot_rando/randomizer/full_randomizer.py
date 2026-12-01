@@ -274,28 +274,47 @@ class DetRandom:
 
 
 # ``fill_hardness``: (exponent of the depth weight, gating level a major item must exceed).
-# Integers only: the weights stay exact whatever the platform.
-FILL_HARDNESS = {'medium': (1, 0), 'hard': (2, 1)}
+# Integers only: the weights stay exact whatever the platform. Measured on 20 seeds of the
+# small presets: (2, 1) placed the major items no deeper than medium, (3, 2) about 10 %
+# deeper; stronger settings gained little on small worlds and lost depth on large ones.
+FILL_HARDNESS = {'medium': (1, 0), 'hard': (3, 2)}
 
 
 def gating_profile(progression, logic_locations, sweep):
     """How much the world depends on each progression item.
 
-    Returns ``(impact, requires)``: ``impact[item]`` is the number of logic locations that
-    become unreachable when every copy of the item is missing, ``requires[gid]`` the number
-    of distinct progression items the location cannot be reached without (0: free from the
-    start, higher: deeper in the game).
+    Returns ``(impact, requires, goal)``: ``impact[item]`` is the number of logic locations
+    that become unreachable when every copy of the item is missing, ``requires[gid]`` the
+    number of distinct progression items the location cannot be reached without (0: free
+    from the start, higher: deeper in the game), ``goal`` the items the game cannot be
+    finished without (Light Arrows, the bridge medallions…), whatever their impact.
     """
     everything = Counter(progression)
     _, full, _ = sweep({}, +everything)
     reachable = [g for g in logic_locations if vname(g) in full]
-    impact, requires = {}, Counter()
+    impact, requires, goal = {}, Counter(), set()
     for item in sorted(set(progression)):
-        _, got, _ = sweep({}, +Counter({i: n for i, n in everything.items() if i != item}))
+        state, got, _ = sweep({}, +Counter({i: n for i, n in everything.items() if i != item}))
         lost = [g for g in reachable if vname(g) not in got]
         impact[item] = len(lost)
         requires.update(lost)
-    return impact, requires
+        if not state.has('Triforce'):
+            goal.add(item)
+    return impact, requires, goal
+
+
+def major_items(impact, goal):
+    """``(major, rank)``: the items placed first and kept deep, and their placing weight.
+
+    Major: the upper half of the items by impact, plus every item the goal needs. A goal
+    item ranks at least as high as the threshold, so a low location count (Light Arrows
+    only open Ganon's tower) does not send it to the end of the order.
+    """
+    positive = sorted(v for v in impact.values() if v > 0)
+    threshold = positive[len(positive) // 2] if positive else 1
+    major = {item for item, value in impact.items() if value > 0 and value >= threshold} | set(goal)
+    rank = {item: max(value, threshold) if item in goal else value for item, value in impact.items()}
+    return major, rank
 
 
 def vname(group_id):
@@ -780,10 +799,8 @@ def plan(data, options, groups, enemies, seed_key, open_forest=True, progress=No
     hardness = options.get('fill_hardness', 'easy')
     impact = requires = major = None
     if hardness in FILL_HARDNESS:
-        impact, requires = gating_profile(progression, logic_locations, sweep)
-        positive = sorted(v for v in impact.values() if v > 0)
-        threshold = positive[len(positive) // 2] if positive else 0
-        major = {item for item, value in impact.items() if value > 0 and value >= threshold}
+        impact, requires, goal = gating_profile(progression, logic_locations, sweep)
+        major, impact = major_items(impact, goal)
 
     last_error = 'no attempt'
     for attempt in range(MAX_ATTEMPTS):

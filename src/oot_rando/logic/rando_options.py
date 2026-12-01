@@ -385,10 +385,11 @@ OPTIONS = [
             ('medium', 'Medium (major items deeper)', OK),
             ('hard', 'Hard (major items much deeper)', OK)), 'easy',
            'How the progression items are placed. The logic is the same, so every seed stays beatable. '
-           'Medium and hard place the items the world depends on most (hookshot, boots, songs…) first '
-           'and favour locations that need many other items: they come later, the chain to follow is '
-           'longer, and the early locations hold more filler. Medium keeps these major items out of '
-           'the locations that need nothing; hard also out of those that need a single item. '
+           'Medium and hard place the major items first (those many locations depend on, and every '
+           'item the goal needs, such as the Light Arrows) and favour locations that need many other '
+           'items: they come later and the early locations hold more filler. Medium keeps the major '
+           'items out of the locations that need nothing, hard out of those that need two items or '
+           'fewer, whenever the logic allows it. Hard is only slightly deeper than medium. '
            'Not available for Archipelago (its own fill places the items).',
            experimental=('medium', 'hard')),
     Option('chicken_count', 'Quality of life', 'Cuccos to bring back', None, 7,
