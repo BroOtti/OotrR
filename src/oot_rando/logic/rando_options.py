@@ -362,6 +362,17 @@ OPTIONS = [
     Option('big_poe_count', 'Quality of life', 'Big Poes to bring back', None, 10,
            'The collector gives his reward after this many Big Poes. Not validated in game.',
            kind='int', minimum=1, maximum=10, supported_ints=tuple(range(1, 11)), experimental=tuple(range(1, 10))),
+    Option('fill_hardness', 'Items', 'Placement difficulty',
+           (('easy', 'Easy (standard placement)', OK),
+            ('medium', 'Medium (major items deeper)', OK),
+            ('hard', 'Hard (major items much deeper)', OK)), 'easy',
+           'How the progression items are placed. The logic is the same, so every seed stays beatable. '
+           'Medium and hard place the items the world depends on most (hookshot, boots, songs…) first '
+           'and favour locations that need many other items: they come later, the chain to follow is '
+           'longer, and the early locations hold more filler. Medium keeps these major items out of '
+           'the locations that need nothing; hard also out of those that need a single item. '
+           'Not available for Archipelago (its own fill places the items).',
+           experimental=('medium', 'hard')),
     Option('chicken_count', 'Quality of life', 'Cuccos to bring back', None, 7,
            'The cucco lady in Kakariko gives her reward after this many cuccos. Not validated in game.',
            kind='int', minimum=0, maximum=7, supported_ints=tuple(range(1, 8)), experimental=tuple(range(1, 7))),
@@ -375,7 +386,7 @@ OUT_OF_SCOPE = ('Entrance shuffle, Master Quest, multiworld and gossip stone hin
 # Options added after a release, left out of the stored settings at this value: stored settings
 # without the option mean it, and seeds made before the option keep their identity.
 UNRECORDED = {'spiritual_stones': 'all', 'door_of_time_requirement': 'song', 'blue_fire_arrows': False,
-              'fake_item_traps': 'none'}
+              'fake_item_traps': 'none', 'fill_hardness': 'easy'}
 
 
 def recorded(values):
