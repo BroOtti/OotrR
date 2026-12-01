@@ -439,7 +439,9 @@ def verify(nup_path, seed_dir):
             raise ValueError('Unexpected Door of Time ocarina condition in the game data.')
         report['story_fixes'] = report.get('story_fixes', 0) + 1
     if (manifest.get('skips', {}).get('story_fixes') or {}).get('scene_conditions') is not None:
-        if not story_fixes.scene_expressions_applied(out(GAMEDATA)):
+        from oot_rando.logic import rando_options
+        bridge = rando_options.stored_value((manifest.get('settings') or {}).get('full') or {}, 'bridge')
+        if not story_fixes.scene_expressions_applied(out(GAMEDATA), bridge):
             raise ValueError('Unexpected scene conditions in the game data.')
         opened = bool(((manifest.get('settings') or {}).get('full') or {}).get('open_door_of_time'))
         for module, key, fix in story_fixes.scene_module_fixes():

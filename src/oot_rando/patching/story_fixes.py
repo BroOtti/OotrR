@@ -1404,6 +1404,11 @@ BRIDGE_READY = 'RandoGanonBridge_Ready'
 BRIDGE_VANILLA = 'Defeat_Ganon_IsAfter_Ready_Exp'
 BRIDGE_PLAYED = 'HavePlayedEvent.GanonCastle_Adult_Field_Rainbow'
 BRIDGE_MEDALS = ('IsGet.Item_Medal_Shadow', 'IsGet.Item_Medal_Spirit')
+# ``bridge`` option: the rewards (saved ``IsGet.`` flags) that raise the rainbow bridge. ``vanilla`` is
+# the two medallions of the original (plus Zelda's revelation); the others drop the revelation.
+BRIDGE_ALL_MEDALS = tuple('IsGet.Item_Medal_' + name for name in ('Forest', 'Fire', 'Water', 'Shadow', 'Spirit', 'Light'))
+BRIDGE_REWARDS = {'medallions': BRIDGE_ALL_MEDALS,
+                  'dungeons': BRIDGE_ALL_MEDALS + tuple(STONE_FLAG_PREFIX + n for n in STONE_SETS['all'])}
 ALL_SAGE_FLOW = 'Event/EventFlow/AllSage.bfevfl.zs'
 DEFEAT_GANON_STEPS = ('Ready', 'Step01', 'Step02', 'Step03', 'Step04', 'Step05', 'Step06', 'Step07',
                       'Step08', 'Step09')
@@ -1459,40 +1464,55 @@ def door_song_condition_applied(gamedata_raw, requirement='song'):
             == _door_song_program(requirement))
 
 
-def _scene_programs():
+def _bridge_program(bridge):
+    from oot_rando.patching.soul_adapter import murmur3
+    if bridge == 'vanilla':
+        medals = [[0, murmur3(name)] for name in BRIDGE_MEDALS] + [[3]]
+        return [[10, murmur3(BRIDGE_VANILLA)], *medals, [0, murmur3(BRIDGE_PLAYED)], [5], [3], [4]]
+    if bridge not in BRIDGE_REWARDS:
+        raise ValueError('No game adapter for the rainbow bridge requirement: ' + str(bridge))
+    names = BRIDGE_REWARDS[bridge]
+    program = [[0, murmur3(names[0])]]
+    for name in names[1:]:
+        program.extend([[0, murmur3(name)], [3]])
+    return program + [[0, murmur3(BRIDGE_PLAYED)], [5], [3]]
+
+
+def _scene_programs(bridge='vanilla'):
     """{BoolExp name: postfix program}; push Bool 0 / BoolExp 10, AND 3, OR 4, NOT 5."""
     from oot_rando.patching.soul_adapter import murmur3
-    medals = [[0, murmur3(name)] for name in BRIDGE_MEDALS] + [[3]]
     return {
         WATER_GATE_OPEN: [[10, murmur3(WATER_GATE_STEP)], [0, murmur3(CHILDHOOD)], [5], [4]],
-        BRIDGE_READY: [[10, murmur3(BRIDGE_VANILLA)], *medals, [0, murmur3(BRIDGE_PLAYED)], [5], [3], [4]],
+        BRIDGE_READY: _bridge_program(bridge),
     }
 
 
-def scene_expressions(gamedata_raw):
-    """GameData with :data:`WATER_GATE_OPEN` and :data:`BRIDGE_READY`. Returns (bytes, report)."""
+def scene_expressions(gamedata_raw, bridge='vanilla'):
+    """GameData with :data:`WATER_GATE_OPEN` and :data:`BRIDGE_READY` (``bridge`` option). Returns (bytes, report)."""
     from oot_rando.patching.soul_adapter import murmur3
     document = byml_codec.load(gamedata_raw)
     data = document['root']['Data']
+    programs = _scene_programs(bridge)
     known = {int(e['Hash']) for entries in data.values() for e in entries if 'Hash' in e}
     bools = {int(e['Hash']) for e in data['Bool']}
     expressions = {int(e['Hash']) for e in data['BoolExp']}
-    if any(murmur3(name) in known for name in _scene_programs()):
+    if any(murmur3(name) in known for name in programs):
         raise ValueError('Scene conditions already present.')
-    if (any(murmur3(name) not in bools for name in (CHILDHOOD, BRIDGE_PLAYED, *BRIDGE_MEDALS))
+    flags = {CHILDHOOD, BRIDGE_PLAYED, *BRIDGE_MEDALS, *BRIDGE_REWARDS.get(bridge, ())}
+    if (any(murmur3(name) not in bools for name in flags)
             or any(murmur3(name) not in expressions for name in (WATER_GATE_STEP, BRIDGE_VANILLA))):
         raise ValueError('Scene conditions: flag missing from the game data.')
-    for name, program in _scene_programs().items():
+    for name, program in programs.items():
         data['BoolExp'].append({'Hash': byml_codec.U32(murmur3(name)), 'ResetTypeValue': 0, 'SaveFileIndex': -1,
                                 'Values': [[byml_codec.U64(v) for v in step] for step in program]})
-    return byml_codec.dump(document), {'expressions': list(_scene_programs())}
+    return byml_codec.dump(document), {'expressions': list(programs)}
 
 
-def scene_expressions_applied(gamedata_raw):
+def scene_expressions_applied(gamedata_raw, bridge='vanilla'):
     from oot_rando.patching.soul_adapter import murmur3
     entries = {int(e['Hash']): e for e in byml_codec.load(gamedata_raw)['root']['Data']['BoolExp']}
     return all(murmur3(name) in entries and [[int(v) for v in s] for s in entries[murmur3(name)]['Values']] == program
-               for name, program in _scene_programs().items())
+               for name, program in _scene_programs(bridge).items())
 
 
 def edit_ainb_module(raw, check, edit):

@@ -156,9 +156,14 @@ OPTIONS = [
     # ------------------------------------------------------------------- Goal
     Option('bridge', 'Goal', 'Rainbow Bridge',
            (('vanilla', 'Shadow and Spirit medallions (vanilla)', OK), ('open', 'Open', NO_ADAPTER),
-            ('stones', 'Stones', NO_ADAPTER), ('medallions', 'Medallions', NO_ADAPTER),
-            ('dungeons', 'Dungeons', NO_ADAPTER), ('tokens', 'Skulltulas', NO_ADAPTER),
-            ('hearts', 'Hearts', NO_ADAPTER)), 'vanilla'),
+            ('stones', 'Stones', NO_ADAPTER), ('medallions', 'All medallions', OK),
+            ('dungeons', 'All medallions and stones', OK), ('tokens', 'Skulltulas', NO_ADAPTER),
+            ('hearts', 'Hearts', NO_ADAPTER)), 'vanilla',
+           'What raises the bridge to Ganon\'s Castle. Vanilla: the Shadow and Spirit Medallions (Zelda\'s '
+           'revelation no longer needed). All medallions: the six medallions, Light included. All medallions '
+           'and stones: the six medallions and the three Spiritual Stones; Zelda\'s revelation does not raise '
+           'the bridge. The logic requires the same rewards. To be confirmed in game.',
+           experimental=('medallions', 'dungeons')),
     Option('trials', 'Goal', 'Ganon\'s Castle trials', None, 6, kind='int',
            minimum=0, maximum=6, supported_ints=(6,), help='The remake keeps all six trials.'),
     Option('shuffle_ganon_bosskey', 'Goal', 'Ganon\'s Boss Key',
