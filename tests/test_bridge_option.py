@@ -1,3 +1,4 @@
+import _src_path  # noqa: F401  (src on sys.path)
 import unittest
 
 from oot_rando.logic import rando_options
