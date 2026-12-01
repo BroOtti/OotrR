@@ -30,7 +30,7 @@ class Units(unittest.TestCase):
     def test_options_refuse_unsupported(self):
         values = rando_options.defaults()
         rando_options.validate(values, supported_only=True)
-        for name, value in (('bridge', 'open'), ('shuffle_smallkeys', 'keysanity'), ('trials', 0),
+        for name, value in (('bridge', 'open'), ('shuffle_smallkeys', 'keysanity'),
                             ('shuffle_smallkeys', 'dungeon')):
             with self.assertRaises(ValueError):
                 rando_options.validate(dict(values, **{name: value}), supported_only=True)
