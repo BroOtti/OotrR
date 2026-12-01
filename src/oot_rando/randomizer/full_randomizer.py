@@ -8,7 +8,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Callable
 
-from oot_rando.logic.rules import Logic, age_member, vanilla_placements
+from oot_rando.logic.rules import TRIALS, Logic, age_member, vanilla_placements
 from oot_rando.logic import rando_options
 from oot_rando.logic.rando_options import ap_settings  # noqa: F401  (moved to logic, re-exported)
 from oot_rando.game.remake_world import (PROGRESSIVE, BASE_REQUIRED, STATIC_TIER_SOURCES, static_tier_gid, item_actor,
@@ -350,6 +350,9 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
     report = progress or (lambda message: None)
     options = rando_options.validate(options, supported_only=True)
     settings = ap_settings(options, open_forest)
+    trials = required_trials(options, seed_key)
+    if trials != TRIALS:
+        settings['required_trials'] = list(trials)   # absent for the six trials: same logic settings as before
     probe = Logic(data, settings)
     matches, unmatched_ap = match_locations(groups, data, probe, options['chest_matching'])
     for entry in matches.values():
@@ -771,7 +774,8 @@ def plan(data, options, groups, enemies, seed_key, open_forest=True, progress=No
                 'unreachable': sorted(g for g in logic_locations if vname(g) not in collected),
                 'progressive': progressive_plan(forced, c.natives),
                 # Read by verify: the chests left in place get their opening flag too.
-                'matches': c.matches}
+                'matches': c.matches,
+                'required_trials': list(logic.settings.get('required_trials', TRIALS))}
 
     hardness = options.get('fill_hardness', 'easy')
     impact = requires = major = None
@@ -916,6 +920,23 @@ def key_ring_folders(options, seed_key):
         chosen = [f for f in folders if rng.below(2)]
         return chosen or [rng.choice(folders)]
     return []
+
+
+def required_trials(options, seed_key):
+    """Ganon's Castle trials to complete (``ganon_trials``, ``trials``), in :data:`TRIALS` order.
+
+    Skip: none. Set number: ``trials`` of them, drawn from the seed key. Random number: how many
+    (0 to 6) is drawn too. Same draw in the Archipelago generation and in the application.
+    """
+    mode = options.get('ganon_trials', 'set')
+    if mode == 'skip':
+        return ()
+    rng = DetRandom(hashlib.sha256((seed_key + '\0trials-v1').encode()).digest())
+    count = rng.below(len(TRIALS) + 1) if mode == 'random' else options['trials']
+    if count >= len(TRIALS):
+        return TRIALS
+    chosen = set(rng.shuffle(TRIALS)[:count])
+    return tuple(t for t in TRIALS if t in chosen)
 
 
 def covered_by_start_values(item, options):
@@ -1133,6 +1154,8 @@ def _result(data, logic, options, matches, shuffled, placed, natives, sphere_of,
                              souls=len(souls['items']), soul_enemies=len(souls['edits']),
                              soul_doors=len(souls.get('door_edits', []))),
             'options': options,
+            # Ganon's Castle trials left to complete (patching.ganon_trials).
+            'required_trials': list(logic.settings.get('required_trials', TRIALS)),
             'tracking_logic': {
                 'settings': logic.settings,
                 'exits': [[a, b, sorted(items)] for (a, b), items in logic.extra_exit_requirements.items()],

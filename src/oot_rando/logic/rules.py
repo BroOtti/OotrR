@@ -13,7 +13,7 @@ from oot_rando.logic import rando_options
 from oot_rando.logic.world import (REMAKE_EXIT_RULES, REMAKE_LOCATION_REGIONS,  # noqa: F401
                                    REMAKE_LOCATION_RULES, World)
 
-TRIALS = ('Forest', 'Fire', 'Water', 'Shadow', 'Spirit', 'Light')
+from oot_rando.catalog.dungeons import GANON_TRIALS as TRIALS
 STONES = ('Kokiri Emerald', 'Goron Ruby', 'Zora Sapphire')
 MEDALLIONS = ('Forest Medallion', 'Fire Medallion', 'Water Medallion', 'Shadow Medallion',
               'Spirit Medallion', 'Light Medallion')
@@ -85,6 +85,16 @@ def shop_rule(item):
     if item in _SHOP_BOMBCHU:
         parts.append('found_bombchus')
     return ' and '.join(parts) or None
+
+
+TRIAL_LOBBY = 'Ganons Castle Lobby'
+
+
+def medallion_trial(region, target):
+    """Trial entered by the exit ``region -> target`` (``Forest``...), else None."""
+    if region != TRIAL_LOBBY:
+        return None
+    return next((t for t in TRIALS if target == f'Ganons Castle {t} Trial'), None)
 
 
 def escape_name(name):
@@ -184,8 +194,13 @@ class Logic:
         self.data = data
         self.settings = dict(AP_VANILLA_SETTINGS)
         self.settings.update(settings or {})
-        trials = self.settings['trials']
-        self.settings['skipped_trials'] = {name: index >= trials for index, name in enumerate(TRIALS)}
+        required = self.settings.get('required_trials')
+        if required is None:
+            trials = self.settings['trials']
+            required = TRIALS[:trials]
+        elif not set(required) <= set(TRIALS):
+            raise ValueError('Unknown trial: ' + ', '.join(sorted(set(required) - set(TRIALS))))
+        self.settings['skipped_trials'] = {name: name not in required for name in TRIALS}
         self.helpers = {}
         self._cache = {}
         self._compiled = {}
@@ -255,6 +270,10 @@ class Logic:
                     stones = {'all': 'has_all_stones', 'vanilla': 'Goron_Ruby and Zora_Sapphire',
                               'song': 'True'}[self.settings['door_of_time_requirement']]
                     rule = f'open_door_of_time or (can_play(Song_of_Time) and ({stones}))'
+                trial = medallion_trial(name, target)
+                if trial and self.settings.get('medallion_locked_trials'):
+                    # Medallion locked trials: the trial door opens with its medallion only.
+                    rule = f'({rule}) and {trial}_Medallion'
                 requirement = extra_exit_requirements.get((name, target))
                 compiled['exits'].append((target, self.compile(rule, requirement)))
             own = {l: r for l, r in region.get('locations', {}).items()
