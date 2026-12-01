@@ -43,7 +43,7 @@ import json
 from pathlib import Path
 
 DEFAULT_PATH = Path(__file__).with_name('map_pins.json')
-FIELDS = ('x', 'z', 'floor', 'hidden', 'maps', 'icon', 'spot', 'age')   # age: 'child'/'adult' only
+FIELDS = ('x', 'z', 'floor', 'hidden', 'maps', 'icon', 'spot', 'age')   # age: 'child', 'adult' or 'both'
 
 
 class Pins:
@@ -248,6 +248,8 @@ class Pins:
                     continue
                 place = copy.copy(place)
                 place.update({k: fix[k] for k in ('x', 'z', 'floor') if k in fix})
+                if fix.get('age') in ('child', 'adult', 'both'):    # shown at one age, or both
+                    place['age'] = fix['age']
                 kept.append(place)
             row['places'] = kept + extra
             result.append(row)

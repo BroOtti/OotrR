@@ -96,6 +96,11 @@ def escape_name(name):
 AGE_MEMBER_PREFIXES = {'child': 'Child|', 'adult': 'Adult|'}
 
 
+# A virtual location member ``Region|<region>``: counts once that region is reached (by the
+# member's age, if it has one). For sources one only has to get to: the remake's trees.
+REGION_MEMBER = 'Region|'
+
+
 def age_member(age, location):
     return AGE_MEMBER_PREFIXES[age] + location
 
@@ -587,6 +592,9 @@ class Logic:
         if location.startswith('Souls|'):
             return all(state.counts.get(item, 0) >= 1 for item in location.split('|')[1:])
         only, location = split_age_member(location)
+        if location.startswith(REGION_MEMBER):         # being in a region is enough (trees)
+            region = location[len(REGION_MEMBER):]
+            return any(region in state.reached[age] for age in ((only,) if only else ('child', 'adult')))
         for region_name, rule in self.location_rules.get(location, ()):
             for age in (only,) if only else ('child', 'adult'):
                 if region_name in state.reached[age] and rule(state, state.counts, age):

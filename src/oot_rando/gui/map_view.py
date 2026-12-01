@@ -5,7 +5,7 @@ this module only draws it and turns clicks into tracker actions:
 
 * hover: name and status of the check(s) under the pointer, and the item noted there;
 * click: tick / untick a check by hand (a marker of several checks opens a menu);
-* right-click: note the item seen at a check (an "inspectable" shop item…), or clear the note;
+* the card's note button: write a note for a check (an item seen there…), or clear it;
 * drag: move the map; wheel: zoom where the pointer is; Fit: show the whole area again.
 
 Pin editor (for the team, started with ``OOTRR_MAP_EDITOR=1``): an "Edit pins" switch shows every
@@ -22,9 +22,10 @@ whose map cannot be read keeps a plain grid at true relative positions (top-down
 import os
 import tkinter as tk
 from pathlib import Path
-from tkinter import simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from oot_rando.gui import theme
+from oot_rando.tracker import custom_maps as cm
 from oot_rando.tracker import map_images as mi
 from oot_rando.tracker import map_model as mm
 from oot_rando.tracker import map_pins
@@ -45,8 +46,11 @@ class MapView:
         self.rows, self.states, self.notes = [], {}, {}
         self.maps, self.current, self.views = [], None, {}
         self.found, self.hover, self.drag = [], None, None
+        self.pinned_ids = set()
         self.show_filler = tk.BooleanVar(value=False)
         self.map_images, self.photo, self.photo_key, self.framed = None, None, None, set()
+        self.custom_maps, self.placeholder_specs, self.placeholder_cache = None, None, {}
+        self.lining = None               # pin editor: lining a map pack picture up (see line_up)
         self.waiting = False             # a redraw is planned for a map being extracted
         self.floor, self.floor_var = {}, tk.StringVar()      # dungeon -> floor shown
         self.floor_names, self.floor_key, self.floor_cache = [], None, (None, None)
@@ -81,13 +85,13 @@ class MapView:
         colors = self.app.colors
         bar = ttk.Frame(self.frame)
         bar.pack(fill='x', pady=(0, 8))
-        ttk.Label(bar, text='Area', style='Small.TLabel').pack(side='left', padx=(0, 6))
         self.picker = ttk.Combobox(bar, state='readonly', width=34)
         # Not shown: the World Map banners and the "World Map" button lead to every area now.
         self.picker.bind('<<ComboboxSelected>>', lambda event: self.select(self.picker.current()))
         # Child | Adult: off is child, on is adult (whose checks are shown).
-        ttk.Label(bar, text='Child', style='Small.TLabel').pack(side='left', padx=(14, 4))
-        ttk.Checkbutton(bar, variable=self.adult, command=self.toggle_age).pack(side='left')
+        ttk.Label(bar, text='Child', style='Small.TLabel').pack(side='left', padx=(0, 4))
+        # No keyboard focus: with no text of its own, its focus ring was a thin striped line by "Adult".
+        ttk.Checkbutton(bar, variable=self.adult, command=self.toggle_age, takefocus=False).pack(side='left')
         ttk.Label(bar, text='Adult', style='Small.TLabel').pack(side='left', padx=(0, 0))
         ttk.Label(bar, textvariable=self.game_age, style='Small.TLabel').pack(side='left', padx=(8, 0))
         ttk.Checkbutton(bar, text='Auto Track Age', variable=self.auto_age,
@@ -103,6 +107,8 @@ class MapView:
                             command=self.draw).pack(side='left', padx=(14, 0))
         for text, command in (('Fit', self.fit), ('−', lambda: self.zoom(1 / 1.4)), ('+', lambda: self.zoom(1.4))):
             ttk.Button(bar, text=text, width=3 if text != 'Fit' else 5, command=command).pack(side='right', padx=(4, 0))
+        self.pack_button = ttk.Button(bar, text='Map pack', command=self.pack_menu)
+        self.pack_button.pack(side='right', padx=(4, 8))
 
         self.legend = None               # the colours speak for themselves: no key above the map
 
@@ -122,13 +128,16 @@ class MapView:
         self.pinned_canvas.bind('<Motion>', self.on_pinned_motion)
         for event in theme.WHEEL_EVENTS:
             self.pinned_canvas.bind(event, self.on_pinned_wheel)
-        ttk.Label(side, text='Not on the map', style='Small.TLabel').pack(anchor='w')
+        side_label = ttk.Label(side, text='Not on the map', style='Small.TLabel')
+        if self.editor:                       # the team's pin editor only: players never see it
+            side_label.pack(anchor='w')
         self.side = ttk.Treeview(side, columns=('state',), show='tree', selectmode='browse')
         self.side.column('#0', width=170, stretch=True)
         self.side.column('state', width=70, stretch=False)
         for status, colour in mm.COLOURS.items():
             self.side.tag_configure(status, foreground=colour)
-        self.side.pack(fill='both', expand=True)
+        if self.editor:
+            self.side.pack(fill='both', expand=True)
         self.side.bind('<Double-1>', self.toggle_side)
         for button in ('<Button-3>', '<Button-2>'):
             self.side.bind(button, self.on_side_menu)
@@ -227,12 +236,13 @@ class MapView:
 
     def shown(self):
         """The rows with the team's pin corrections applied (cached until either changes)."""
-        key = (id(self.rows), self.pins.version, self.age.get())
+        key = (id(self.rows), self.pins.version, self.age.get(), self.custom().version)
         if self.pinned[0] != key:
             # Each check on its own area's map: boss rewards by their heart, Lake Hylia off Hyrule
             # Field's layouts, a check in two areas' layouts on its own one.
+            keep = [area for area, _, _ in mm.MERGED_AREAS if self.has_picture(area)]
             placed = mm.merged_areas(mm.named_zones(mm.own_places(mm.sub_area_places(mm.boss_places(
-                mm.shared_places(self.rows))))))
+                mm.shared_places(mm.fixed_ages(self.rows)))))), keep)
             rows, self.into = mm.one_age(placed)         # one map per area: young and adult together
             if self.pins.rename_maps(self.into):         # links and placed checks move to that map
                 self.save_pins()
@@ -305,16 +315,223 @@ class MapView:
             if world is not None and self.age.get() == 'adult':   # Ganondorf's smoke over the castle
                 world = images.adult_world() or world
             return world, mi.WORLD_CALIBRATION
+        custom = self.custom()
+        floor = self.floor.get(self.current)
         calibration = images.calibration(self.current)
+        if custom.has(self.current):                     # a map pack's picture comes first
+            picture = custom.image(self.current, floor)
+            if picture is not None and custom.overlay(self.current) and calibration:
+                base = images.image(self.current, floor=floor)
+                if base is None:                         # the game's map is still being read
+                    return None, calibration
+                key = (self.current, floor, id(base), id(picture), custom.version)
+                if getattr(self, 'overlaid', (None,))[0] != key:
+                    self.overlaid = (key, cm.laid_over(base, calibration, picture, custom.calibration(self.current)))
+                return self.overlaid[1], calibration
+            if picture is not None:
+                return picture, custom.calibration(self.current)
         if not calibration:
+            return self.placeholder(self.current, floor)  # our own sketch, or (None, None): grid
+        base = images.image(self.current, floor=self.floor.get(self.current))
+        sketch, sketch_calibration = self.placeholder(self.current, floor, overlay=True)
+        if base is not None and sketch is not None:     # our paths over the game's trees or sand
+            key = (self.current, floor, id(base), id(sketch), 'sketch')
+            if getattr(self, 'overlaid', (None,))[0] != key:
+                self.overlaid = (key, cm.laid_over(base, calibration, sketch, sketch_calibration))
+            return self.overlaid[1], calibration
+        return base, calibration
+
+    # ---- map pack and placeholders ---------------------------------------------------------
+    def custom(self):
+        """The player's map pack (tracker data, outside the repo)."""
+        if self.custom_maps is None:
+            from oot_rando.paths import state_dir
+            self.custom_maps = cm.CustomMaps(state_dir() / 'map_pack')
+        return self.custom_maps
+
+    def placeholder(self, map_name, floor=None, overlay=False):
+        """(image, calibration) of our own sketch of a map the game has none of, or (None, None).
+        ``overlay``: the sketch of paths drawn over a game map (Lost Woods, Mirage Desert)."""
+        if self.placeholder_specs is None:
+            self.placeholder_specs = cm.load_placeholders()
+        spec = self.placeholder_specs.get(map_name)
+        if not spec and overlay:                         # the adult map shares the child's paths
+            spec = self.placeholder_specs.get(mm.AGE.sub('_Child', map_name))
+        if not spec or bool(spec.get('overlay')) != overlay:
             return None, None
-        return images.image(self.current, floor=self.floor.get(self.current)), calibration
+        key = (map_name, floor if spec.get('floors') else None)
+        if key not in self.placeholder_cache:
+            try:
+                self.placeholder_cache[key] = cm.placeholder(spec, floor=key[1])
+            except Exception:                            # noqa: BLE001 - no PIL…: the grid
+                self.placeholder_cache[key] = (None, None)
+        return self.placeholder_cache[key]
+
+    def levels(self, map_name=None):
+        """The floors of a map pack picture or of a sketch ([{'name', 'min_y', 'max_y'}]), or []."""
+        map_name = map_name or self.current
+        if not map_name:
+            return []
+        if self.custom().has(map_name):
+            return self.custom().levels(map_name)
+        if self.images().calibration(map_name):
+            return []
+        if self.placeholder_specs is None:
+            self.placeholder_specs = cm.load_placeholders()
+        return cm.placeholder_levels(self.placeholder_specs.get(map_name) or {})
+
+    def floor_list(self, map_name=None):
+        """Floor names of the map shown (pack, sketch or the game's), bottom first; [] for one level."""
+        map_name = map_name or self.current
+        levels = self.levels(map_name)
+        if levels:
+            return [l['name'] for l in levels]
+        if self.custom().has(map_name or ''):
+            return []
+        return self.images().floors(map_name)
+
+    def has_picture(self, area):
+        if self.placeholder_specs is None:
+            self.placeholder_specs = cm.load_placeholders()
+        return self.custom().has(area) or area in self.placeholder_specs
+
+    def pack_menu(self):
+        """The "Map pack" button: import a pack (pictures of maps the game has none of), or remove it."""
+        menu = tk.Menu(self.canvas, tearoff=False)
+        menu.add_command(label='Import map pack…', command=self.import_pack)
+        custom = self.custom()
+        label = f'Remove map pack ({len(custom.maps)} maps)' if custom.maps else 'Remove map pack'
+        menu.add_command(label=label, command=self.remove_pack, state='normal' if custom.maps else 'disabled')
+        if self.editor:
+            menu.add_separator()
+            menu.add_command(label='Export map pack…', command=self.export_pack,
+                             state='normal' if custom.maps else 'disabled')
+        x, y = self.pack_button.winfo_rootx(), self.pack_button.winfo_rooty() + self.pack_button.winfo_height()
+        menu.tk_popup(x, y)
+
+    def pack_changed(self):
+        self.photo_key = None
+        self.views.pop(self.current, None)
+        self.framed.discard(self.current)
+        self.reload()
+
+    def import_pack(self):
+        source = filedialog.askopenfilename(parent=self.canvas, title='Import map pack',
+                                            filetypes=[('Map pack', '*.zip'), ('All files', '*.*')])
+        if not source:
+            return
+        try:
+            count = self.custom().import_pack(source)
+        except (cm.PackError, OSError) as error:
+            messagebox.showerror('Map pack', str(error), parent=self.canvas)
+            return
+        self.app.status.set(f'Map pack imported: {count} maps.')
+        self.pack_changed()
+
+    def remove_pack(self):
+        if messagebox.askyesno('Map pack', 'Remove the map pack? Its maps go back to the sketches '
+                               '(you can import it again).', parent=self.canvas):
+            self.custom().clear()
+            self.app.status.set('Map pack removed.')
+            self.pack_changed()
+
+    def export_pack(self):
+        target = filedialog.asksaveasfilename(parent=self.canvas, title='Export map pack',
+                                              defaultextension='.zip', initialfile='OotrR map pack.zip',
+                                              filetypes=[('Map pack', '*.zip')])
+        if not target:
+            return
+        try:
+            self.custom().export_pack(target)
+        except (cm.PackError, OSError) as error:
+            messagebox.showerror('Map pack', str(error), parent=self.canvas)
+            return
+        self.app.status.set(f'Map pack saved: {target}')
+
+    def set_picture(self):
+        """Pin editor: use a picture (a screenshot…) for this map, framed around its checks, then
+        line it up."""
+        source = filedialog.askopenfilename(parent=self.canvas, title=f'Picture for {self.label_of(self.current)}',
+                                            filetypes=[('Pictures', '*.png *.jpg *.jpeg *.webp')])
+        if not source:
+            return
+        try:
+            from PIL import Image
+            with Image.open(source) as opened:
+                size = opened.size
+            points = [(m.x, m.z) for m in self.found]
+            self.custom().set_picture(self.current, source, cm.framing(points, size))
+        except Exception as error:                       # noqa: BLE001
+            messagebox.showerror('Map pack', f'This picture cannot be used: {error}', parent=self.canvas)
+            return
+        self.pack_changed()
+        self.line_up()
+
+    def remove_picture(self):
+        self.custom().remove(self.current)
+        self.lining = None
+        self.pack_changed()
+
+    def line_up(self):
+        """Pin editor: line the pack's picture up with the checks, by two pairs of clicks: a spot
+        on the picture where a check is drawn, then that check's square."""
+        self.lining = {'map': self.current, 'pairs': [], 'pending': None}
+        self.app.status.set('Line up 1/2: click where a check is drawn on the picture.')
+        self.draw()
+
+    def lining_click(self, event):
+        """A click while lining up (True: the click was used)."""
+        lining = self.lining
+        if not lining or lining['map'] != self.current or not self.custom().has(self.current):
+            self.lining = None
+            return False
+        picture = self.custom().image(self.current)
+        calibration = self.custom().calibration(self.current)
+        step = len(lining['pairs']) + 1
+        if lining['pending'] is None:
+            x, z = self.view().to_world(event.x, event.y)
+            lining['pending'] = cm.picture_point(calibration, picture.size, x, z)
+            self.app.status.set(f'Line up {step}/2: now click that check\'s square.')
+            return True
+        marker = self.marker_at(event)
+        if marker is None:
+            self.app.status.set(f'Line up {step}/2: click the square of the check you picked on the picture.')
+            return True
+        lining['pairs'].append((lining['pending'], (marker.x, marker.z)))
+        lining['pending'] = None
+        if len(lining['pairs']) < 2:
+            self.app.status.set('Line up 2/2: click where another check, far from the first, is drawn on the picture.')
+            return True
+        try:
+            self.custom().set_calibration(self.current, cm.lined_up(picture.size, lining['pairs']))
+            self.app.status.set('Lined up. Not quite right? Line it up again with points further apart.')
+        except cm.PackError as error:
+            self.app.status.set(str(error))
+        self.lining = None
+        self.pack_changed()
+        return True
 
     def floors(self):
         """For a dungeon: (floor_of(check), floor shown, whether the floor shapes are there yet);
         (None, None, True) for an overworld map."""
         images = self.images()
-        names = images.floors(self.current)
+        levels = self.levels()
+        if levels:                                       # a pack's or a sketch's floors: by height
+            names = [l['name'] for l in levels]
+
+            def floor_of(check):
+                if check.floor in names:
+                    return check.floor
+                return cm.level_of(levels, check.y)
+            totals = mm.floor_counts(mm.map_checks(self.shown(), self.current, self.show_filler.get()), floor_of)
+            floor = self.floor.get(self.current)
+            if floor not in names:
+                floor = '1F' if '1F' in names else names[0]
+                self.floor[self.current] = floor
+            self.set_floor_buttons(names, totals)
+            self.floor_var.set(floor)
+            return floor_of, floor, True
+        names = images.floors(self.current) if not self.custom().has(self.current) else []
         if not names:
             self.set_floor_buttons([], {})
             return None, None, True
@@ -401,6 +618,7 @@ class MapView:
                                font=self.app.fonts.small)
         self.draw_links(view, floor)
         self.draw_spots(view)
+        self.pinned_ids = {i for entry in self.pinned_entries() for i in entry.get('ids', ())}
         for marker in mm.draw_order(self.found):
             self.draw_marker(marker, view)
         self.draw_floor_column(view, floor)
@@ -419,7 +637,7 @@ class MapView:
         except ImportError:
             return False
         key = (self.current, self.floor.get(self.current), round(view.zoom, 4), round(view.pan_x), round(view.pan_y),
-               view.width, view.height, id(image))
+               view.width, view.height, id(image), tuple(sorted((calibration or {}).items()))[:3])
         if key != self.photo_key:
             left, top = view.to_world(0, 0)
             right, bottom = view.to_world(view.width, view.height)
@@ -501,7 +719,16 @@ class MapView:
         images = self.images()
         fill, outline = images.ui_image('MapLocationNameBgFill_00'), images.ui_image('MapLocationNameBgOutline_00')
         adult = self.age.get() == 'adult'
-        for banner in images.world_banners():
+        banners = list(images.world_banners())
+        for extra in mi.EXTRA_BANNERS:
+            beside = next((b for b in banners if b['area'] == extra['beside']), None)
+            if beside is not None:
+                banners.append(dict(beside, area=extra['area'], name=extra['name'], adult_area=None,
+                                    adult_name=None, x=beside['x'] + extra['dx'], z=beside['z'] + extra['dz'],
+                                    age=extra.get('age'), green=extra.get('green'), dungeon=False))
+        for banner in banners:
+            if banner.get('age') and banner['age'] != self.age.get():
+                continue
             if adult and banner.get('adult_area'):           # Hyrule Castle -> Ganondorf's Castle
                 banner = dict(banner, area=banner['adult_area'], name=banner.get('adult_name') or banner['name'])
             x0, y0 = view.to_screen(banner['x'] - banner['width'] / 2, banner['z'] - banner['height'] / 2)
@@ -512,15 +739,17 @@ class MapView:
                 continue
             cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
             size = max(7, min(int(height * 0.34), 40))
-            text = self.canvas.create_text(cx, cy - height * mi.BANNER_TEXT_RISE, text=banner['name'],
-                                           fill=mi.BANNER_TEXT, font=(self.banner_family(), -size, 'bold'))
+            green = bool(banner.get('green') or banner.get('dungeon'))   # dungeons: the green ribbon
+            text = self.canvas.create_text(cx, cy - height * mi.BANNER_TEXT_RISE, text=mm.shown_region(banner['name']),
+                                           fill=mi.BANNER_GREEN_TEXT if green else mi.BANNER_TEXT, font=(self.banner_family(), -size, 'bold'))
             bbox = self.canvas.bbox(text)
             if bbox:                                     # the banner fits its name, as in the game
                 width = min(width, int(bbox[2] - bbox[0] + height * 1.9))   # room for the curled ends
                 x0, x1 = cx - width / 2, cx + width / 2
             art = None
             if fill is not None and outline is not None:
-                art = self.ui_photo(('banner', width, height), lambda: mi.banner_art(fill, outline, (width, height)))
+                art = self.ui_photo(('banner', width, height, green), lambda: mi.banner_art(
+                    fill, outline, (width, height), mi.BANNER_GREEN if green else None))
             if art is not None:
                 back = self.canvas.create_image(x0, y0, anchor='nw', image=art)
             else:
@@ -528,7 +757,11 @@ class MapView:
                                                     outline='#342816', width=2)
             self.canvas.tag_lower(back, text)
             target = self.area_map(banner['area'])
-            status = mm.map_status(self.shown(), self.states, target, self.show_filler.get()) if target else None
+            if target is None:                           # merged into another area (no picture)
+                into = next((b for a, b, _ in mm.MERGED_AREAS if a == banner['area']), None)
+                target = into and self.area_map(into)
+            status = (mm.map_status(self.shown(), self.states, target, self.show_filler.get())
+                      or 'cleared') if target else None      # grey: nothing there at this age
             if status:
                 draw_square(self.canvas, x1 - height * 0.2, y0 + height * 0.3, SQUARE, status, self.icons.get())
             box = (x0 + width * 0.06, y0 + height * 0.18, x1 - width * 0.06, y1 - height * 0.18)
@@ -536,31 +769,43 @@ class MapView:
 
     WORLD_BUTTON_HEIGHT = 46
 
-    def draw_world_button(self):
-        """A "World Map" banner fixed in the top left of every map but the world map: a click
-        goes back to the world map."""
-        self.world_button_box = None
-        if self.current == WORLD or not any(name == WORLD for name, _, _ in self.maps):
-            return
+    def fixed_banner(self, label, x, y, anchor='nw'):
+        """A name ribbon fixed on screen (pan and zoom leave it in place); its click box."""
         images = self.images()
         fill, outline = images.ui_image('MapLocationNameBgFill_00'), images.ui_image('MapLocationNameBgOutline_00')
         height = self.WORLD_BUTTON_HEIGHT
-        x0, y0 = 10, 8
-        text = self.canvas.create_text(0, 0, text='World Map', fill=mi.BANNER_TEXT, anchor='center',
+        text = self.canvas.create_text(0, 0, text=label, fill=mi.BANNER_TEXT, anchor='center',
                                        font=(self.banner_family(), -int(height * 0.36), 'bold'))
         bbox = self.canvas.bbox(text)
-        width = int((bbox[2] - bbox[0]) if bbox else height * 2.6) + int(height * 1.9)
-        self.canvas.coords(text, x0 + width / 2, y0 + height / 2 - height * mi.BANNER_TEXT_RISE)
+        width = int((bbox[2] - bbox[0]) if bbox else height * 0.2 * len(label)) + int(height * 1.9)
+        x0 = x - width / 2 if anchor == 'n' else x
+        self.canvas.coords(text, x0 + width / 2, y + height / 2 - height * mi.BANNER_TEXT_RISE)
         art = None
         if fill is not None and outline is not None:
             art = self.ui_photo(('banner', width, height), lambda: mi.banner_art(fill, outline, (width, height)))
         if art is not None:
-            back = self.canvas.create_image(x0, y0, anchor='nw', image=art)
+            back = self.canvas.create_image(x0, y, anchor='nw', image=art)
         else:
-            back = self.canvas.create_rectangle(x0, y0 + height * 0.18, x0 + width, y0 + height * 0.82,
+            back = self.canvas.create_rectangle(x0, y + height * 0.18, x0 + width, y + height * 0.82,
                                                 fill='#d6c474', outline='#342816', width=2)
         self.canvas.tag_lower(back, text)
-        self.world_button_box = (x0 + width * 0.06, y0 + height * 0.15, x0 + width * 0.94, y0 + height * 0.85)
+        return (x0 + width * 0.06, y + height * 0.15, x0 + width * 0.94, y + height * 0.85)
+
+    def draw_world_button(self):
+        """On every map but the world map: a "World Map" banner fixed in the top left (a click goes
+        back to the world map) and the area's name fixed in the top middle (a click fits the map)."""
+        self.world_button_box = self.title_box = None
+        if self.current == WORLD or not any(name == WORLD for name, _, _ in self.maps):
+            return
+        self.world_button_box = self.fixed_banner('World Map', 10, 8)
+        label = next((label for name, label, _ in self.maps if name == self.current), None)
+        if label:
+            width = int(self.canvas.winfo_width() or 0)
+            self.title_box = self.fixed_banner(label, max(width, 1) / 2, 8, anchor='n')
+
+    def on_title(self, event):
+        box = getattr(self, 'title_box', None)
+        return bool(box and box[0] <= event.x <= box[2] and box[1] <= event.y <= box[3])
 
     def on_world_button(self, event):
         box = getattr(self, 'world_button_box', None)
@@ -609,8 +854,8 @@ class MapView:
                 if shadow:
                     self.canvas.create_image(box[0] + 16, (box[1] + box[3]) / 2 + 1, image=shadow)
                 self.canvas.create_image(box[0] + 15, (box[1] + box[3]) / 2, image=arrow)
-            status = mm.map_status(self.shown(), self.states, self.for_age(link['to']), self.show_filler.get())
-            if status:                      # how much is left to get there, pinned to the button's end
+            status = mm.map_status(self.shown(), self.states, self.for_age(link['to']), self.show_filler.get()) or 'cleared'
+            if status:                      # grey: nothing there at this age                      # how much is left to get there, pinned to the button's end
                 draw_square(self.canvas, box[2], box[1], SQUARE, status, self.icons.get())
             self.link_boxes.append((index, box, link))
 
@@ -751,10 +996,17 @@ class MapView:
         if len(marker.checks) > 1 and not marker.name:     # a named group shows no count
             self.canvas.create_text(x + size / 2 + 1, y - size / 2 - 1, anchor='sw', text=str(len(marker.checks)),
                                     fill='#ffffff', font=self.app.fonts.small)
-        if marker.notes:
-            text = ', '.join(dict.fromkeys(marker.notes.values()))
-            self.canvas.create_text(x, y + size / 2 + 2, anchor='n', text=text, fill='#9cc3ff',
-                                    font=self.app.fonts.small)
+        if any(c.id in self.pinned_ids for c in marker.checks):   # pinned: a push pin on its corner
+            photo = self.ui_photo(('map_pin', 15), lambda: map_pin(15))
+            if photo is not None:
+                self.canvas.create_image(x + size / 2 + 1, y - size / 2 - 1, image=photo)
+        written = ([self.group_note(marker)] if len(marker.checks) > 1 else []) + list(marker.notes.values())
+        written = [w for w in dict.fromkeys(written) if w]
+        if written:
+            text = ', '.join(written)
+            small = self.app.fonts.small
+            self.canvas.create_text(x, y + size / 2 + 2, anchor='n', text=text, fill='#000000',
+                                    font=(small[0], small[1], 'bold'))
 
     # ---- spots: game places still to name (pin editor) ----------------------------------------
     def open_spots(self):
@@ -817,7 +1069,7 @@ class MapView:
         menu.tk_popup(event.x_root, event.y_root)
 
     def name_spot(self, spot, name):
-        floor = self.floor.get(self.current) if self.images().floors(self.current) else None
+        floor = self.floor.get(self.current) if self.floor_list() else None
         self.pins.set(spot['area'], name, maps=[self.current], x=spot['x'], z=spot['z'], floor=floor, spot=spot['id'])
         self.save_pins()
         self.reload()
@@ -837,13 +1089,24 @@ class MapView:
         hovered = next((c for c in marker.checks if c.id == self.card_tile), None)
         if hovered is None and len(marker.checks) == 1:
             hovered = marker.checks[0]
-        footer = ''                            # the colours tell the status: only names and notes here
+        lines = []                             # the colours tell the status: only names and notes here
+        group_note = self.group_note(marker)
+        if group_note:
+            lines.append(f'Note: {group_note}')
         if hovered is not None:
             parts = [mm.shown_name(hovered.name)] if len(marker.checks) > 1 else []
             if marker.notes.get(hovered.id):
-                parts.append(f'seen: {marker.notes[hovered.id]}')
-            footer = ' · '.join(parts)
-        height = pad + (ty1 - ty0) + 11 + CARD_TILE + (20 if footer else pad)
+                parts.append(f'Note: {marker.notes[hovered.id]}')
+            if parts:
+                lines.append(' · '.join(parts))
+        footer = '\n'.join(lines)
+        footer_item, footer_height = None, 0
+        if footer:                             # measured as wrapped, so the card grows downward for it
+            footer_item = canvas.create_text(0, 0, anchor='nw', text=footer, fill='#000000',
+                                             font=(fonts.small[0], fonts.small[1], 'bold'), width=width - 2 * pad)
+            fx0, fy0, fx1, fy1 = canvas.bbox(footer_item) or (0, 0, 0, 16 * len(lines))
+            footer_height = fy1 - fy0
+        height = pad + (ty1 - ty0) + 11 + CARD_TILE + (6 + footer_height + 6 if footer else pad)
         left = x + TILE / 2 + 1
         if left + width > view.width - 4:                        # keep it on screen
             left = x - TILE / 2 - 1 - width
@@ -854,7 +1117,8 @@ class MapView:
         canvas.coords(title, left + pad, top + pad - 2)
         boxes = []
         pinned = self.is_pinned(marker)
-        for index, (kind, action, on) in enumerate((('pencil', 'note', bool(marker.notes)), ('pin', 'pin', pinned))):
+        noted = bool(marker.notes) or bool(group_note)
+        for index, (kind, action, on) in enumerate((('pencil', 'note', noted), ('pin', 'pin', pinned))):
             bx1 = left + width - pad - index * (button + gap)
             box = (bx1 - button, top + pad - 4, bx1, top + pad - 4 + button)
             colour = '#f2c94c' if on else colors['text']
@@ -880,9 +1144,9 @@ class MapView:
         if not marker.checks:
             canvas.create_text(left + pad, row_y, anchor='w', text='Empty group: drag checks onto it',
                                fill=colors['muted'] if 'muted' in colors else colors['text'], font=fonts.small)
-        if footer:
-            canvas.create_text(left + pad, top + height - 6, anchor='sw', text=footer, fill=colors['text'],
-                               font=fonts.small, width=width - 2 * pad)
+        if footer_item is not None:            # below the icons, never over them
+            canvas.coords(footer_item, left + pad, row_y + CARD_TILE / 2 + 6)
+            canvas.tag_lower(back, footer_item)
         # The card touches its marker, so the pointer can move from one to the other.
         self.card = {'box': (min(left, x - TILE / 2), top, max(left + width, x + TILE / 2), top + height),
                      'marker': marker, 'buttons': boxes, 'tiles': tile_boxes}
@@ -904,15 +1168,45 @@ class MapView:
         return 'card', None
 
     def card_note(self, marker, event=None):
+        """The card's note button: a check's note, or one note for the whole group."""
         if len(marker.checks) == 1:
             self.ask_note(marker.checks[0])
             return
-        menu = tk.Menu(self.canvas, tearoff=False)
-        for check in marker.checks:
-            menu.add_command(label=mm.shown_name(check.name) + (f'  [{marker.notes[check.id]}]' if marker.notes.get(check.id) else ''),
-                             command=lambda c=check: self.ask_note(c))
-        x, y = (event.x_root, event.y_root) if event is not None else self.canvas.winfo_pointerxy()
-        menu.tk_popup(x, y)
+        text = simpledialog.askstring(marker.title(), 'Note:', initialvalue=self.group_note(marker) or '',
+                                      parent=self.canvas)
+        if text is not None:
+            self.set_group_note([c.id for c in marker.checks], text)
+
+    # Group notes: one note for checks standing together, kept per seed like the pinned column.
+    @staticmethod
+    def group_key(ids):
+        return ','.join(sorted(ids))
+
+    def group_notes(self):
+        state = getattr(self.app, 'app_state', {}) or {}
+        return dict((state.get('map_group_notes') or {}).get(self.seed_key(), {}))
+
+    def group_note(self, marker_or_ids):
+        ids = [c.id for c in marker_or_ids.checks] if hasattr(marker_or_ids, 'checks') else list(marker_or_ids)
+        return self.group_notes().get(self.group_key(ids), '') if len(ids) > 1 else ''
+
+    def set_group_note(self, ids, text):
+        if not self.seed_key() or not hasattr(self.app, 'write_app_state'):
+            self.app.status.set('Notes are kept per seed: load a seed in the tracker first.')
+            return
+        notes = self.group_notes()
+        text = text.strip()
+        if text:
+            notes[self.group_key(ids)] = text
+        else:
+            notes.pop(self.group_key(ids), None)
+        every = dict((getattr(self.app, 'app_state', {}) or {}).get('map_group_notes') or {})
+        if notes:
+            every[self.seed_key()] = notes
+        else:
+            every.pop(self.seed_key(), None)
+        self.app.write_app_state(map_group_notes=every)
+        self.draw()
 
     # ---- pinned column -------------------------------------------------------------------
     def seed_key(self):
@@ -988,7 +1282,21 @@ class MapView:
             if not rows:
                 canvas.create_text(10, y, anchor='nw', text='Not in this seed', fill=colors['text'], font=fonts.small)
             lines = max(1, (len(rows) + per_row - 1) // per_row)
-            y += lines * (CARD_TILE + gap) + 10
+            y += lines * (CARD_TILE + gap) + 2
+            group_note = self.group_note(entry['ids'])
+            if group_note:                               # the group's own note
+                item = canvas.create_text(10, y, anchor='nw', text=f'Note: {group_note}', fill='#000000',
+                                          width=width - 20, font=(fonts.small[0], fonts.small[1], 'bold'))
+                y = canvas.bbox(item)[3] + 3
+            for row in rows:                             # the notes of the pinned checks
+                note = self.notes.get(row['id'])
+                if not note:
+                    continue
+                text = f'Note: {note}' if len(rows) == 1 else f'{mm.shown_name(row.get("name", ""))} · Note: {note}'
+                item = canvas.create_text(10, y, anchor='nw', text=text, fill='#000000', width=width - 20,
+                                          font=(fonts.small[0], fonts.small[1], 'bold'))
+                y = canvas.bbox(item)[3] + 3
+            y += 8
             canvas.create_line(8, y - 5, width - 8, y - 5, fill=colors['line'])
         canvas.configure(scrollregion=(0, 0, width, y))
 
@@ -1093,7 +1401,7 @@ class MapView:
             marker = self.marker_at(event)
             self.set_hover(marker)
             button = (marker is not None or self.floor_at(event) is not None or self.link_at(event) is not None
-                      or self.on_world_button(event)
+                      or self.on_world_button(event) or self.on_title(event)
                       or (not self.editing.get() and (self.banner_at(event) or (None, None))[1] is not None))
             if self.placing is None:                   # placing a listed check keeps its own cursor
                 self.canvas.configure(cursor='hand2' if button else 'crosshair')
@@ -1101,6 +1409,9 @@ class MapView:
     def on_press(self, event):
         self.drag = (event.x, event.y, False)
         self.link_drag = self.group_drag = None
+        if self.lining and self.editing.get() and self.lining_click(event):
+            self.drag = None
+            return
         inside = self.card_at(event)
         if inside is not None and not (self.editing.get() and inside[0] == 'card'):
             self.drag = None
@@ -1120,6 +1431,10 @@ class MapView:
         if self.on_world_button(event):                          # the "World Map" banner
             self.drag = None
             self.select([name for name, _, _ in self.maps].index(WORLD))
+            return
+        if self.on_title(event):                                 # the area's name: fit the map
+            self.drag = None
+            self.fit()
             return
         banner = None if self.editing.get() else self.banner_at(event)
         if banner is not None and banner[1] is not None:         # a world map name: open the area
@@ -1281,7 +1596,7 @@ class MapView:
         added = bool(fix.get('maps'))                     # placed by hand: no game position to go back to
         menu.add_command(label='Take off the map (back to the list)' if added else 'Reset to the game position',
                          state='normal' if fix else 'disabled', command=lambda: self.change_pin(check, reset=True))
-        floors = self.images().floors(self.current)
+        floors = self.floor_list()
         if floors:
             sub = tk.Menu(menu, tearoff=False)
             for name in reversed(floors):
@@ -1293,13 +1608,18 @@ class MapView:
             menu.add_command(label='Hide from the map (list it beside the map)',
                              command=lambda: self.change_pin(check, hidden=True))
         menu.add_cascade(label='Icon', menu=self.icon_menu(menu, check))
-        if fix.get('maps'):                       # placed by hand: which age switch position shows it
-            ages = tk.Menu(menu, tearoff=False)
+        ages = tk.Menu(menu, tearoff=False)              # which age switch position shows the check
+        choices = (('both', 'Both maps'), ('child', 'Child map only'), ('adult', 'Adult map only'))
+        if fix.get('maps'):                               # placed by hand: both unless set
             now = fix.get('age') or 'both'
-            for age, label in (('both', 'Both ages'), ('child', 'Child map only'), ('adult', 'Adult map only')):
-                ages.add_command(label=('● ' if now == age else '    ') + label,
-                                 command=lambda a=age: self.change_pin(check, age=None if a == 'both' else a))
-            menu.add_cascade(label='Show on', menu=ages)
+        else:                                             # the game's place: its own ages unless set
+            now = fix.get('age')
+            ages.add_command(label=('● ' if not now else '    ') + 'As in the game',
+                             command=lambda: self.change_pin(check, age=None))
+        for age, label in choices:
+            ages.add_command(label=('● ' if now == age else '    ') + label,
+                             command=lambda a=age: self.change_pin(check, age=None if (a == 'both' and fix.get('maps')) else a))
+        menu.add_cascade(label='Show on', menu=ages)
         row = next((r for r in self.rows if r['id'] == check.id), {})
         if row.get('twin_name') in self.twins.names:     # linked by hand: can be undone
             def unlink():
@@ -1343,7 +1663,7 @@ class MapView:
         if check is not None:
             marker = self.marker_with(check)
             x, z = (marker.x, marker.z) if marker is not None else (check.x, check.z)
-        floor = self.floor.get(self.current) if self.images().floors(self.current) else None
+        floor = self.floor.get(self.current) if self.floor_list() else None
         index = self.pins.add_group(self.link_map(), name.strip(), x, z, floor)
         if check is not None:
             self.pins.add_to_group(self.link_map(), index, check.area, check.name)
@@ -1397,7 +1717,7 @@ class MapView:
     def add_link_menu(self, event):
         """Pin editor: right-click on the map, outside any pin: add a link to another map here."""
         x, z = self.view().to_world(event.x, event.y)
-        floor = self.floor.get(self.current) if self.images().floors(self.current) else None
+        floor = self.floor.get(self.current) if self.floor_list() else None
         menu = tk.Menu(self.canvas, tearoff=False)
         sub = tk.Menu(menu, tearoff=False)
         for name, label, _ in self.maps:
@@ -1406,6 +1726,17 @@ class MapView:
                     self.pins.add_link(self.link_map(), self.link_map(n), x, z, floor), self.save_pins(), self.draw()))
         menu.add_cascade(label='Add a link here to', menu=sub)
         menu.add_command(label='Add a group here…', command=lambda: self.new_group(x=x, z=z))
+        if self.current != WORLD:
+            pack = tk.Menu(menu, tearoff=False)
+            has = self.custom().has(self.current)
+            pack.add_command(label='Set picture…' if not has else 'Change picture…', command=self.set_picture)
+            pack.add_command(label='Line the picture up', command=self.line_up, state='normal' if has else 'disabled')
+            pack.add_command(label='Remove the picture', command=self.remove_picture,
+                             state='normal' if has else 'disabled')
+            pack.add_separator()
+            pack.add_command(label='Export map pack…', command=self.export_pack,
+                             state='normal' if self.custom().maps else 'disabled')
+            menu.add_cascade(label='Map pack picture', menu=pack)
         menu.tk_popup(event.x_root, event.y_root)
 
     def change_pin(self, check, reset=False, **fields):
@@ -1475,7 +1806,7 @@ class MapView:
     def place(self, row, sx, sy):
         """Give a check with no place in the game a place on the map shown, at screen (sx, sy)."""
         x, z, spot = self.snapped(sx, sy)           # onto a game spot (a Gold Skulltula) within reach
-        floor = self.floor.get(self.current) if self.images().floors(self.current) else None
+        floor = self.floor.get(self.current) if self.floor_list() else None
         self.pins.set(self.map_area(), row.get('name') or row['id'], maps=[self.current], x=x, z=z, floor=floor,
                       spot=spot)
         self.save_pins()
@@ -1529,7 +1860,7 @@ class MapView:
 
     def ask_note(self, check):
         current = self.notes.get(check.id, '')
-        item = simpledialog.askstring('Item seen', f'What did you see at\n{mm.shown_name(check.name)}?',
+        item = simpledialog.askstring(mm.shown_name(check.name), 'Note:',
                                       initialvalue=current, parent=self.canvas)
         if item is not None:
             self.set_note(check.id, item)
@@ -1592,6 +1923,19 @@ def glyph(kind, size, colour, filled=False):
         draw.polygon(head, fill=rgb if filled else None, outline=rgb, width=width)
         draw.line(p((12, 14.5), (12, 21.5)), fill=rgb, width=width)                          # needle
     return image.resize((size, size), Image.LANCZOS)
+
+
+def map_pin(size):
+    """The push pin on a pinned check's corner: dark, filled, with a light edge to stand out on the
+    map, leaning 45 degrees clockwise. RGBA PIL image, ``size`` square."""
+    from PIL import Image, ImageFilter
+    pin = glyph('pin', size * 2, '#1f2a24', filled=True)
+    edge = pin.getchannel('A').filter(ImageFilter.MaxFilter(5))
+    halo = Image.new('RGBA', pin.size, (255, 253, 248, 255))
+    halo.putalpha(edge)
+    halo.alpha_composite(pin)
+    turned_pin = halo.rotate(-45, resample=Image.BICUBIC, expand=True)
+    return fitted(turned_pin, size)
 
 
 def fitted(image, size):

@@ -101,3 +101,23 @@ def merge(rows, pairs):
             row = dict(row, logic=twin.get('logic', 'vanilla'), twin=twin['id'], twin_name=twin.get('name'))
         result.append(row)
     return result
+
+
+def same_rule(rows):
+    """Chests the logic treats as one place (``remake_world.CHEST_RULE_EVENTS``): one may be
+    filler-only (the Goron City sign puzzle's Fail chest) while its partner holds the logic
+    location. The filler-only one shows its partner's access; the logic itself is unchanged."""
+    from oot_rando.game.remake_world import CHEST_RULE_EVENTS
+    partner = {}
+    for row in rows:
+        event = CHEST_RULE_EVENTS.get(row.get('id'))
+        if event and row.get('logic') not in ('junk', None) and event not in partner:
+            partner[event] = row
+    result = []
+    for row in rows:
+        event = CHEST_RULE_EVENTS.get(row.get('id'))
+        other = partner.get(event)
+        if other is not None and other['id'] != row['id'] and row.get('logic') == 'junk' and not row.get('twin'):
+            row = dict(row, logic=other.get('logic'), twin=other['id'])
+        result.append(row)
+    return result

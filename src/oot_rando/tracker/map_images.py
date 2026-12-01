@@ -46,7 +46,9 @@ ICON_KEEP = 128                # item icons are 341 px: small enough for a card
 PAPER_GANON = ('GanonCastle', 'InsideGanonCastle', 'CrumblingGanonCastle')
 PAPER_GERUDO = ('GerudoValley', 'GerudoFortress', 'HountedWasteland', 'DesertColossus', 'SpiritTemple',
                 'GerudoTrainingGround')
-FLOOR = re.compile(r'^(?:\d+/)?romfs/UI/CustomTex/Map/Dungeon/(.+?)_(B\d+|\d+F)_(?:State(\d+)_)?Main\.bntx\.zs$')
+FLOOR = re.compile(r'^(?:\d+/)?romfs/UI/CustomTex/Map/Dungeon/(.+?)_(B\d+|\d+F)_(?:Lv(\d)_)?(?:State(\d+)_)?Main\.bntx\.zs$')
+# The Water Temple draws each floor at three water levels (Lv1-3): the tracker shows this one.
+WATER_LEVEL = 3
 KEEP_WIDTH = 1000              # cached at half size: plenty for the tracker, half the memory
 # The world map's name banners (read from the player's game: UI layouts and English messages).
 LAYOUT_ARCHIVE = 'UI/Layout2Archive/Common.Product.100.Nin_Ounce_NVN2.blarc.zs'
@@ -66,7 +68,12 @@ BANNER_AREAS = {
     'Village': 'KakarikoVillage', 'Field': 'HyruleField', 'LonLon': 'LonLonRanch', 'River': 'ZoraRiver',
     'ZoraDomain': 'ZoraDomain', 'Fountain': 'ZoraFountain', 'Valley': 'GerudoValley',
     'Fortress': 'GerudoFortress', 'Colossus': 'DesertColossus', 'Desert': 'HountedWasteland'}
-TABLE_VERSION = 3          # 3: Height spans the width on every map (was the height outside dungeons)
+TABLE_VERSION = 7          # 5: Water Temple floors (water levels); 4: TEXTURE_CHOICES; 3: Height spans the width on every map
+# Maps the game draws in more than one state, and the one the tracker shows: the adult Gerudo
+# Valley's second picture has the bridge mended (the first, the broken bridge before the carpenters
+# are freed).
+TEXTURE_CHOICES = {'GerudoValley_Adult': 'Field/GerudoValley_Adult_01',
+                   'GanonCastle': 'Field/GanonCastle_Adult_01'}   # the rainbow bridge built (likely)
 
 
 def floor_level(name):
@@ -83,17 +90,19 @@ def dungeon_floors(members):
         match = FLOOR.match(member)
         if not match:
             continue
-        dungeon, floor, state = match.group(1), match.group(2), int(match.group(3) or 0)
+        dungeon, floor = match.group(1), match.group(2)
+        level, state = match.group(3), int(match.group(4) or 0)
+        rank = (0 if level is None or int(level) == WATER_LEVEL else 1, state)
         texture = 'Dungeon/' + member.split('/Dungeon/', 1)[1][:-len('.bntx.zs')]
         known = found.setdefault(dungeon, {}).get(floor)
-        if known is None or state < known[0]:
-            found[dungeon][floor] = (state, texture)
+        if known is None or rank < known[0]:
+            found[dungeon][floor] = (rank, texture)
     return {dungeon: [{'name': floor, 'texture': floors[floor][1]}
                       for floor in sorted(floors, key=floor_level)]
             for dungeon, floors in found.items()}
 
 
-def table_from(menu, capture, floors=None):
+def table_from(menu, capture, floors=None, members=None):
     """{map layout: {texture, x, z, height}} from the two decoded files, ``height`` being the
     metres covered by the image's height. Dungeons (when ``floors`` lists their textures, see
     dungeon_floors) get ``floors`` instead of one texture."""
@@ -125,6 +134,10 @@ def table_from(menu, capture, floors=None):
         for change in entry.get('ChangeBancInfo') or []:         # e.g. KakarikoVillage_Adult_Alternative
             if change.get('BancName') and adult:
                 found[change['BancName']] = dict(place, texture='Field/' + adult)
+    for banc, texture in TEXTURE_CHOICES.items():
+        if banc in found and 'texture' in found[banc] and (members is None or any(
+                m.endswith('/UI/CustomTex/Map/' + texture + '.bntx.zs') for m in members)):
+            found[banc]['texture'] = texture
     return found
 
 
@@ -252,13 +265,21 @@ def adult_world(world, smoke):
 
 BANNER_FILL, BANNER_LINE = (214, 196, 116), (52, 40, 22)     # parchment, inked like the map (as in game)
 BANNER_TEXT = '#2b2214'
+# The Gerudo Proving Grounds ribbon, green as in the game's adult world map.
+BANNER_GREEN, BANNER_GREEN_TEXT = (74, 99, 86), '#e8dca4'
+# Banners the world map's layout has none of: placed from a neighbour banner (offset in world map
+# texture pixels, measured on the game's adult world map), shown at one age.
+EXTRA_BANNERS = ({'area': 'GerudoTrainingGround', 'name': 'Gerudo Proving Grounds', 'beside': 'GerudoFortress',
+                  'dx': -286.0, 'dz': -117.0, 'green': True},
+                 {'area': 'InsideGanonCastle', 'name': "Inside Ganondorf's Castle", 'beside': 'HyruleCastle',
+                  'dx': -9.0, 'dz': -420.0, 'age': 'adult', 'green': True})
 BANNER_FONT = ('Georgia', 'Times New Roman', 'Times')        # the game's names are a serif
 # The ribbon's flat middle sits above the art's centre (its ends hang lower): the name goes there.
 BANNER_TEXT_RISE = 0.059      # of the banner's height
 BANNER_END = 0.25              # each curled end: this share of the art's width, kept unstretched
 
 
-def banner_art(fill, outline, size):
+def banner_art(fill, outline, size, colour=None):
     """A world map name ribbon at ``size``: the game's fill and outline masks, the curled ends kept
     as drawn and the middle stretched to fit the name (the game sizes it to the name too)."""
     from PIL import Image
@@ -278,7 +299,7 @@ def banner_art(fill, outline, size):
                         (out_end, 0))
         return whole
 
-    result = Image.new('RGBA', (width, height), BANNER_FILL + (255,))
+    result = Image.new('RGBA', (width, height), (colour or BANNER_FILL) + (255,))
     result.putalpha(shape(fill))
     edge = Image.new('RGBA', (width, height), BANNER_LINE + (255,))
     edge.putalpha(shape(outline))
@@ -420,7 +441,7 @@ class MapImages:
             nup = Nup(self.nup)
             try:
                 read = (lambda path: Byml(nup.read(nup.latest('romfs/' + path))).root)
-                self.table = table_from(read(MENU), read(CAPTURE), dungeon_floors(nup.entries))
+                self.table = table_from(read(MENU), read(CAPTURE), dungeon_floors(nup.entries), nup.entries)
             finally:
                 nup.stream.close()
             self.folder.mkdir(parents=True, exist_ok=True)

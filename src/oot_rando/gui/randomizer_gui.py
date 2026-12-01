@@ -387,8 +387,7 @@ class Application(PartiesPage):
                                    'Find each adventure with its seed and its save.')
         self.settings_tab = self.tab('newseed', 'New seed', 'New seed', 'Pick an adventure, then generate it.')
         self.tracker_tab = self.tab('tracker', 'Tracker', 'Tracker', 'What you found, and what you can reach now.')
-        self.map_tab = self.tab('map', 'Map Tracker', 'Map Tracker',
-                                "Every check on the game's own maps.")
+        self.map_tab = self.tab('map', 'Map Tracker', 'Ocarina of Time Randomizer Map Tracker', '')
         self.map_view = None             # gui/map_view.py, built when the page is first shown
         self.multiworld_tab = self.tab('multiworld', 'Multiworld', 'Multiworld', 'Play with friends through Archipelago. Three steps.')
         self.sidebar.set_visible('parties', self.parties_enabled.get())
@@ -2917,7 +2916,7 @@ class Application(PartiesPage):
         the same place become one row (tracker/check_twins)."""
         from oot_rando.tracker import check_twins
         rows = getattr(self, 'all_checks', None) or []
-        rows = check_twins.merge(rows, check_twins.Twins().find(rows))
+        rows = check_twins.same_rule(check_twins.merge(rows, check_twins.Twins().find(rows)))
         show = getattr(self, 'show_unshuffled', None)
         if show is not None and not show.get():         # only what this seed shuffles
             rows = [row for row in rows if row.get('randomized', True)]

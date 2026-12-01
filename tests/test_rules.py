@@ -69,7 +69,8 @@ class LogicTests(unittest.TestCase):
         # 16/11: GC_chest_6 (silver boulder) was in logic with bombs only.
         from oot_rando.game.remake_world import CHEST_RULE_EVENTS, rule_members
         self.assertEqual(sorted(set(CHEST_RULE_EVENTS.values())),
-                         ['GC Hammer Rock Chest', 'GC Lower Ledge Chests', 'GC Maze Rocks', 'GC Silver Rock Chest',
+                         ['DMC Lower Grotto Chest', 'GC Hammer Rock Chest', 'GC Lower Ledge Chests', 'GC Maze Rocks',
+                          'GC Silver Rock Chest',
                           'HF Fairy Memory Chest',
                           'Kak Impas House Heart Piece', 'Kak Windmill Heart Piece', 'LLR Ruins Hookshot Chest'])
         self.logic.virtual = {'chest_6': rule_members({'id': 'GoronCity#3870071239709713434',
@@ -86,6 +87,59 @@ class LogicTests(unittest.TestCase):
         finally:
             self.logic.virtual = {}
         self.assertEqual(rule_members({'id': 'Other#1', 'ap': ['KF Kokiri Sword Chest']}), ['KF Kokiri Sword Chest'])
+
+    def test_dmc_upper_grotto_chest_needs_the_goron_tunic(self):
+        bombs = {'Bomb Bag': 1, 'Ocarina': 1, 'Time Travel': 1, 'Progressive Strength Upgrade': 1}
+        self.assertNotIn('DMC Upper Grotto Chest', self.reachable({'DMC Upper Grotto Chest': None}, bombs))
+        self.assertIn('DMC Upper Grotto Chest',
+                      self.reachable({'DMC Upper Grotto Chest': None}, dict(bombs, **{'Goron Tunic': 1})))
+
+    def test_dmc_wall_heart_piece_follows_the_check_sheet(self):
+        start = {'Bomb Bag': 1, 'Ocarina': 1, 'Time Travel': 1, 'Progressive Strength Upgrade': 1}
+        name = 'DMC Wall Freestanding PoH'
+        self.assertNotIn(name, self.reachable({name: None}, start))
+        self.assertIn(name, self.reachable({name: None}, dict(start, **{'Goron Tunic': 1})))
+        from oot_rando.game.extra_sources import KNOWN_SOURCE_LOCATIONS
+        self.assertEqual(KNOWN_SOURCE_LOCATIONS['DeathMountainCrater#free#10331043360028932045'], name)
+
+    def test_n64_pot_rules(self):
+        self.logic.virtual = {'medigoron': ['GC Medigoron Pot'], 'gf grotto': ['Region|GF Storms Grotto']}
+        try:
+            start = {'Ocarina': 1, 'Time Travel': 1}
+            got = self.reachable({'medigoron': None, 'gf grotto': None}, start)
+            self.assertNotIn('medigoron', got)
+            self.assertNotIn('gf grotto', got)
+            got = self.reachable({'medigoron': None}, dict(start, **{'Bomb Bag': 1}))
+            self.assertIn('medigoron', got)
+        finally:
+            self.logic.virtual = {}
+
+    def test_a_tree_only_needs_its_area(self):
+        # 30/11: trees are rolled into; reaching the area is enough (not every check of it).
+        from oot_rando.logic.rules import age_member
+        self.logic.virtual = {'tree': ['Region|Kokiri Forest'], 'adult tree': [age_member('adult', 'Region|Kokiri Forest')],
+                              'castle tree': ['Region|Hyrule Castle Grounds']}
+        try:
+            got = self.reachable({'tree': None, 'adult tree': None, 'castle tree': None}, {})
+            self.assertIn('tree', got)
+            self.assertNotIn('adult tree', got)                  # no way to grow up yet
+            self.assertIn('adult tree', self.reachable({'adult tree': None}, {'Time Travel': 1, 'Ocarina': 1}))
+        finally:
+            self.logic.virtual = {}
+
+    def test_dmc_lower_grotto_chest_needs_the_hammer(self):
+        # 30/11: DMC_chest_1, a chest the remake adds in the Hammer Grotto (no AP chest there).
+        from oot_rando.game.remake_world import rule_members
+        self.logic.virtual = {'lower': rule_members({'id': 'DeathMountainCrater#9128916506605227251', 'ap': []})}
+        try:
+            bombs = {'Bomb Bag': 1, 'Ocarina': 1, 'Time Travel': 1, 'Progressive Strength Upgrade': 1}
+            self.assertNotIn('lower', self.reachable({'lower': None}, bombs))
+            hammer = dict(bombs, **{'Megaton Hammer': 1})
+            self.assertNotIn('lower', self.reachable({'lower': None}, hammer))     # the check sheet: Goron Tunic too
+            tunic = dict(hammer, **{'Goron Tunic': 1})
+            self.assertIn('lower', self.reachable({'lower': None}, tunic))
+        finally:
+            self.logic.virtual = {}
 
     def test_kakariko_windmill_heart_piece_needs_adult_hookshot(self):
         # 17/11: Kak_heart_piece_2 (windmill) is reached as adult with the Hookshot.
@@ -478,3 +532,47 @@ class GeneratedCodeTests(unittest.TestCase):
         rule = logic.compile('True', {hostile_item})
         self.assertFalse(rule(None, {}, 'child'))      # the hostile name is only an item name
         self.assertTrue(rule(None, {hostile_item: 1}, 'child'))
+
+
+class RoomRegionTests(unittest.TestCase):
+    def test_guard_house_pots_are_guard_house_pots(self):
+        from oot_rando.game.extra_sources import room_region
+        pot = {'folder': 'Market', 'source': 'pots', 'variants': [{'position': [8.4, 102.0, 59.1]}]}
+        self.assertEqual(room_region(pot), 'Market Guard House')
+        alley = {'folder': 'Market', 'source': 'pots', 'variants': [{'position': [-42.0, 98.0, 26.0]}]}
+        self.assertIsNone(room_region(alley))
+        crate = dict(pot, source='crates')
+        self.assertIsNone(room_region(crate))
+
+
+class AreaPotTests(unittest.TestCase):
+    def test_overworld_pots_and_crates_have_their_area(self):
+        from oot_rando.game.extra_sources import AREA_REGIONS
+        self.assertEqual(AREA_REGIONS['KakarikoVillage'], 'Kakariko Village')
+        self.assertEqual(AREA_REGIONS['GerudoFortress'], 'Gerudo Fortress')
+        self.assertNotIn('ShadowTemple', AREA_REGIONS)          # dungeons keep the whole-dungeon rule
+        from oot_rando.game.extra_sources import BEYOND_THE_AREA
+        self.assertIn('GanonCastle#pots#1337254747199514230', BEYOND_THE_AREA)   # crumbling castle
+
+
+class N64PotRuleTests(unittest.TestCase):
+    def test_medigoron_pot_needs_bombs_hammer_or_strength(self):
+        from oot_rando.game.extra_sources import N64_POTS, AFTER_GANONDORF
+        self.assertEqual(N64_POTS['GoronCity#pots#5019133693822726830'], ('GC Medigoron Pot',))
+        self.assertEqual(len(AFTER_GANONDORF), 4)
+
+
+class N64PotNameTests(unittest.TestCase):
+    def test_every_named_pot_rule_exists_in_the_logic(self):
+        from oot_rando.game.extra_sources import N64_POT_NAMES
+        from oot_rando.logic.rules import Logic
+        from oot_rando.logic.world import World
+        logic = Logic(World(), {})
+        for pattern, member in N64_POT_NAMES:
+            with self.subTest(pattern=pattern):
+                if member.startswith('Region|'):
+                    self.assertIn(member[len('Region|'):], logic.regions)
+                elif member.startswith('Souls|'):
+                    self.assertIn(member[len('Souls|'):], logic.referenced | {'HF Northwest Storms Grotto'})
+                else:
+                    self.assertIn(member, logic.location_region)

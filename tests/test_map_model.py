@@ -74,8 +74,8 @@ class Markers(unittest.TestCase):
         self.assertEqual(maps[0], ('KokiriForest_Child', 'Kokiri Forest (child)', 3))
         self.assertEqual(mm.map_list(self.rows, show_filler=True)[0][2], 4)
         self.assertEqual(mm.map_label('Kakariko_Adult_Alternative', 'Kakariko Village'), 'Kakariko Village (adult, alt.)')
-        self.assertEqual(mm.map_label('InsideTheDekuTree'), 'Inside The Deku Tree')
-        self.assertEqual(mm.map_label('InsideTheDekuTree', 'Deku Tree'), 'Deku Tree')
+        self.assertEqual(mm.map_label('InsideTheDekuTree'), 'Great Deku Tree')
+        self.assertEqual(mm.map_label('InsideTheDekuTree', 'Deku Tree'), 'Great Deku Tree')
 
 
 class Views(unittest.TestCase):
@@ -347,7 +347,7 @@ class OneAge(unittest.TestCase):
         merged, into = mm.one_age(rows)
         self.assertEqual([r['places'][0]['map'] for r in merged],
                          ['KokiriForest_Child', 'KokiriForest_Child', 'KakarikoVillage_Child',
-                          'KakarikoVillage_Child', 'GerudoFortress_Adult'])
+                          'KakarikoVillage_Adult', 'GerudoFortress_Adult'])   # Kakariko: an adult picture of its own
         self.assertEqual(rows[1]['places'][0]['map'], 'KokiriForest_Adult')      # rows left alone
         self.assertEqual([label for _, label, _ in mm.map_list(merged, ages=False)][0], 'Kokiri Forest')
 
@@ -551,7 +551,7 @@ class MergedAreas(unittest.TestCase):
                 {'id': 't', 'zone': 'GerudoTrainingGround', 'region': 'Gerudo Training Ground', 'name': 'GTG Maze Path Final Chest'},
                 {'id': 'k', 'zone': 'KokiriForest', 'region': 'Kokiri Forest', 'name': 'KF Kokiri Sword Chest'}]
         got = mm.merged_areas(rows)
-        self.assertEqual((got[0]['zone'], got[0]['region'], got[0]['places']), ('GanonCastle', "Outside Ganon's Castle", []))
+        self.assertEqual((got[0]['zone'], got[0]['region'], got[0]['places']), ('GanonCastle', "Ganondorf's Castle", []))
         self.assertEqual(got[1]['zone'], 'GerudoFortress')
         self.assertIs(got[2], rows[2])
         self.assertTrue(rows[0]['places'])
@@ -574,3 +574,111 @@ class PinAges(unittest.TestCase):
     def test_hand_placed_pin_with_an_age(self):
         self.assertEqual(mm.row_ages({'name': 'LH Adult Fishing', 'places': [{'map': 'LakeHylia_Child', 'added': True, 'age': 'adult'}]}), {'adult'})
         self.assertEqual(mm.row_ages({'name': 'X', 'places': [{'map': 'LakeHylia_Child', 'added': True}]}), {'child', 'adult'})
+
+
+class LonLonRanch(unittest.TestCase):
+    def test_llr_checks_on_the_ranch_map(self):
+        rows = [{'id': 't', 'name': 'LLR Tower Chest', 'zone': 'HyruleField', 'region': 'Hyrule Field',
+                 'places': [{'map': 'HyruleField_Child', 'area': 'HyruleField', 'x': -152, 'z': 265}]},
+                {'id': 'h', 'name': 'HF Cow Grotto Cow', 'zone': 'HyruleField', 'region': 'Hyrule Field',
+                 'places': [{'map': 'HyruleField_Child', 'area': 'HyruleField', 'x': 0, 'z': 0}]}]
+        got = mm.sub_area_places(rows)
+        self.assertEqual((got[0]['places'][0]['map'], got[0]['region']), ('LonLonRanch_Child', 'Lon Lon Ranch'))
+        self.assertEqual(got[1]['places'][0]['map'], 'HyruleField_Child')
+
+
+class PinAgeOverride(unittest.TestCase):
+    def test_game_placed_check_shown_at_one_age(self):
+        from oot_rando.tracker import map_pins as mp
+        import tempfile, os
+        pins = mp.Pins(os.path.join(tempfile.mkdtemp(), 'p.json'))
+        row = {'id': 'a', 'name': 'KF Kokiri Sword Chest', 'zone': 'KokiriForest',
+               'places': [{'map': 'KokiriForest_Child', 'area': 'KokiriForest', 'x': 1, 'z': 2},
+                          {'map': 'KokiriForest_Adult', 'area': 'KokiriForest', 'x': 1, 'z': 2}]}
+        self.assertEqual(mm.row_ages(row), {'child', 'adult'})
+        pins.set('KokiriForest', 'KF Kokiri Sword Chest', age='child')
+        self.assertEqual(mm.row_ages(pins.apply([row])[0]), {'child'})
+        pins.set('KokiriForest', 'KF Kokiri Sword Chest', age='both')
+        self.assertEqual(mm.row_ages(pins.apply([row])[0]), {'child', 'adult'})
+
+
+class CheckAges(unittest.TestCase):
+    def test_sign_puzzle_chests_adult_only(self):
+        row = {'id': 'GoronCity#10944569637726152230', 'name': 'GC Sign Puzzle Pass Chest', 'zone': 'GoronCity',
+               'places': [{'map': 'GoronCity_Adult', 'area': 'GoronCity', 'age': 'adult', 'x': 1, 'z': 2},
+                          {'map': 'GoronCity_Child', 'area': 'GoronCity', 'age': 'child', 'x': 1, 'z': 2}]}
+        self.assertEqual(mm.row_ages(mm.fixed_ages([row])[0]), {'adult'})
+
+    def test_official_names(self):
+        self.assertEqual(mm.shown_region('Sacred Forest Meadow'), 'Sacred Grove')
+        self.assertEqual(mm.shown_region("Dodongo's Cavern"), 'Dodongo Cavern')
+
+
+class SameRule(unittest.TestCase):
+    def test_fail_chest_follows_pass_chest(self):
+        from oot_rando.tracker import check_twins as ct
+        rows = [{'id': 'GoronCity#10944569637726152230', 'name': 'GC Sign Puzzle Pass Chest', 'logic': 'group'},
+                {'id': 'GoronCity#9159710900681116662', 'name': 'GC Sign Puzzle Fail Chest', 'logic': 'junk'}]
+        out = ct.same_rule(rows)
+        self.assertEqual(out[1]['twin'], 'GoronCity#10944569637726152230')
+        self.assertEqual(out[1]['logic'], 'group')
+
+
+class GreatDekuTree(unittest.TestCase):
+    def test_names(self):
+        self.assertEqual(mm.shown_region('Deku Tree'), 'Great Deku Tree')
+        self.assertEqual(mm.shown_region('Great Deku Tree'), 'Great Deku Tree')
+        self.assertEqual(mm.shown_name('Deku Tree Basement Chest'), 'Great Deku Tree Basement Chest')
+        self.assertEqual(mm.shown_name('LW Deku Tree Sprout Gift'), 'LW Deku Tree Sprout Gift')
+
+
+class EvilDesertColossus(unittest.TestCase):
+    def test_names(self):
+        self.assertEqual(mm.shown_region('Desert Colossus'), 'Evil Desert Colossus')
+        self.assertEqual(mm.shown_region('Evil Desert Colossus'), 'Evil Desert Colossus')
+
+
+class AdultOnlyAreas(unittest.TestCase):
+    def test_gerudo_areas(self):
+        self.assertEqual(mm.area_of('GerudoFortress_Adult'), 'GerudoFortress')
+        self.assertEqual(mm.shown_region('Gerudo Training Ground'), 'Gerudo Proving Grounds')
+
+
+class GroupOrder(unittest.TestCase):
+    def test_members_listed_in_group_order(self):
+        rows = [{'id': 'b', 'name': 'Fortress HBA 1400 Points', 'zone': 'GerudoFortress', 'region': 'Gerudo Fortress',
+                 'logic': 'vanilla', 'places': [{'map': 'GerudoFortress_Adult', 'area': 'GerudoFortress', 'x': 1, 'z': 1}]},
+                {'id': 'a', 'name': 'Fortress HBA 750 Points', 'zone': 'GerudoFortress', 'region': 'Gerudo Fortress',
+                 'logic': 'vanilla', 'places': [{'map': 'GerudoFortress_Adult', 'area': 'GerudoFortress', 'x': 1, 'z': 1}]}]
+        groups = [{'name': 'HBA', 'x': 1, 'z': 1, 'checks': [['GerudoFortress', 'Fortress HBA 750 Points'],
+                                                           ['GerudoFortress', 'Fortress HBA 1400 Points']]}]
+        found = mm.markers(rows, {}, 'GerudoFortress_Adult', show_filler=True, groups=groups)
+        self.assertEqual([c.name for c in found[0].checks], ['Fortress HBA 750 Points', 'Fortress HBA 1400 Points'])
+
+
+class GroupOfOtherAge(unittest.TestCase):
+    def test_adult_group_not_on_child_map(self):
+        groups = [{'name': 'HBA', 'x': 1, 'z': 1, 'checks': [['GerudoFortress', 'Fortress HBA 750 Points']]},
+                  {'name': 'New', 'x': 2, 'z': 2, 'checks': []}]
+        found = mm.markers([], {}, 'GerudoFortress_Child', show_filler=True, groups=groups, empty_groups=True)
+        self.assertEqual([m.name for m in found], ['New'])
+
+
+class AdultZones(unittest.TestCase):
+    def test_training_ground_checks_are_adult(self):
+        row = {'id': 'g', 'name': 'Gerudo Training Ground Lobby Left Chest', 'zone': 'GerudoTrainingGround',
+               'places': [{'map': 'GerudoTrainingGround', 'area': 'GerudoTrainingGround', 'x': 1, 'z': 2}]}
+        self.assertEqual(mm.row_ages(mm.fixed_ages([row])[0]), {'adult'})
+
+
+class GroupOfUnshuffledChecks(unittest.TestCase):
+    def test_a_group_of_unshuffled_checks_is_not_shown(self):
+        # 30/11: the tracker leaves unshuffled checks out of the rows (show unshuffled off).
+        groups = [{'name': 'Pots', 'x': 1, 'z': 1, 'checks': [['Market', 'Market Guard House Child Pot 01'],
+                                                            ['Market', 'Market Guard House Child Pot 02']]}]
+        rows = [{'id': 'p2', 'name': 'Market Guard House Child Pot 02', 'zone': 'Market', 'region': 'Market',
+                 'logic': 'group', 'places': [{'map': 'Market_Child', 'area': 'Market', 'x': 1, 'z': 1}]}]
+        self.assertEqual(mm.markers([], {}, 'Market_Child', show_filler=True, groups=groups), [])
+        self.assertEqual(mm.markers([], {}, 'Market_Child', show_filler=True, groups=groups, empty_groups=True), [])
+        found = mm.markers(rows, {}, 'Market_Child', show_filler=True, groups=groups)
+        self.assertEqual([c.name for c in found[0].checks], ['Market Guard House Child Pot 02'])

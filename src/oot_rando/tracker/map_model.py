@@ -176,7 +176,8 @@ def markers(rows, states, map_name, notes=None, show_filler=False, inspectable=I
     ``floor_of(check)`` gives each check's floor and only ``floor``'s checks are drawn.
 
     ``groups`` (map_pins groups of this map) gather their checks into one named marker at the
-    group's own place; ``empty_groups`` keeps a group with none of its checks here (pin editor)."""
+    group's own place; ``empty_groups`` keeps a group that has no checks yet (pin editor). A group
+    whose checks are all elsewhere (the other age's) is left out."""
     by_id = {row['id']: row for row in rows}
     notes = notes or {}
     checks = map_checks(rows, map_name, show_filler)
@@ -186,8 +187,9 @@ def markers(rows, states, map_name, notes=None, show_filler=False, inspectable=I
     for index, definition in enumerate(groups or ()):
         if definition.get('floor') and floor and definition['floor'] != floor:
             continue
-        members = [c for c in checks if [c.area, c.name] in definition['checks']]
-        if members or empty_groups:
+        order = [list(pair) for pair in definition['checks']]       # listed as the group lists them
+        members = sorted((c for c in checks if [c.area, c.name] in order), key=lambda c: order.index([c.area, c.name]))
+        if members or (empty_groups and not order):    # a group of the other age's checks: not here
             gathered.append(Marker(map_name, definition['x'], definition['z'], members,
                                    name=definition['name'], group=index))
     inside = {id(c) for marker in gathered for c in marker.checks}
@@ -344,7 +346,7 @@ def _words(name):
 # Areas whose adult map is a different picture (Market: the ruins; Zora's Fountain: frozen;
 # Gerudo Valley: the broken bridge): kept apart, and the age switch
 # shows the map of the age chosen.
-OWN_AGE_MAPS = ('Market', 'ZoraFountain', 'GerudoValley')
+OWN_AGE_MAPS = ('Market', 'ZoraFountain', 'GerudoValley', 'KakarikoVillage')   # Kakariko: the adult's shooting gallery house
 
 
 # Areas whose two ages are different maps of the game: (child map, adult map). Hyrule Castle's
@@ -383,6 +385,8 @@ def one_age(rows):
         if (sep and (not rest or rest.startswith('_')) and base + '_Child' in names
                 and base not in OWN_AGE_MAPS):
             into[name] = base + '_Child'
+        elif sep and rest.startswith('_') and base in OWN_AGE_MAPS:
+            into[name] = base + '_Adult'         # an alternative of the adult's own picture
     if not into:
         return rows, into
     result = []
@@ -431,7 +435,45 @@ AGE_SUFFIX = re.compile(r'\s*\((?:child|adult)\)$')
 
 # Names shown as the remake calls them (the logic's names stay the checks' keys).
 SHOWN_PREFIXES = (('Wasteland ', 'Mirage Desert '),)
-SHOWN_REGIONS = {'Haunted Wasteland': 'Mirage Desert', 'Hounted Wasteland': 'Mirage Desert'}
+SHOWN_REGIONS = {'Haunted Wasteland': 'Mirage Desert', 'Hounted Wasteland': 'Mirage Desert',
+                 "Dodongo's Cavern": 'Dodongo Cavern'}
+SHOWN_REGIONS.update({'Sacred Forest Meadow': 'Sacred Grove', 'Inside The Deku Tree': 'Great Deku Tree',
+                      'Inside the Deku Tree': 'Great Deku Tree'})
+SHOWN_WORDS = ((r"Dodongo'?s Cavern", 'Dodongo Cavern'),   # the official names, wherever they appear
+               (r'Sacred Forest Meadow', 'Sacred Grove'),
+               (r'(?<!Great )Deku Tree(?! Sprout)', 'Great Deku Tree'),   # regular expressions
+               (r'(?<!Evil )Desert Colossus', 'Evil Desert Colossus'),
+               (r'\bMarket\b', 'Hyrule Castle Town'),
+               (r"Outside Ganon'?s Castle", "Ganondorf's Castle"))
+SHOWN_REGIONS.update({'Gerudo Training Ground': 'Gerudo Proving Grounds',
+                      'Gerudo Training Grounds': 'Gerudo Proving Grounds'})
+
+
+def area_of(map_name):
+    """'GerudoFortress_Adult' -> 'GerudoFortress'."""
+    return AGE.sub('', map_name or '').replace('_Alternative', '')
+
+
+# Checks only one age can get, though their place is on both ages' maps (the logic needs an
+# adult-only item). A pin's "Show on" still wins.
+CHECK_AGES = {'GC Sign Puzzle Pass Chest': 'adult', 'GC Sign Puzzle Fail Chest': 'adult'}
+
+
+# Areas only adult Link enters: their checks are on the adult maps alone (a child sees the area's
+# banner and links grey: nothing there for him).
+ADULT_ZONES = ('GerudoTrainingGround', 'InsideGanonCastle')
+
+
+def fixed_ages(rows):
+    """The rows with the places of :data:`CHECK_AGES` checks (and of ADULT_ZONES) set to that age."""
+    result = []
+    for row in rows:
+        age = CHECK_AGES.get(row.get('name')) or ('adult' if row.get('zone') in ADULT_ZONES else None)
+        if age and row.get('places'):
+            mine = [p for p in row['places'] if (p.get('age') or age_of(p.get('map', ''))) == age]
+            row = dict(row, places=mine or [dict(p, age=age) for p in row['places']])
+        result.append(row)
+    return result
 
 
 def shown_name(name):
@@ -439,6 +481,8 @@ def shown_name(name):
     are shown), in the remake's words ("Wasteland Chest" -> "Mirage Desert Chest"). The full name
     stays the check's key (pins, twins…)."""
     name = AGE_SUFFIX.sub('', name or '')
+    for old, new in SHOWN_WORDS:
+        name = re.sub(old, new, name)
     for old, new in SHOWN_PREFIXES:
         if name.startswith(old):
             return new + name[len(old):]
@@ -446,13 +490,17 @@ def shown_name(name):
 
 
 def shown_region(region):
-    """An area's name as shown (Haunted Wasteland -> Mirage Desert)."""
-    return SHOWN_REGIONS.get(region, region)
+    """An area's name as shown (Haunted Wasteland -> Mirage Desert, Dodongo Cavern)."""
+    region = SHOWN_REGIONS.get(region, region)
+    for old, new in SHOWN_WORDS:
+        region = re.sub(old, new, region) if isinstance(region, str) else region
+    return region
 
 
 # Areas the remake keeps in another area's layouts, though the pause screen gives them a map of
 # their own (same coordinates): (layout area, own area, name prefix of its checks, its name).
-SUB_AREAS = (('HyruleField', 'LakeHylia', 'LH ', 'Lake Hylia'),)
+SUB_AREAS = (('HyruleField', 'LakeHylia', ('LH ', 'LH_'), 'Lake Hylia'),
+             ('HyruleField', 'LonLonRanch', ('LLR ', 'LLR_'), 'Lon Lon Ranch'))   # same coordinates as the field
 
 
 def sub_area_places(rows):
@@ -462,7 +510,7 @@ def sub_area_places(rows):
     result = []
     for row in rows:
         for layout, own, prefix, label in SUB_AREAS:
-            if row.get('zone') != own and not str(row.get('name', '')).startswith(prefix):
+            if row.get('zone') != own and not str(row.get('name', '')).startswith(tuple(prefix)):
                 continue
             places = row.get('places') or ()
             if any(p.get('area') == layout for p in places):
@@ -480,14 +528,15 @@ NAME_ZONES = (('KF ', 'LostWood', 'KokiriForest', 'Kokiri Forest'),)
 # Areas the game gives no map, listed with an area that has one (their own coordinates fit no
 # map there, so their checks go to "Not on the map" until placed by hand):
 # (area, listed with, its name).
-MERGED_AREAS = (('InsideGanonCastle', 'GanonCastle', "Outside Ganon's Castle"),
+MERGED_AREAS = (('InsideGanonCastle', 'GanonCastle', "Ganondorf's Castle"),
                 ('GerudoTrainingGround', 'GerudoFortress', 'Gerudo Fortress'))
 
 
-def merged_areas(rows):
-    """The rows of MERGED_AREAS moved to the area they are listed with, without their places.
+def merged_areas(rows, keep=()):
+    """The rows of MERGED_AREAS moved to the area they are listed with, without their places;
+    areas in ``keep`` (they have a picture after all: a map pack's or a placeholder) stay.
     Rows are copied, never changed."""
-    into = {area: (target, name) for area, target, name in MERGED_AREAS}
+    into = {area: (target, name) for area, target, name in MERGED_AREAS if area not in keep}
     result = []
     for row in rows:
         zone = row.get('zone')

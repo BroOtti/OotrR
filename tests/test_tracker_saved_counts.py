@@ -35,10 +35,33 @@ class SavedCountTests(unittest.TestCase):
         self.assertEqual(counts['Boss Key (Forest Temple)'], 0)
         self.assertEqual(known, REFERENCED)          # Ganon's Castle: apostrophe dropped
 
+    def test_no_token_number_yet_is_zero(self):
+        # 30/11: before the first token the save has no StockNum; the rewards showed "logic unknown".
+        counts, known = self.run_counts({'int': {FOUND: 0, 1: 0, 2: 0}, 'bool': {}})
+        self.assertIn('Gold Skulltula Token', known)
+        self.assertEqual(counts['Gold Skulltula Token'], 0)
+
     def test_nothing_read_stays_unknown(self):
         counts, known = self.run_counts({'int': {}, 'bool': {}})
         self.assertEqual(known, set())
         self.assertFalse(+counts)
+
+
+class StandInTests(unittest.TestCase):
+    REFERENCED = {'Buy Deku Nut (5)', 'Buy Deku Nut (10)', 'Buy Deku Stick (1)', 'Buy Deku Shield'}
+
+    def test_items_held_count_as_bought(self):
+        counts, known = Counter({'Deku Nuts (5)': 1, 'Deku Shield': 1}), {'Deku Nuts (5)', 'Deku Shield', 'Deku Stick (1)'}
+        TrackerSession.stand_ins(counts, known, self.REFERENCED)
+        self.assertEqual(counts['Buy Deku Nut (5)'], 1)
+        self.assertEqual(counts['Buy Deku Shield'], 1)
+        self.assertEqual(counts['Buy Deku Stick (1)'], 0)
+        self.assertTrue(self.REFERENCED <= known)      # none of the sticks: known, so blocked (red)
+
+    def test_nothing_read_stays_unknown(self):
+        counts, known = Counter(), set()
+        TrackerSession.stand_ins(counts, known, self.REFERENCED)
+        self.assertEqual(known, set())
 
 
 class PlayedAgeTests(unittest.TestCase):

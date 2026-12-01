@@ -16,6 +16,8 @@ datas = [
     (str(PKG / 'tracker' / 'map_pins.json'), 'oot_rando/tracker'),
     # Checks listed twice, linked by hand (tracker/check_twins.py).
     (str(PKG / 'tracker' / 'check_twins.json'), 'oot_rando/tracker'),
+    # Our own sketches of areas the game has no map of (tracker/custom_maps.py).
+    (str(PKG / 'tracker' / 'placeholder_maps.json'), 'oot_rando/tracker'),
     # Title screen badge image (patching/title_badge.py).
     (str(PKG / 'patching' / 'title_badge.rgba.zlib'), 'oot_rando/patching'),
     (str(PKG / 'patching' / 'source_textures'), 'oot_rando/patching/source_textures'),

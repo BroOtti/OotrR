@@ -515,7 +515,8 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
             # A conjunction holding a check the AP rules never reach (bean
             # planting through ``here()``…) can never be in logic: filler only.
             members = list(entry['ap']) + list(entry.get('guards', []))
-            if not all(l in reachable_all for l in members):
+            if not all(l in reachable_all or (l.startswith('Region|') and logic.accessible(everything_state, l))
+                       for l in members):
                 # The AP members stay empty: the physical object is this remake
                 # entry (filler once shuffled). Giving them back their vanilla
                 # item credited phantom tokens/hearts (11/11: 2 Lost Woods

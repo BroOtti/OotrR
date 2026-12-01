@@ -586,7 +586,11 @@ CHEST_RULE_EVENTS = {
     'GoronCity#1176975953041865014': 'GC Maze Rocks',            # GC_chest_5 (-47, 114, -2)
     'GoronCity#3870071239709713434': 'GC Silver Rock Chest',     # GC_chest_6 (-43, 114, -8)
     'HyruleField#17445672702269453589': 'LLR Ruins Hookshot Chest',  # LLR_chest_1 (-152, 162, 265)
+    'DeathMountainCrater#9128916506605227251': 'DMC Lower Grotto Chest',  # DMC_chest_1, Hammer Grotto
 }
+# Chests the remake adds where AP has no chest at all (no AP location to match): each is a
+# location of its own, its rule the remake event of the same name (CHEST_RULE_EVENTS).
+REMAKE_ONLY_CHESTS = ('DeathMountainCrater#9128916506605227251',)   # DMC Hammer Grotto (blue rupee)
 
 # One chest placed in two maps. The Kokiri Forest map holds a copy of the Lost Woods
 # ledge around the bridge, chest included: KokiriForest#4349272251343787229 at
@@ -734,6 +738,11 @@ def match_locations(groups, data, logic, mode='strict'):
             for entry in entries:
                 entry.update(kind='group', ap=options, reason=None)
             used.update(options)
+    # 2b. Chests of the remake alone: a location of their own (REMAKE_ONLY_CHESTS).
+    for group_id in REMAKE_ONLY_CHESTS:
+        entry = pending.get(group_id)
+        if entry and entry['kind'] == 'junk':
+            entry.update(kind='group', ap=[], reason=None)
     # 3. Optional heuristic: remaining chests ↔ remaining chests of the area.
     if mode == 'scene':
         by_folder = defaultdict(list)

@@ -52,7 +52,8 @@ def survey(nup_path, pattern):
 
     matches = defaultdict(list)
     for path in members:
-        if wanted.search(path.rsplit('/', 1)[-1]) or wanted.search(path.rsplit('/', 1)[0] if '/' in path else ''):
+        if (wanted.search(path) or wanted.search(path.rsplit('/', 1)[-1])
+                or wanted.search(path.rsplit('/', 1)[0] if '/' in path else '')):
             matches[path.rsplit('/', 1)[0] if '/' in path else '.'].append(path)
     lines.append(f'== Files whose path matches /{pattern}/ ({sum(map(len, matches.values()))})')
     for folder in sorted(matches):

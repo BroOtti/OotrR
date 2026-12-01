@@ -100,6 +100,12 @@ def find_save_slots(hookshot_root=None, title=None, mods=None):
     return sorted(found.values())
 
 
+# Logic items bought in shops, and the inventory items of the save that prove Link has them.
+STAND_INS = ((('Buy Deku Nut (5)', 'Buy Deku Nut (10)'), ('Deku Nuts (5)', 'Deku Nuts (10)', 'Deku Nut Capacity')),
+             (('Buy Deku Stick (1)',), ('Deku Stick (1)', 'Deku Stick Capacity')),
+             (('Buy Deku Shield',), ('Deku Shield',)))
+
+
 def newest_save(hookshot_root=None, title=None, mods=None):
     """The progress.sav written most recently across every save and slot."""
     best, best_time = None, None
@@ -417,6 +423,26 @@ class TrackerSession:
             if key in ints:
                 counts[rule['item']] = max(counts[rule['item']], int(ints[key] or 0))
                 known.add(rule['item'])
+            elif ints:          # a save read, without the number: the game writes it at the first one
+                counts[rule['item']] = max(counts[rule['item']], 0)
+                known.add(rule['item'])
+
+    @staticmethod
+    def stand_ins(counts, known, referenced):
+        """Deku Nuts, Deku Sticks and the Deku Shield as the logic names them: bought in a shop
+        ("Buy Deku Nut (5)"…). With the shops' shelves shuffled the logic can never prove a
+        purchase, so a check that only these open showed "logic unknown". The save's own flags
+        say whether Link ever got them: got one, the logic has it; the flags read and none got,
+        it has none (the check is blocked, red) unless the logic earns it another way."""
+        for buys, held in STAND_INS:
+            if not any(b in referenced for b in buys):
+                continue
+            if any(counts.get(item) for item in held):
+                for buy in buys:
+                    counts[buy] = max(counts[buy], 1)
+                    known.add(buy)
+            elif any(item in known for item in held):
+                known.update(buys)
 
     @staticmethod
     def earned_items(data, fixed):
@@ -425,6 +451,9 @@ class TrackerSession:
         are never assumed as unknowns: the logic proves them from what the player has, so a
         check behind one that is not earned yet shows blocked, not "logic unknown"."""
         events = {name for region in data.regions for name in region.get('events', {})}
+        # The remake's own events too (remake.json: "GC Lower Ledge Chests", "DMC Lower Grotto
+        # Chest"…): a chest behind one that is not earned yet is blocked (red), not unknown.
+        events |= {name for names in (getattr(data, 'remake', {}) or {}).get('events', {}).values() for name in names}
         return frozenset(events | set(fixed.values()))
 
     def _availability(self, snapshot, metadata):
@@ -445,6 +474,7 @@ class TrackerSession:
                     'Gold Skulltula Token', 'Heart Container', 'Piece of Heart'):
                 counts[item] = max(counts[item], amount)
         self.saved_counts(snapshot, metadata, logic.referenced, counts, known)
+        self.stand_ins(counts, known, logic.referenced)
         placements = {location: None for location in logic.location_names()}
         placements.update({location: None for location in logic.virtual})
         placements.update(self._fixed)
