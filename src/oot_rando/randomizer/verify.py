@@ -167,7 +167,8 @@ def verify(nup_path, seed_dir):
     # Reconstruct both alternate-talk rewards from the spoiler, rather than
     # accepting the generator's fallback configuration as independent evidence.
     npc_gifts = {}
-    for key, location in (('goron', 'GC Rolling Goron as Adult'), ('zora', 'ZD King Zora Thawed')):
+    for key, location in (('goron', 'GC Rolling Goron as Adult'), ('zora', 'ZD King Zora Thawed'),
+                          ('big_poes', 'Market 10 Big Poes')):
         gid = 'npc#' + location
         placement = next((p for p in full if p['id'] == gid), None)
         if placement:
@@ -659,9 +660,15 @@ def verify(nup_path, seed_dir):
             if skips.get('big_poes'):
                 from oot_rando.patching import big_poes
                 if path in {f'Event/EventFlow/{big_poes.FLOW}.bfevfl.zs', f'Event/EventFlow/{big_poes.FLOW}.110.bfevfl.zs'}:
-                    if skips['big_poes'] != ((manifest.get('settings') or {}).get('full') or {}).get('big_poe_count'):
+                    full_settings = (manifest.get('settings') or {}).get('full') or {}
+                    # Older seeds: the 2nd reward's count alone (the 1st left at 5).
+                    count, first = (skips['big_poes'] if isinstance(skips['big_poes'], list)
+                                    else (skips['big_poes'], big_poes.VANILLA_FIRST))
+                    from oot_rando.logic import rando_options
+                    drawn = rando_options.big_poe_counts(full_settings, manifest['seed_id'])
+                    if (first, count) != drawn:
                         raise ValueError('Big Poe count differs from the settings.')
-                    original = big_poes.patch_flow(original, skips['big_poes'])
+                    original = big_poes.patch_flow(original, count, first)
                     report['big_poes'] = skips['big_poes']
             if skips.get('cuccos'):
                 if path in {f'Event/EventFlow/{cuccos.FLOW}.bfevfl.zs', f'Event/EventFlow/{cuccos.FLOW}.110.bfevfl.zs'}:

@@ -345,6 +345,73 @@ class TrackerSession:
             self._logic_error = str(error)
         return self._logic
 
+    def logic_ages(self):
+        """{check id: {'child', 'adult'}}: the ages the logic lets get each check, with every item
+        (one sweep, kept for the seed). The map uses it for checks on maps both ages share (a
+        dungeon): the age switch then shows a check only for the ages that can get it. Remake
+        events count by their own rule; souls never decide an age. {} without logic."""
+        cached = getattr(self, '_logic_ages', None)
+        if cached is not None:
+            return cached
+        result = {}
+        logic = self._get_logic()
+        if logic is not None:
+            try:
+                result = self._compute_logic_ages(logic)
+            except Exception:                       # noqa: BLE001 - no ages: the map shows both
+                result = {}
+        self._logic_ages = result
+        return result
+
+    def _compute_logic_ages(self, logic):
+        from oot_rando.logic.rules import age_member
+        graph = (self.metadata or {}).get('logic') or {}
+        souls = ({item for _, _, items in graph.get('exits', ()) for item in items}
+                 | {item for items in (graph.get('locations') or {}).values() for item in items}
+                 | {item for members in logic.virtual.values() for m in members if m.startswith('Souls|')
+                    for item in m.split('|')[1:]})
+        everything = {item: 9 for item in set(logic.data.item_table) | set(logic.referenced) | souls}
+        everything['Gold Skulltula Token'] = 100
+        placements = {location: None for location in logic.location_names()}
+        placements.update({location: None for location in logic.virtual})
+        placements.update(self._fixed or {})
+        state, _, _ = logic.sweep(placements, logic.new_state(everything))
+        events = {}
+        for region_name, region in logic.regions.items():
+            for event, rule in region['events']:
+                for age in ('child', 'adult'):
+                    if region_name in state.reached[age] and rule(state, state.counts, age):
+                        events.setdefault(event, set()).add(age)
+
+        def member_ok(member, age):
+            if member.startswith('Souls|'):
+                return True
+            only, location = split_age_member(member)
+            return (not only or only == age) and logic.accessible(state, age_member(age, location))
+        result = {}
+        for gid, row in (self.metadata or {}).get('checks', {}).items():
+            location = self.logic_location(gid, row)
+            if not location:
+                continue
+            members = logic.virtual.get(location)
+            if members is None:
+                ages = {age for age in ('child', 'adult') if logic.accessible(state, age_member(age, location))}
+            else:
+                others = [m for m in members if not m.startswith('Souls|')]
+                if not others:                       # a remake event: its own rule's ages
+                    named = [m.split('|', 1)[1] for m in members if not m.startswith('Souls|Soul (')]
+                    if not named:
+                        continue
+                    ages = set.intersection(*(events.get(name, set()) for name in named))
+                elif row.get('logic') in ('area', 'group'):
+                    aged = [m for m in others if split_age_member(m)[0]] or others
+                    ages = {age for age in ('child', 'adult') if any(member_ok(m, age) for m in aged)}
+                else:
+                    ages = {age for age in ('child', 'adult') if all(member_ok(m, age) for m in others)}
+            if ages:
+                result[gid] = ages
+        return result
+
     def inventory(self):
         """Observed inventory: ({item: level}, items readable in the save, items the seed tracks)."""
         with self._lock:
@@ -371,6 +438,8 @@ class TrackerSession:
                 known.add(item)
                 if snapshot['bool'][key]:
                     counts[item] = max(counts[item], rule.get('count', 1))
+            elif snapshot['bool'] and item.startswith('Soul ('):
+                known.add(item)         # a save read without the soul's flag: not found yet (01/12)
         return counts, known
 
     # Locations whose item never moves with these settings, given to the logic as the N64

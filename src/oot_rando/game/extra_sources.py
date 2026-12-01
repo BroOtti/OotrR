@@ -78,9 +78,13 @@ N64_POTS = {
 }
 # …or a region with no pot of its own: being there is enough.
 N64_POT_REGIONS = {'GerudoFortress#pots#12401477347800941236': 'GF Storms Grotto'}   # adult, Song of Storms
-# Pots that exist only while the castle collapses, after Ganondorf: no logic reaches them.
+# Pots no logic can promise, filler only: those that exist only while the castle collapses
+# (after Ganondorf), and the store room crates on child Link's sneaking route to Zelda: a guard
+# shuts the castle gate behind the Ocarina of Time scene (Ryan, 01/12), so a second visit is not
+# certain. (The pots near the ladder stay reachable: HC Garden rule.)
 AFTER_GANONDORF = frozenset(('GanonCastle#pots#13784984248963672668', 'GanonCastle#pots#15046736084248795685',
-                             'GanonCastle#pots#7057323129962538362', 'GanonCastle#pots#1337254747199514230'))
+                             'GanonCastle#pots#7057323129962538362', 'GanonCastle#pots#1337254747199514230',
+                             'HyruleCastle#crates#5862372604076992768', 'HyruleCastle#crates#5507607260679107783'))
 
 # The rest, by the remake's name of the pot (the team sheet's): the N64 pot, chest or region of
 # the same room, whose rule the remake's pot takes (30/11). Where unsure of the room, the
@@ -290,7 +294,11 @@ NPC_GIFTS = (
     (('ZD King Zora Thawed',), (), 'SageOfWater', (('Event242', 'Obj_Armor_Zora'),)),
     (('GC Darunias Joy',), (), 'Dm_Goron_0030', (('Event127', 'Item_Gauntlet_Goron'),)),
     (('Kak Anju as Child',), (), 'Minigame_CatchCucco', (('Event181', 'Item_Bottle'),)),
-    (('Market 10 Big Poes',), (), 'Npc_Hylia_048_BottleShop', (('Event329', 'Item_Bottle'),)),
+    # The Poe collector's two rewards (flow read 01/12, patching/big_poes.py): the bottle at the
+    # 5th Big Poe (a remake reward: its rule is the remake event of the same name), the gold
+    # rupee at the 10th (the AP location; big_poe_count).
+    ((), ('Souls|Market Big Poes 1st Reward',), 'Npc_Hylia_048_BottleShop', (('Event329', 'Item_Bottle'),)),
+    (('Market 10 Big Poes',), (), 'Npc_Hylia_048_BottleShop', (('Event330', 'Obj_Rupee_Gold'),)),
     (('LLR Talons Chickens',), (), 'Minigame_FindOutCucco', (('Event23', 'Item_Bottle_Milk'),)),
     (('Kak 10 Gold Skulltula Reward',), (), 'GatheringTokenGold', (('Event398', 'Item_Wallet_Medium'),)),
     (('Kak 20 Gold Skulltula Reward',), (), 'GatheringTokenGold', (('Event75', 'Item_AgonyStone'),)),
@@ -591,7 +599,8 @@ def scan_event_sources(members, read_event, gifts):
         return flows[path]
 
     for source, ap, guards, sites in gifts:
-        gid = ('npc#' if source == 'npc' else source + '#') + ap[0]
+        own = ap[0] if ap else guards[0].split('|', 1)[-1]     # a remake reward: named by its event
+        gid = ('npc#' if source == 'npc' else source + '#') + own
         first = sites[0][2]
         entry = _entry(source, 'event', gid, 'Npc', first, actor_item(first, ''))
         entry.update(kind='exact' if len(ap) == 1 else 'group', ap=list(ap), guards=list(guards),
@@ -673,13 +682,125 @@ def kokiri_spot(entry):
 # Physically identified sources must keep their own mechanism instead of the
 # conjunction of every AP check of their type in the area. The cemetery wall
 # drop is adult-only; the soil Skulltula is a separate child check.
+# Remake-only rupees and hearts lying in the open: in logic once their logic region is reached
+# (Ryan, 01/12: the Zora River rupees lie along the river, past the boulders). Label pattern ->
+# region.
+FREESTANDING_REGIONS = (
+    (r'^ZR Rupee \d+$', 'Zora River'),
+)
+
+# Checks the whole-area rule left "logic unknown" (Ryan, 01/12: clear them all), by label.
+# The original randomizer's own locations where it has them (its freestanding rupees and
+# hearts): label pattern -> AP locations (the check is one of them; \1 is the label's number).
+LABEL_LOCATIONS = (
+    (r'^Dampe Race Rupee (\d)$', (r'Graveyard Dampe Race Rupee \1',)),
+    (r'^KF Sarias Heart \d$', tuple(f'KF Sarias House Recovery Heart {i}' for i in range(1, 5))),
+    (r'^KF Bean Platform Rupee \d$', tuple(f'KF Bean Platform Green Rupee {i}' for i in range(1, 7))
+     + ('KF Bean Platform Red Rupee',)),
+    (r'^KF Shop Rupee$', ('KF Shop Blue Rupee',)),
+    (r'^KF Rupee Behind Crawlspace \d$', ('KF Boulder Maze Blue Rupee 1', 'KF Boulder Maze Blue Rupee 2')),
+    (r'^KF Fado Bridge Rupee$', ('KF End of Bridge Blue Rupee',)),
+    (r'^DMC Lower Scarecrow Rupee \d$', tuple(f'DMC Adult Green Rupee {i}' for i in range(1, 7))
+     + ('DMC Adult Red Rupee',)),
+    # The remake calls it the storms grotto; its six rupees are the cow grotto's of the N64.
+    (r'^DMT Storms Grotto Rupee \d$', tuple(f'DMT Cow Grotto Green Rupee {i}' for i in range(1, 7))),
+    (r'^ZF Underwater Rupee \d+$', tuple(f'ZF Bottom Green Rupee {i}' for i in range(1, 19))),
+    (r'^LH Lab Rupee \d$', tuple(f'LH Lab Dive Red Rupee {i}' for i in range(1, 4))),
+    (r'^LH Lab Roof PoH$', ('LH Freestanding PoH',)),
+    (r'^LLR Tower Crawlspace PoH$', ('LLR Freestanding PoH',)),
+)
+
+# The others: label pattern -> (logic region reached, remake event also needed or None). The
+# events (remake.json) hold the item each needs: bombs or the hammer for big rocks, the hammer
+# for megaton rocks, the scarecrow, diving… Regions marked "guess" were chosen from the map.
+LABEL_RULES = (
+    (r'^KF Central Pond Rupee \d$', 'Kokiri Forest', None),
+    (r"^KF Mido's Rock Circle", 'Kokiri Forest', None),
+    (r'^KF Small Rock ', 'Kokiri Forest', None),
+    (r'^KF Near (Know It All|Know it All|Twins) .*Pot \d$', 'Kokiri Forest', None),
+    (r'^KF Underwater Rupee by Shop$', 'Kokiri Forest', 'KF Underwater Rupee Reach'),
+    # The N64's roof hearts and lake rupees are a child's: the remake's copies are on the adult map.
+    (r'^KF Sarias Roof Heart \d$', 'Kokiri Forest', None),
+    (r'^LH Outside Water Temple Rupee \d$', 'Lake Hylia', 'LH Underwater Rupees Reach'),
+    (r'^HF East Pond Rupee \d$', 'Hyrule Field', None),
+    (r'^HF East Pond Grotto Rupee \d$', 'HF Southeast Grotto', None),          # guess
+    (r'^HF Bush Near ', 'Hyrule Field', None),
+    (r'^HF Big Rock Near GV \d$', 'Hyrule Field', 'HF Big Rocks Breakable'),
+    (r'^LH Outside ZD Rupee \d$', 'Lake Hylia', None),
+    (r'^LH Scarecrow by Warp Pad Rupee$', 'Lake Hylia', 'LH Scarecrow Rupee Reach'),
+    (r'^DMC Lower Rupee \d$', 'DMC Lower Local', None),
+    (r'^DMC Big Rock ', 'DMC Upper Local', 'DMC Big Rocks Breakable'),
+    (r'^DMC Megaton Rock ', 'DMC Lower Nearby', 'DMC Megaton Rocks Breakable'),
+    (r'^DMT Path to DMC Big Rock \d$', 'Death Mountain Summit', 'DMT Summit Big Rocks Breakable'),
+    (r'^DMT .*Megaton Rock', 'Death Mountain', 'DMT Megaton Rocks Breakable'),
+    (r'^GC (Boulder Maze|Outside Maze) Big Rock \d$', 'Goron City', 'GC Big Rocks Breakable'),
+    (r'^GC Boulder Maze Megaton Rock \d$', 'Goron City', 'GC Megaton Rocks Breakable'),
+    (r'^GV Big Rock Before Big Bridge$', 'Gerudo Valley', 'GV Big Rock Breakable'),
+    (r'^GV Megaton Rock \d$', 'GV Fortress Side', 'GV Megaton Rocks Breakable'),
+    (r'^LW Big Rock Near SFM Entrance$', 'LW Beyond Mido', 'LW Big Rock Breakable'),
+    (r'^ZR Big Rock Entrance \d$', 'ZR Front', 'ZR Big Rocks Breakable'),
+    (r'^ZD Grotto Rupee \d$', 'ZD Storms Grotto', None),
+    (r'^ZF Scarecrow Chest$', 'Zoras Fountain', 'ZF Scarecrow Chest Reach'),
+    (r'^KaK Skullhouse Grotto Hive \d$', 'Kak Open Grotto', None),               # guess
+    (r'^Colossus Silver Boulder Chest$', 'Desert Colossus', 'Colossus Silver Boulder Chest Reach'),
+    (r'^Fortress Grotto Chest$', 'GF Storms Grotto', None),
+    (r'^SFM Bomb Grotto Chest$', 'SFM Wolfos Grotto', None),                     # guess
+    (r'^Well Basement Big Rock \d$', 'Bottom of the Well Main Area', 'Well Big Rocks Breakable'),
+    (r'^DT Top Floor Recovery Heart \d$', 'Deku Tree Lobby', None),
+    (r'^Jabu B1 Southeast Room Chest$', 'Jabu Jabus Belly Main', None),
+    (r'^IC Block Puzzle SoT Chest$', 'Ice Cavern Spinning Blades', 'IC Block Puzzle SoT Chest Reach'),
+    (r'^FiT Fire Wall Chase Heart \d$', 'Fire Temple Upper', None),
+    (r'^FiT .*Megaton Rock', 'Fire Temple Upper', 'FiT Megaton Rocks Breakable'),
+    (r'^WT 2F East Room Chest$', 'Water Temple Dive', None),                     # guess
+    (r'^WT East 1st Floor Chest$', 'Water Temple Dive', None),                   # guess
+    (r'^WT 2F North Chest$', 'Water Temple River', None),                        # guess
+    (r'^WT Dragon Chest$', 'Water Temple Dragon Statue', None),                  # guess
+    (r'^WT Lower Central Pillar Chest$', 'Water Temple Lowered Water Levels', None),   # guess
+)
+
+
 KNOWN_SOURCE_LOCATIONS = {
     'Graveyard#gs#229475726653285413': 'Graveyard GS Wall',
     'Graveyard#gs#16798263777516949500': 'Graveyard GS Bean Patch',
     # DMC_heart_piece_2: matched with the Volcano heart as a group, it was filler only (the
     # Volcano one needs a child bean, out of the logic) though the Wall one is reachable (30/11).
     'DeathMountainCrater#free#10331043360028932045': 'DMC Wall Freestanding PoH',
+    # DMC_heart_piece_1, on the volcano: matched by nothing, it was filler only and AP's own
+    # location stayed listed beside it (team, 01/12). Child plants the bean, adult rides it.
+    'DeathMountainCrater#free#744856631664786545': 'DMC Volcano Freestanding PoH',
+    # Graveyard_heart_piece_1, on the crate ledge: the N64 location's own rule (01/12: it was
+    # matched to the whole Graveyard and showed "logic unknown").
+    'Graveyard#free#2157466067026784951': 'Graveyard Freestanding PoH',
 }
+
+
+def apply_label_rules(entries, logic, used=(), unmatched=False):
+    """Checks the whole-area rule leaves "logic unknown", by label (LABEL_LOCATIONS, LABEL_RULES):
+    map-based sources here, chests too (full_randomizer.prepare). ``area`` entries change, and with
+    ``unmatched`` the filler-only ones no AP location matched (remake chests in strict matching)."""
+    from oot_rando.game.check_names import entry_label
+    taken = set(used) | {l for e in entries.values() if e['kind'] in ('exact', 'group') for l in e['ap']}
+    for entry in entries.values():
+        if not (entry['kind'] == 'area' or (unmatched and entry['kind'] == 'junk'
+                                            and entry.get('reason') == 'no_reliable_ap_match')):
+            continue
+        label = re.sub(r'\s*\((?:child|adult)\)$', '', entry_label(entry) or '')
+        for pattern, locations in LABEL_LOCATIONS:
+            found = re.match(pattern, label)
+            if found:
+                locations = [found.expand(l) if '\\' in l else l for l in locations]
+                if all(l in logic.location_region for l in locations) and not taken & set(locations):
+                    entry.update(kind='exact' if len(locations) == 1 else 'group', ap=locations, reason=None)
+                    if len(locations) == 1:
+                        taken.add(locations[0])
+                break
+        else:
+            for pattern, region, event in LABEL_RULES:
+                if re.match(pattern, label):
+                    entry.update(kind='group', ap=[], reason=None,
+                                 guards=list(entry.get('guards', ())) + ['Region|' + region]
+                                 + (['Souls|' + event] if event else []))
+                    break
 
 
 def match_sources(entries, data, logic, used=()):
@@ -771,6 +892,22 @@ def match_sources(entries, data, logic, used=()):
             # Ryan, 30/11: a pot or crate of an overworld area is in logic once the area is
             # reached (lifting or rolling into it is all it asks), not once every check of the
             # area is. Dungeons keep the whole-dungeon rule: their pots sit behind its puzzles.
+            entry.update(kind='group', ap=[], guards=list(entry.get('guards', ())) + ['Region|' + region])
+    from oot_rando.game.check_names import entry_label
+    apply_label_rules(entries, logic, used)
+    for entry in entries.values():
+        label = entry_label(entry) or ''
+        for pattern, region in FREESTANDING_REGIONS:
+            if (entry['source'] == 'freestanding' and entry['kind'] == 'area' and not entry.get('spot')
+                    and re.match(pattern, label)):
+                entry.update(kind='group', ap=[], guards=list(entry.get('guards', ())) + ['Region|' + region])
+                break
+    for entry in entries.values():
+        region = AREA_REGIONS.get(entry['folder'])
+        if (entry['source'] == 'rocks' and entry['kind'] == 'area' and not entry.get('spot') and region
+                and 'Small Rock' in (entry_label(entry) or '')):
+            # A small rock is lifted by anyone, child or adult, with nothing: reaching its area is
+            # enough (Ryan, 01/12). Big rocks and boulders keep the area rule (strength, bombs…).
             entry.update(kind='group', ap=[], guards=list(entry.get('guards', ())) + ['Region|' + region])
     for entry in entries.values():
         region = TREE_REGIONS.get(entry['folder'])

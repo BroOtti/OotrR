@@ -461,6 +461,11 @@ BROKEN_SOURCES = frozenset({
     14131098108744088630,   # ZF_pot_6 (child; behind silver boulders)
     6542764537258522428, 15851182856759542692, 1454416379990914625, 4199675919137048754,   # FiT room10 crates 1-4
     16293430382336788523, 621843243819307036,   # Jabu room17 crates 1-2
+    # Spirit Temple lobby: each of its 4 pots has a second pot stacked on it, linked to a
+    # SupplyItemResetSystemActor. Only the plain pot appears; broken, its spot stays empty
+    # (Ryan, vanilla game, 01/12). The refill copies would hold items nobody can get.
+    103563951645462556, 14639467075158265290,   # SpT_room0_pot_1, 2 (left)
+    5871571106450718234, 16244368682301461195,  # SpT_room0_pot_5, 7 (right)
 })
 
 
@@ -587,10 +592,22 @@ CHEST_RULE_EVENTS = {
     'GoronCity#3870071239709713434': 'GC Silver Rock Chest',     # GC_chest_6 (-43, 114, -8)
     'HyruleField#17445672702269453589': 'LLR Ruins Hookshot Chest',  # LLR_chest_1 (-152, 162, 265)
     'DeathMountainCrater#9128916506605227251': 'DMC Lower Grotto Chest',  # DMC_chest_1, Hammer Grotto
+    'BottomOfTheWell#874970148260328653': 'Well Beamos Pitfall Room Chest',   # no AP chest there
+}
+# Chests the item matching left filler-only though AP has them by name (team sheet, 01/12: clear
+# every "logic unknown" check). Their own AP location, when no other chest took it.
+KNOWN_CHEST_LOCATIONS = {
+    'DodongoCavern#11582649900854566065': 'Dodongos Cavern Bomb Flower Platform Chest',
+    'DodongoCavern#7524527082521156886': 'Dodongos Cavern End of Bridge Chest',
+    'SpiritTemple#5309180490719879013': 'Spirit Temple Child Bridge Chest',
+    'GerudoTrainingGround#10743352138513225188': 'Gerudo Training Ground Maze Path Third Chest',
+    'GerudoTrainingGround#11683433230229591151': 'Gerudo Training Ground Maze Right Side Chest',
+    'Graveyard#16912540161937823130': 'Graveyard Shield Grave Chest',
 }
 # Chests the remake adds where AP has no chest at all (no AP location to match): each is a
 # location of its own, its rule the remake event of the same name (CHEST_RULE_EVENTS).
-REMAKE_ONLY_CHESTS = ('DeathMountainCrater#9128916506605227251',)   # DMC Hammer Grotto (blue rupee)
+REMAKE_ONLY_CHESTS = ('DeathMountainCrater#9128916506605227251',   # DMC Hammer Grotto (blue rupee)
+                      'BottomOfTheWell#874970148260328653')       # Well Beamos Pitfall Room Chest
 
 # One chest placed in two maps. The Kokiri Forest map holds a copy of the Lost Woods
 # ledge around the bridge, chest included: KokiriForest#4349272251343787229 at
@@ -738,6 +755,12 @@ def match_locations(groups, data, logic, mode='strict'):
             for entry in entries:
                 entry.update(kind='group', ap=options, reason=None)
             used.update(options)
+    # 2a. Chests whose AP location is known by name but the item matching misses (01/12).
+    for group_id, location in KNOWN_CHEST_LOCATIONS.items():
+        entry = pending.get(group_id)
+        if entry and entry['kind'] == 'junk' and location in ap_chests and location not in used:
+            entry.update(kind='exact', ap=[location], reason=None)
+            used.add(location)
     # 2b. Chests of the remake alone: a location of their own (REMAKE_ONLY_CHESTS).
     for group_id in REMAKE_ONLY_CHESTS:
         entry = pending.get(group_id)

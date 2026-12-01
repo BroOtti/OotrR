@@ -1,8 +1,8 @@
-"""Check places for the tracker's map view (tracker/map_places.py), on hand-made entries."""
+"""Check places for the tracker's map view (game/map_places.py), on hand-made entries."""
 import _src_path  # noqa: F401  (src on sys.path)
 import unittest
 
-from oot_rando.tracker import map_places as mp
+from oot_rando.game import map_places as mp
 
 CHILD = 'Banc/KokiriForest/KokiriForest_Child_Static.bcett.byml.zs'
 ADULT = 'Banc/KokiriForest/KokiriForest_Adult_Dynamic.bcett.byml.zs'

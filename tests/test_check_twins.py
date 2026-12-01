@@ -4,7 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from oot_rando.tracker import check_twins, map_places
+from oot_rando.tracker import check_twins
+from oot_rando.game import map_places
 
 
 def row(ident, name, zone='InsideTheDekuTree', logic='junk'):

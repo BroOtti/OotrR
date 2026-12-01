@@ -47,6 +47,18 @@ class SavedCountTests(unittest.TestCase):
         self.assertFalse(+counts)
 
 
+class SoulFlagTests(unittest.TestCase):
+    def test_a_soul_missing_from_a_read_save_is_not_found_yet(self):
+        metadata = {'inventory': [{'item': 'Soul (Keese)', 'hash': '7', 'count': 1},
+                                  {'item': 'Hookshot', 'hash': '8', 'count': 1}]}
+        counts, known = TrackerSession.observed_inventory({'bool': {1: True}, 'int': {}}, metadata)
+        self.assertIn('Soul (Keese)', known)
+        self.assertEqual(counts['Soul (Keese)'], 0)
+        self.assertNotIn('Hookshot', known)            # other items: still unknown when unread
+        counts, known = TrackerSession.observed_inventory({'bool': {}, 'int': {}}, metadata)
+        self.assertNotIn('Soul (Keese)', known)        # nothing read: nothing assumed
+
+
 class StandInTests(unittest.TestCase):
     REFERENCED = {'Buy Deku Nut (5)', 'Buy Deku Nut (10)', 'Buy Deku Stick (1)', 'Buy Deku Shield'}
 

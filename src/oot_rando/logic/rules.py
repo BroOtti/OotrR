@@ -35,7 +35,7 @@ AP_VANILLA_SETTINGS = {
     'deadly_bonks': 'normal', 'dungeon_shortcuts': [], 'entrance_shuffle': False,
     'shuffle_dungeon_entrances': False, 'shuffle_interior_entrances': False,
     'shuffle_overworld_entrances': False, 'warp_songs': False, 'plant_beans': False,
-    'free_scarecrow': False, 'big_poe_count': 10, 'chicken_count': 7,
+    'free_scarecrow': False, 'big_poe_count': 10, 'big_poe_first_count': 5, 'chicken_count': 7,
     'complete_mask_quest': False, 'disable_trade_revert': False, 'fix_broken_drops': False,
     'hints': 'none', 'keysanity': False, 'shuffle_scrubs': 'off', 'shuffle_pots': 'off',
     'shuffle_child_trade': 'vanilla', 'blue_fire_arrows': False, 'had_night_start': False,

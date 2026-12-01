@@ -36,6 +36,9 @@
    }
   },
   "DeathMountainTrail": {
+   "DMT Above DC PoH": {
+    "age": "adult"
+   },
    "DMT Biggoron": {
     "x": 11.755,
     "z": -130.113
@@ -49,6 +52,9 @@
    }
   },
   "DesertColossus": {
+   "Colossus Freestanding PoH": {
+    "age": "adult"
+   },
    "Colossus Great Fairy Reward": {
     "maps": [
      "DesertColossus_Child"
@@ -66,6 +72,56 @@
     ],
     "x": -125.24,
     "z": 10.753
+   },
+   "SpT Mirror Shield Chest": {
+    "age": "adult"
+   }
+  },
+  "DodongoCavern": {
+   "King Dodongo": {
+    "x": 14.215,
+    "z": -66.426,
+    "floor": "1F"
+   }
+  },
+  "FireTemple": {
+   "FiT Volvagia Heart": {
+    "x": -50.923,
+    "z": 1.268,
+    "floor": "1F"
+   },
+   "Volvagia": {
+    "x": -41.049,
+    "z": 4.101,
+    "floor": "1F"
+   }
+  },
+  "ForestTemple": {
+   "FoT Block Puzzle Room Pot 2": {
+    "x": -49.244,
+    "z": 18.995,
+    "floor": "1F"
+   },
+   "FoT Phantom Ganon Heart": {
+    "floor": "B2"
+   },
+   "Phantom Ganon": {
+    "x": -6.809,
+    "z": -56.021,
+    "floor": "B2"
+   }
+  },
+  "GanonCastle": {
+   "Outside Ganon's Castle GS": {
+    "age": "adult"
+   },
+   "Outside Ganon's Castle Great Fairy Reward": {
+    "maps": [
+     "GanonCastle"
+    ],
+    "x": 91.434,
+    "z": 318.648,
+    "age": "adult"
    }
   },
   "GerudoFortress": {
@@ -95,9 +151,13 @@
    }
   },
   "GerudoValley": {
+   "GV Ledge Chest": {
+    "age": "adult"
+   },
    "GV Silver Boulder Chest": {
     "x": 11.225,
-    "z": 35.594
+    "z": 35.594,
+    "age": "adult"
    }
   },
   "GoronCity": {
@@ -109,6 +169,15 @@
     "z": -40.54,
     "age": "child"
    },
+   "GC Maze Far Left Chest": {
+    "age": "adult"
+   },
+   "GC Maze Right Silver Boulder Chest": {
+    "age": "adult"
+   },
+   "GC Rolling Goron as Adult": {
+    "age": "both"
+   },
    "GC Sign Puzzle Fail Chest": {
     "x": -42.637,
     "z": 32.379
@@ -118,13 +187,99 @@
     "z": 29.207
    }
   },
+  "Graveyard": {
+   "Dampe Race Rupee 3 (adult)": {
+    "x": 51.772,
+    "z": 7.662
+   },
+   "Graveyard Dampe 3rd Race Chest (adult)": {
+    "x": -2.732,
+    "z": 79.187
+   },
+   "Graveyard Dampe 4th Race Chest (adult)": {
+    "x": -3.501,
+    "z": 75.09
+   },
+   "Graveyard Dampe Race Hookshot Chest": {
+    "x": -7.726,
+    "z": 74.449
+   },
+   "Graveyard Freestanding PoH": {
+    "age": "adult"
+   },
+   "Graveyard GS by Hut": {
+    "age": "adult"
+   },
+   "Graveyard PoH Chest": {
+    "x": 21.805,
+    "z": 23.413
+   },
+   "Song from Royal Family's Tomb": {
+    "maps": [
+     "Graveyard_Child"
+    ],
+    "x": 48.069,
+    "z": 2.469
+   }
+  },
+  "HountedWasteland": {
+   "Wasteland Chest": {
+    "age": "adult"
+   },
+   "Wasteland GS": {
+    "age": "adult"
+   }
+  },
   "HyruleCastle": {
+   "HC Front Gate Pot 1": {
+    "age": "child"
+   },
+   "HC Front Gate Pot 2": {
+    "age": "child"
+   },
+   "HC GS Storms Grotto": {
+    "age": "child"
+   },
+   "HC GS Tree": {
+    "age": "child"
+   },
    "HC Great Fairy Reward": {
     "maps": [
      "HyruleCastle"
     ],
     "x": 60.677,
-    "z": -63.035
+    "z": -63.035,
+    "age": "child"
+   },
+   "HC Hedges Tree": {
+    "age": "child"
+   },
+   "HC Near Ladder Pot 3": {
+    "age": "child"
+   },
+   "HC Near Ladder Pot 4": {
+    "age": "child"
+   },
+   "HC Store Room Crate 1": {
+    "x": -27.811,
+    "z": -167.368
+   },
+   "HC Storms GRotto Pot 1": {
+    "age": "child"
+   },
+   "HC Storms GRotto Pot 2": {
+    "age": "child"
+   },
+   "HC Storms Grotto Tree": {
+    "age": "child"
+   },
+   "Song from Impa": {
+    "maps": [
+     "HyruleCastle"
+    ],
+    "x": -1.487,
+    "z": -152.13,
+    "age": "child"
    }
   },
   "HyruleField": {
@@ -133,7 +288,11 @@
      "HyruleField_Child"
     ],
     "x": 39.51,
-    "z": 27.474
+    "z": 27.474,
+    "age": "adult"
+   },
+   "HF Fairy Secret Chest Near GV": {
+    "age": "child"
    },
    "HF Ocarina of Time Item": {
     "maps": [
@@ -150,6 +309,78 @@
     "x": 13.188,
     "z": 46.709,
     "age": "child"
+   }
+  },
+  "IceCavern": {
+   "IC Back Room Pot 1": {
+    "age": "adult"
+   },
+   "IC Back Room Pot 2": {
+    "age": "adult"
+   },
+   "IC Block Puzzle SoT Chest": {
+    "age": "adult"
+   },
+   "IC Compass Chest": {
+    "age": "adult"
+   },
+   "IC East Room Pot 1": {
+    "x": 78.344,
+    "z": -1.382,
+    "age": "adult"
+   },
+   "IC East Room Pot 2": {
+    "age": "adult"
+   },
+   "IC First Room Pot 1": {
+    "age": "adult"
+   },
+   "IC GS Block Puzzle": {
+    "age": "adult"
+   },
+   "IC GS East Room": {
+    "age": "adult"
+   },
+   "IC GS Spinning Blade": {
+    "age": "adult"
+   },
+   "IC Iron Boots Chest": {
+    "age": "adult"
+   },
+   "IC Map Chest": {
+    "age": "adult"
+   },
+   "IC Second Hallway Pot 1": {
+    "age": "adult"
+   },
+   "IC Second Hallway Pot 2": {
+    "age": "adult",
+    "x": -5.212,
+    "z": 17.487,
+    "floor": "1F"
+   },
+   "Sheik in Ice Cavern": {
+    "maps": [
+     "IceCavern"
+    ],
+    "x": -46.606,
+    "z": 37.22,
+    "floor": "1F",
+    "age": "adult"
+   }
+  },
+  "InsideJabuJabuBelly": {
+   "Barinade": {
+    "x": 38.699,
+    "z": -100.801,
+    "floor": "2F"
+   }
+  },
+  "InsideTheDekuTree": {
+   "Queen Gohma": {
+    "x": -0.344,
+    "z": 59.838,
+    "floor": "B2"
    }
   },
   "KakarikoVillage": {
@@ -200,12 +431,19 @@
     "z": 74.675,
     "age": "child"
    },
+   "Kak Open Grotto Chest": {
+    "x": -25.105,
+    "z": 12.661
+   },
    "Kak Shooting Gallery Reward": {
     "maps": [
      "KakarikoVillage_Child"
     ],
     "x": -67.626,
     "z": 62.037,
+    "age": "adult"
+   },
+   "Kak Windmill Freestanding PoH": {
     "age": "adult"
    },
    "Sheik in Kakariko": {
@@ -248,7 +486,7 @@
     "z": -17.619
    },
    "KF Hyrule Exit Gift from Saria": {
-    "age": "child",
+    "age": "both",
     "maps": [
      "KokiriForest_Child"
     ],
@@ -257,7 +495,8 @@
    },
    "KF Kokiri Sword Chest": {
     "x": -80.938,
-    "z": 34.473
+    "z": 34.473,
+    "age": "child"
    },
    "KF Mido House Chest 1": {
     "x": -57.212,
@@ -274,6 +513,10 @@
    "KF Mido House Chest 4": {
     "x": -47.767,
     "z": -38.613
+   },
+   "KF Sarias Roof Heart 2 (child)": {
+    "x": -8.55,
+    "z": 16.02
    },
    "KF Storms Grotto Chest": {
     "x": -51.627,
@@ -308,7 +551,11 @@
      "LonLonRanch_Child"
     ],
     "x": -54.285,
-    "z": 197.954
+    "z": 197.954,
+    "age": "child"
+   },
+   "LLR Tower Chest": {
+    "age": "adult"
    },
    "Song from Malon": {
     "maps": [
@@ -322,7 +569,8 @@
   "LostWood": {
    "LW Bean Patch Chest By Bridge": {
     "x": -48.239,
-    "z": 78.682
+    "z": 78.682,
+    "age": "adult"
    },
    "LW Deku Scrub Grotto Front": {
     "maps": [
@@ -331,19 +579,29 @@
     "x": 21.631,
     "z": -70.301
    },
+   "LW Deku Scrub Near Bridge": {
+    "maps": [
+     "LostWood_Child"
+    ],
+    "x": -38.775,
+    "z": 77.492,
+    "age": "child"
+   },
    "LW Deku Theater Mask of Truth": {
     "maps": [
      "LostWood_Child"
     ],
     "x": 32.836,
-    "z": -38.85
+    "z": -38.85,
+    "age": "child"
    },
    "LW Deku Theater Skull Mask": {
     "maps": [
      "LostWood_Child"
     ],
     "x": 25.568,
-    "z": -32.275
+    "z": -32.275,
+    "age": "child"
    },
    "LW GS Bean Pad Near Deku Theater": {
     "x": 14.057,
@@ -370,10 +628,19 @@
      "LostWood_Child"
     ],
     "x": 41.066,
-    "z": 7.916
+    "z": 7.916,
+    "age": "child"
    }
   },
   "Market": {
+   "Market 10 Big Poes": {
+    "x": 16.71,
+    "z": 50.283
+   },
+   "Market Big Poes 1st Reward": {
+    "x": 8.859,
+    "z": 54.264
+   },
    "Market Bombchu Bowling First Prize": {
     "maps": [
      "Market_Child"
@@ -406,15 +673,151 @@
    "Market Treasure Chest Game Reward": {
     "x": -65.384,
     "z": 11.028
+   },
+   "Rauru's Gift": {
+    "maps": [
+     "Market_Child"
+    ],
+    "x": 70.483,
+    "z": -35.08,
+    "age": "both"
+   },
+   "Sheik at Temple": {
+    "maps": [
+     "Market_Child"
+    ],
+    "x": 71.206,
+    "z": -35.948,
+    "age": "adult"
+   },
+   "ToT Light Arrows Cutscene": {
+    "maps": [
+     "Market_Child"
+    ],
+    "x": 78.005,
+    "z": -31.464,
+    "age": "adult"
+   },
+   "ToT Master Sword": {
+    "maps": [
+     "Market_Child"
+    ],
+    "x": 76.269,
+    "z": -35.08,
+    "age": "both"
+   }
+  },
+  "SacredForestMeadow": {
+   "SFM Bomb Grotto Chest": {
+    "x": 1.499,
+    "z": -86.391
+   },
+   "SFM Wolfos Grotto Chest": {
+    "x": -1.929,
+    "z": 53.104
+   },
+   "Sheik in Forest": {
+    "maps": [
+     "SacredForestMeadow_Child"
+    ],
+    "x": -6.322,
+    "z": -96.087,
+    "age": "adult"
+   },
+   "Song from Saria": {
+    "maps": [
+     "SacredForestMeadow_Child"
+    ],
+    "x": -0.161,
+    "z": -102.247,
+    "age": "child"
+   }
+  },
+  "ShadowTemple": {
+   "Bongo Bongo": {
+    "x": -132.074,
+    "z": 32.41,
+    "floor": "B4"
+   },
+   "Shadow Bongo Bongo Heart": {
+    "x": -126.679,
+    "z": 36.606,
+    "floor": "B4"
+   },
+   "Shadow Wind Tunnel Pot 1": {
+    "x": 97.302,
+    "z": -2.737,
+    "floor": "B3"
+   },
+   "Shadow Wind Tunnel Pot 2": {
+    "x": 101.982,
+    "z": -3.35,
+    "floor": "B3"
+   }
+  },
+  "SpiritTemple": {
+   "SpT Armos Switch Room Pot 2": {
+    "x": 53.821,
+    "z": -16.355
+   },
+   "SpT Twinrova Heart": {
+    "floor": "3F"
+   },
+   "Twinrova": {
+    "x": 4.71,
+    "z": -152.279,
+    "floor": "3F"
+   }
+  },
+  "WaterTemple": {
+   "Morpha": {
+    "x": 2.489,
+    "z": -82.244,
+    "floor": "3F"
    }
   },
   "ZoraDomain": {
+   "ZD Diving Minigame": {
+    "maps": [
+     "ZoraDomain_Child"
+    ],
+    "x": 23.583,
+    "z": -5.325,
+    "age": "child"
+   },
    "ZD King Zora Thawed": {
     "maps": [
      "ZoraDomain_Child"
     ],
     "x": 66.063,
     "z": 12.976
+   }
+  },
+  "ZoraFountain": {
+   "ZF Great Fairy Reward": {
+    "maps": [
+     "ZoraFountain_Child"
+    ],
+    "x": 61.239,
+    "z": 47.304
+   },
+   "ZF Hidden Cave Pot (adult)": {
+    "x": 67.105,
+    "z": 31.618
+   }
+  },
+  "ZoraRiver": {
+   "ZR Frogs Ocarina Game": {
+    "maps": [
+     "ZoraRiver_Child"
+    ],
+    "x": 9.225,
+    "z": -50.924,
+    "age": "child"
+   },
+   "ZR Open Grotto Chest": {
+    "x": -16.084,
+    "z": 16.248
    }
   }
  },
@@ -610,14 +1013,14 @@
    },
    {
     "to": "Market_Child",
-    "x": 48.681,
-    "z": 355.242,
+    "x": 59.732,
+    "z": 371.908,
     "angle": 180
    },
    {
-    "to": "CrumblingGanonCastle",
-    "x": 44.281,
-    "z": 244.595
+    "to": "InsideGanonCastle",
+    "x": 46.258,
+    "z": 245.461
    }
   ],
   "HyruleField_Child": [
@@ -900,6 +1303,100 @@
   ]
  },
  "groups": {
+  "DodongoCavern": [
+   {
+    "name": "King Dodongo",
+    "x": 10.581,
+    "z": -78.02,
+    "checks": [
+     [
+      "DodongoCavern",
+      "DC King Dodongo Heart"
+     ],
+     [
+      "DodongoCavern",
+      "King Dodongo"
+     ]
+    ],
+    "floor": "1F"
+   }
+  ],
+  "FireTemple": [
+   {
+    "name": "FiT Big Lava Room Pots",
+    "x": 13.285,
+    "z": 21.363,
+    "checks": [
+     [
+      "FireTemple",
+      "FiT Big Lava Room Pot 1"
+     ],
+     [
+      "FireTemple",
+      "FiT Big Lava Room Pot 2"
+     ],
+     [
+      "FireTemple",
+      "FiT Big Lava Room Pot 3"
+     ]
+    ],
+    "floor": "1F"
+   },
+   {
+    "name": "Volvagia",
+    "x": -41.555,
+    "z": -0.457,
+    "checks": [
+     [
+      "FireTemple",
+      "FiT Volvagia Heart"
+     ],
+     [
+      "FireTemple",
+      "Volvagia"
+     ]
+    ],
+    "floor": "1F"
+   }
+  ],
+  "ForestTemple": [
+   {
+    "name": "Phantom Ganon",
+    "x": -0.019,
+    "z": -45.09,
+    "checks": [
+     [
+      "ForestTemple",
+      "FoT Phantom Ganon Heart"
+     ],
+     [
+      "ForestTemple",
+      "Phantom Ganon"
+     ]
+    ],
+    "floor": "B2"
+   },
+   {
+    "name": "FoT Block Puzzle Room Pots",
+    "x": -49.4,
+    "z": 16.301,
+    "checks": [
+     [
+      "ForestTemple",
+      "FoT Block Puzzle Room Pot 1"
+     ],
+     [
+      "ForestTemple",
+      "FoT Block Puzzle Room Pot 2"
+     ],
+     [
+      "ForestTemple",
+      "FoT Block Puzzle Room Pot 3"
+     ]
+    ],
+    "floor": "1F"
+   }
+  ],
   "GerudoFortress_Adult": [
    {
     "name": "Horseback Archery",
@@ -950,6 +1447,63 @@
     ]
    }
   ],
+  "Graveyard_Child": [
+   {
+    "name": "Dampe Race",
+    "x": 0.3,
+    "z": -10.793,
+    "checks": [
+     [
+      "Graveyard",
+      "Dampe Race Rupee 1 (adult)"
+     ],
+     [
+      "Graveyard",
+      "Dampe Race Rupee 2 (adult)"
+     ],
+     [
+      "Graveyard",
+      "Dampe Race Rupee 3 (adult)"
+     ],
+     [
+      "Graveyard",
+      "Dampe Race Rupee 4 (adult)"
+     ],
+     [
+      "Graveyard",
+      "Dampe Race Rupee 5 (adult)"
+     ],
+     [
+      "Graveyard",
+      "Dampe Race Rupee 6 (adult)"
+     ],
+     [
+      "Graveyard",
+      "Dampe Race Rupee 7 (adult)"
+     ],
+     [
+      "Graveyard",
+      "Dampe Race Rupee 8 (adult)"
+     ],
+     [
+      "Graveyard",
+      "Graveyard Dampe Race Hookshot Chest"
+     ],
+     [
+      "Graveyard",
+      "Graveyard Dampe 2nd Race Chest (adult)"
+     ],
+     [
+      "Graveyard",
+      "Graveyard Dampe 3rd Race Chest (adult)"
+     ],
+     [
+      "Graveyard",
+      "Graveyard Dampe 4th Race Chest (adult)"
+     ]
+    ]
+   }
+  ],
   "HountedWasteland_Child": [
    {
     "name": "Mirage Desert Structure",
@@ -985,8 +1539,8 @@
    },
    {
     "name": "HC Near Ladder Pots",
-    "x": 17.193,
-    "z": -124.898,
+    "x": 16.606,
+    "z": -125.552,
     "checks": [
      [
       "HyruleCastle",
@@ -997,6 +1551,110 @@
       "HC Near Ladder Pot 4"
      ]
     ]
+   },
+   {
+    "name": "HC Front Gate Pots",
+    "x": 23.689,
+    "z": -63.213,
+    "checks": [
+     [
+      "HyruleCastle",
+      "HC Front Gate Pot 1"
+     ],
+     [
+      "HyruleCastle",
+      "HC Front Gate Pot 2"
+     ]
+    ]
+   },
+   {
+    "name": "HC Store Room Crates",
+    "x": -19.208,
+    "z": -125.552,
+    "checks": [
+     [
+      "HyruleCastle",
+      "HC Store Room Crate 1"
+     ],
+     [
+      "HyruleCastle",
+      "HC Store Room Crate 2"
+     ]
+    ]
+   }
+  ],
+  "IceCavern": [
+   {
+    "name": "IC Second Hallway Pots",
+    "x": -6.734,
+    "z": 13.12,
+    "checks": [
+     [
+      "IceCavern",
+      "IC Second Hallway Pot 1"
+     ],
+     [
+      "IceCavern",
+      "IC Second Hallway Pot 2"
+     ]
+    ],
+    "floor": "1F"
+   }
+  ],
+  "InsideJabuJabuBelly": [
+   {
+    "name": "Barinade",
+    "x": 42.397,
+    "z": -108.167,
+    "checks": [
+     [
+      "InsideJabuJabuBelly",
+      "Jabu Jabus Belly Barinade Heart"
+     ],
+     [
+      "InsideJabuJabuBelly",
+      "Barinade"
+     ]
+    ],
+    "floor": "2F"
+   }
+  ],
+  "InsideTheDekuTree": [
+   {
+    "name": "DT Top Floor Recovery Hearts",
+    "x": -3.44,
+    "z": -11.706,
+    "checks": [
+     [
+      "InsideTheDekuTree",
+      "DT Top Floor Recovery Heart 1"
+     ],
+     [
+      "InsideTheDekuTree",
+      "DT Top Floor Recovery Heart 2"
+     ],
+     [
+      "InsideTheDekuTree",
+      "DT Top Floor Recovery Heart 3"
+     ]
+    ],
+    "floor": "3F"
+   },
+   {
+    "name": "Queen Gohma",
+    "x": -29.124,
+    "z": 47.164,
+    "checks": [
+     [
+      "InsideTheDekuTree",
+      "DT Queen Gohma Heart"
+     ],
+     [
+      "InsideTheDekuTree",
+      "Queen Gohma"
+     ]
+    ],
+    "floor": "B2"
    }
   ],
   "KakarikoVillage_Child": [
@@ -1045,6 +1703,59 @@
       "KaK Skullhouse Grotto Hive 3 (adult)"
      ]
     ]
+   },
+   {
+    "name": "Kak Impas House Pots",
+    "x": -50.094,
+    "z": 91.434,
+    "checks": [
+     [
+      "KakarikoVillage",
+      "Kak Impas House Pot 1 (child)"
+     ],
+     [
+      "KakarikoVillage",
+      "Kak Impas House Pot 2 (child)"
+     ],
+     [
+      "KakarikoVillage",
+      "Kak Impas House Pot 3 (child)"
+     ],
+     [
+      "KakarikoVillage",
+      "Kak Impas House Pot 4 (child)"
+     ]
+    ]
+   },
+   {
+    "name": "Kak Outside Grannys Cauldron Pots",
+    "x": -17.056,
+    "z": 30.325,
+    "checks": [
+     [
+      "KakarikoVillage",
+      "KaK Outside Grannys Cauldron Pot 1 (child)"
+     ],
+     [
+      "KakarikoVillage",
+      "KaK Outside Grannys Cauldron Pot 2 (child)"
+     ]
+    ]
+   },
+   {
+    "name": "Kak Near Potion Shop Pots",
+    "x": -42.591,
+    "z": 12.544,
+    "checks": [
+     [
+      "KakarikoVillage",
+      "KaK Near Potion Shop Pot 1 (child)"
+     ],
+     [
+      "KakarikoVillage",
+      "KaK Near Potion Shop Pot 2 (child)"
+     ]
+    ]
    }
   ],
   "KokiriForest_Child": [
@@ -1053,10 +1764,6 @@
     "x": -51.653,
     "z": -37.903,
     "checks": [
-     [
-      "KokiriForest",
-      "KF Mido House Chest 4"
-     ],
      [
       "KokiriForest",
       "KF Mido House Chest 1"
@@ -1068,6 +1775,82 @@
      [
       "KokiriForest",
       "KF Mido House Chest 3"
+     ],
+     [
+      "KokiriForest",
+      "KF Mido House Chest 4"
+     ]
+    ]
+   },
+   {
+    "name": "KF Near Twins House Pots",
+    "x": 6.453,
+    "z": 20.408,
+    "checks": [
+     [
+      "KokiriForest",
+      "KF Near Twins House Pot 1 (child)"
+     ],
+     [
+      "KokiriForest",
+      "KF Near Twins House Pot 2 (child)"
+     ]
+    ]
+   },
+   {
+    "name": "KF Sarias Hearts",
+    "x": -11.796,
+    "z": 18.349,
+    "checks": [
+     [
+      "KokiriForest",
+      "KF Sarias Heart 1 (child)"
+     ],
+     [
+      "KokiriForest",
+      "KF Sarias Heart 2 (child)"
+     ],
+     [
+      "KokiriForest",
+      "KF Sarias Heart 3 (child)"
+     ],
+     [
+      "KokiriForest",
+      "KF Sarias Heart 4 (child)"
+     ]
+    ]
+   },
+   {
+    "name": "KF Sarias Roof Hearts",
+    "x": -8.829,
+    "z": 18.349,
+    "checks": [
+     [
+      "KokiriForest",
+      "KF Sarias Roof Heart 1 (child)"
+     ],
+     [
+      "KokiriForest",
+      "KF Sarias Roof Heart 2 (child)"
+     ],
+     [
+      "KokiriForest",
+      "KF Sarias Roof Heart 3 (child)"
+     ]
+    ]
+   },
+   {
+    "name": "KF Near Know it All Brothers House Pots",
+    "x": -79.125,
+    "z": -5.114,
+    "checks": [
+     [
+      "KokiriForest",
+      "KF Near Know It All Brothers House Pot 1 (child)"
+     ],
+     [
+      "KokiriForest",
+      "KF Near Know it All Brothers House Pot 2 (child)"
      ]
     ]
    }
@@ -1189,6 +1972,148 @@
      [
       "Market",
       "Market Guard House Child Pot 20 (child)"
+     ]
+    ]
+   },
+   {
+    "name": "Hyrule Castle Town Big Poes",
+    "x": 14.941,
+    "z": 54.153,
+    "checks": [
+     [
+      "Market",
+      "Market Big Poes 1st Reward"
+     ],
+     [
+      "Market",
+      "Market 10 Big Poes"
+     ]
+    ]
+   }
+  ],
+  "ShadowTemple": [
+   {
+    "name": "Shadow Wind Tunnel Pots",
+    "x": 99.604,
+    "z": -4.194,
+    "checks": [
+     [
+      "ShadowTemple",
+      "Shadow Wind Tunnel Pot 1"
+     ],
+     [
+      "ShadowTemple",
+      "Shadow Wind Tunnel Pot 2"
+     ]
+    ],
+    "floor": "B3"
+   },
+   {
+    "name": "Bongo Bongo",
+    "x": -138.328,
+    "z": 26.007,
+    "checks": [
+     [
+      "ShadowTemple",
+      "Shadow Bongo Bongo Heart"
+     ],
+     [
+      "ShadowTemple",
+      "Bongo Bongo"
+     ]
+    ],
+    "floor": "B4"
+   },
+   {
+    "name": "Shadow Ferry Room 2nd Scarecrow Pots",
+    "x": -157.026,
+    "z": -36.163,
+    "checks": [
+     [
+      "ShadowTemple",
+      "Shadow Ferry Room 2nd Scarecrow Pot 1"
+     ],
+     [
+      "ShadowTemple",
+      "Shadow Ferry Room 2nd Scarecrow Pot 2"
+     ],
+     [
+      "ShadowTemple",
+      "Shadow Ferry Room 2nd Scarecrow Pot 3"
+     ]
+    ],
+    "floor": "B4"
+   }
+  ],
+  "SpiritTemple": [
+   {
+    "name": "SpT Armos Switch Room Pots",
+    "x": 51.578,
+    "z": -21.656,
+    "checks": [
+     [
+      "SpiritTemple",
+      "SpT Armos Switch Room Pot 1"
+     ],
+     [
+      "SpiritTemple",
+      "SpT Armos Switch Room Pot 2"
+     ]
+    ],
+    "floor": "3F"
+   },
+   {
+    "name": "Twinrova",
+    "x": -0.009,
+    "z": -79.048,
+    "checks": [
+     [
+      "SpiritTemple",
+      "SpT Twinrova Heart"
+     ],
+     [
+      "SpiritTemple",
+      "Twinrova"
+     ]
+    ],
+    "floor": "3F"
+   }
+  ],
+  "WaterTemple": [
+   {
+    "name": "Morpha",
+    "x": -4.089,
+    "z": -72.111,
+    "checks": [
+     [
+      "WaterTemple",
+      "WT Morpha Heart"
+     ],
+     [
+      "WaterTemple",
+      "Morpha"
+     ]
+    ],
+    "floor": "3F"
+   }
+  ],
+  "ZoraRiver_Child": [
+   {
+    "name": "ZR Storms Grotto Pots",
+    "x": -78.033,
+    "z": -16.78,
+    "checks": [
+     [
+      "ZoraRiver",
+      "ZR Storms Grotto Pot 1 (child)"
+     ],
+     [
+      "ZoraRiver",
+      "ZR Storms Grotto Pot 2 (child)"
+     ],
+     [
+      "ZoraRiver",
+      "ZR Storms Grotto Pot 3 (child)"
      ]
     ]
    }

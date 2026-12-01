@@ -37,6 +37,10 @@ UI_TEXTURES = ('LocalMapFloorBg', 'LocalMapFloorBg_Mask', 'FloorTabBtnCursorLine
                'MapIconCollectSkullSign_00', 'MapIconBoss_01', 'MapIconMagicBean_00',
                'MapIconGreatFairy_00', 'MapIconShopGeneral_00', 'MapIconShopMask_00',
                'MapIconMiniGameTarget_00', 'MapIconSign_00',
+               # the item picker's pause screens: their backgrounds and slot frames (item_picker)
+               'MenuBgA_00', 'MenuBgB_00', 'MenuBgC_00', 'MenuBgC_01', 'MenuBgC_02', 'MenuBgC_03',
+               'MenuBtnActive_00', *(f'MenuBtnBase_{i:02d}' for i in range(27)), 'CollectHeartBase_00',
+               'CollectHeartPiece_00',
                WORLD_TEXTURE, 'MapLocationNameBgFill_00', 'MapLocationNameBgOutline_00',
                'MapTexWorldGanonCastle_00')
 # Item icons, one file each (UI/Tex/Icon/<name>.bntx.zs): keys, the token, the rupee.
@@ -601,6 +605,8 @@ class MapImages:
             names.append(name)
         names += ['UI/' + name for name in UI_TEXTURES]
         names += ['Icon/' + name for name in ITEM_ICONS]
+        from oot_rando.tracker import item_picker          # the item picker's icons, read once
+        names += ['Icon/' + name for name in item_picker.icon_names() if name not in ITEM_ICONS]
         for calibration in self.load_table().values():
             for name in [calibration.get('texture')] + [f['texture'] for f in calibration.get('floors') or ()]:
                 if name and name not in names:

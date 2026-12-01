@@ -26,6 +26,7 @@ from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from oot_rando.gui import theme
 from oot_rando.tracker import custom_maps as cm
+from oot_rando.tracker import item_picker
 from oot_rando.tracker import map_images as mi
 from oot_rando.tracker import map_model as mm
 from oot_rando.tracker import map_pins
@@ -241,17 +242,28 @@ class MapView:
             # Each check on its own area's map: boss rewards by their heart, Lake Hylia off Hyrule
             # Field's layouts, a check in two areas' layouts on its own one.
             keep = [area for area, _, _ in mm.MERGED_AREAS if self.has_picture(area)]
+            tracker = getattr(self.app, 'tracker', None)
+            ages = tracker.logic_ages() if tracker is not None and hasattr(tracker, 'logic_ages') else {}
             placed = mm.merged_areas(mm.named_zones(mm.own_places(mm.sub_area_places(mm.boss_places(
-                mm.shared_places(mm.fixed_ages(self.rows)))))), keep)
+                mm.shared_places(mm.fixed_ages(mm.logic_ages(self.rows, ages))))))), keep)
             rows, self.into = mm.one_age(placed)         # one map per area: young and adult together
+            self.unpinned = rows                         # the game's own places: they set the floors' heights
             if self.pins.rename_maps(self.into):         # links and placed checks move to that map
                 self.save_pins()
             age = self.age.get()                         # only what that age can get (both: both)
-            applied = [row for row in mm.shared_places(self.pins.apply(placed)) if age in mm.row_ages(row)]
-            every = mm.one_age(self.pins.apply(placed))[0]
+            pinned = self.pinned_itself
+            applied = [row for row in mm.shared_places(mm.boss_follow(self.pins.apply(placed), pinned))
+                       if age in mm.row_ages(row)]
+            every = mm.one_age(mm.boss_follow(self.pins.apply(placed), pinned))[0]
             self.every = every                               # every age's checks
             self.pinned = ((id(self.rows), self.pins.version, age), mm.one_age(applied)[0])
         return self.pinned[1]
+
+    def pinned_itself(self, row):
+        """Whether the pin editor moved this check itself (in any of its areas)."""
+        name = row.get('name')
+        areas = {place.get('area') for place in row.get('places') or ()} | {row.get('zone')}
+        return any(self.pins.get(area, name) for area in areas if area)
 
     def area_maps(self):
         """[(map, label, checks)]: every area of the seed, the age's own map where the two ages'
@@ -524,6 +536,7 @@ class MapView:
                     return check.floor
                 return cm.level_of(levels, check.y)
             totals = mm.floor_counts(mm.map_checks(self.shown(), self.current, self.show_filler.get()), floor_of)
+            self.boss_floors = self.floors_of_boss(floor_of)
             floor = self.floor.get(self.current)
             if floor not in names:
                 floor = '1F' if '1F' in names else names[0]
@@ -539,7 +552,12 @@ class MapView:
         key = (self.current, id(self.rows), self.pins.version, shapes is not None)
         if self.floor_cache[0] != key:
             every = mm.map_checks(self.shown(), self.current, True)   # filler too: same floors either way
-            self.floor_cache = (key, mm.assign_floors(every, shapes or [(n, None) for n in names]))
+            game = set()
+            for c in mm.map_checks(getattr(self, 'unpinned', None) or self.shown(), self.current, True):
+                game.add((c.x, c.z, c.y))
+            own = [c for c in every if (c.x, c.z, c.y) in game]
+            moved = [c for c in every if (c.x, c.z, c.y) not in game]
+            self.floor_cache = (key, mm.assign_floors(own, shapes or [(n, None) for n in names], extra=moved))
         assignment = self.floor_cache[1]
 
         def floor_of(check):
@@ -547,6 +565,7 @@ class MapView:
                 return check.floor
             return assignment.get((check.x, check.z, check.y), names[0])
         totals = mm.floor_counts(mm.map_checks(self.shown(), self.current, self.show_filler.get()), floor_of)
+        self.boss_floors = self.floors_of_boss(floor_of)
         floor = self.floor.get(self.current)
         if floor not in names:                     # first visit: the way in (1F), else the busiest floor
             floor = '1F' if totals.get('1F') else max(names, key=lambda n: totals.get(n, 0))
@@ -554,6 +573,13 @@ class MapView:
         self.set_floor_buttons(names, totals)
         self.floor_var.set(floor)
         return floor_of, floor, shapes is not None
+
+    BOSS_CATEGORIES = ('full_boss', 'full_bossheart')
+
+    def floors_of_boss(self, floor_of):
+        """The floors the dungeon's boss checks (its reward, its heart container) are shown on."""
+        return {floor_of(check) for check in mm.map_checks(self.shown(), self.current, True)
+                if check.category in self.BOSS_CATEGORIES}
 
     def set_floor_buttons(self, names, totals):
         """The dungeon's floors, top floor first, as drawn in the floor column on the map."""
@@ -921,6 +947,13 @@ class MapView:
                 self.canvas.create_rectangle(*box, outline='#f2d48a', width=2)
             self.canvas.create_text(cx, cy, text=name, fill='#fff4d6' if selected else '#d8c49a',
                                     font=(self.app.fonts.small[0], 14 if selected else 12, 'bold'))
+            if name in getattr(self, 'boss_floors', ()):     # the boss's floor: the game's boss icon on it
+                bx = box[2] - 13                         # on the button, at its right side
+                photo = self.icon_photo('boss', 20)
+                if photo is not None:
+                    self.canvas.create_image(bx, cy, image=photo)
+                else:
+                    self.canvas.create_oval(bx - 7, cy - 7, bx + 7, cy + 7, fill='#b8322a', outline='#2a1d12', width=2)
             self.floor_boxes.append((name, box))
 
     def floor_at(self, event):
@@ -946,6 +979,8 @@ class MapView:
     def icon_photo(self, icon, size, grey=False):
         """The game's own picture for ``icon`` (mm.ICONS), sized; greyed for a cleared check.
         None for the plain square, or while the art is being read from the game."""
+        if isinstance(icon, str) and icon.startswith(item_picker.PREFIX):
+            return self.picker_photo(icon[len(item_picker.PREFIX):], size, grey)
         art = mm.ICONS.get(icon, (None, None))[1]
         if not art:
             return None
@@ -972,10 +1007,41 @@ class MapView:
             return image
         return self.ui_photo(('icon', icon, size, grey), make)
 
+    def picker_photo(self, key, size, grey=False):
+        """An item of the item picker (item_picker key), sized; greyed for a collected check.
+        None while the game's icon is being read."""
+        def make():
+            from PIL import ImageEnhance
+            if key.startswith('shape:'):
+                image = item_picker.drawn(key, size)
+            else:
+                image = self.art(key, (size, size))
+                if image is None:
+                    return None
+                image = fitted(image, size)
+            if grey:
+                alpha = image.getchannel('A')
+                image = ImageEnhance.Brightness(ImageEnhance.Color(image).enhance(0.0)).enhance(0.8)
+                image.putalpha(alpha)
+            return image
+        return self.ui_photo(('picker', key, size, grey), make)
+
+    def check_icon(self, check):
+        """A check's icon in the card: the item the player picked for it, else its own."""
+        key = item_picker.item_of(self.notes.get(check.id))
+        if key:
+            return item_picker.PREFIX + key
+        if check.category in mm.INSPECTABLE_CATEGORIES:   # not set yet: a plain blue square (Ryan, 01/12)
+            return UNSET
+        return self.icon_of(check.area, check.name, check.category)
+
     def draw_tile(self, canvas, x, y, size, status, icon):
         """One check in the card or the pinned column: the game's icon (greyed once done), or the
         plain status square when it has no icon. With the accessibility icons, the status shape
         sits in the icon's corner."""
+        if icon == UNSET:                             # an inspectable check with no item set yet
+            draw_square(canvas, x, y, size - 4, status, self.icons.get())
+            return
         photo = self.icon_photo(icon, size, grey=status == 'cleared')
         if photo is None:
             draw_square(canvas, x, y, size if icon != 'square' else min(size, SQUARE), status, self.icons.get())
@@ -985,22 +1051,48 @@ class MapView:
         if self.icons.get():
             draw_square(canvas, x + half - 4, y + half - 4, 9, status, True)
 
+    def checks_left(self, marker):
+        """How many checks of a group (several checks on one marker) are not marked done; 0 for a
+        single check."""
+        if len(marker.checks) < 2:
+            return 0
+        return sum(1 for check in marker.checks if not self.states.get(check.id, {}).get('completed'))
+
     def draw_marker(self, marker, view):
         x, y = view.to_screen(marker.x, marker.z)
         size = SQUARE                          # on the map: the status square (icons are in the card)
-        draw_square(self.canvas, x, y, size, marker.status, self.icons.get())
+        picked = item_picker.item_of(self.notes.get(marker.checks[0].id)) if len(marker.checks) == 1 else None
+        photo = self.picker_photo(picked, TILE - 4, grey=marker.status == 'cleared') if picked else None
+        if photo is not None:                  # an item the player picked: its icon on a tile of the status
+            size = TILE
+            draw_square(self.canvas, x, y, size, marker.status, False)
+            self.canvas.create_image(x, y, image=photo)
+            if self.icons.get():
+                draw_square(self.canvas, x + size / 2 - 3, y + size / 2 - 3, 9, marker.status, True)
+        else:
+            draw_square(self.canvas, x, y, size, marker.status, self.icons.get())
         if marker.by_hand:                     # no save flag here: only a click clears it
             r = 3
             cx, cy = x - size / 2, y - size / 2
             self.canvas.create_oval(cx - r, cy - r, cx + r, cy + r, fill='#ffffff', outline='#1f2a24')
-        if len(marker.checks) > 1 and not marker.name:     # a named group shows no count
-            self.canvas.create_text(x + size / 2 + 1, y - size / 2 - 1, anchor='sw', text=str(len(marker.checks)),
-                                    fill='#ffffff', font=self.app.fonts.small)
+        left = self.checks_left(marker)
+        if left:                               # groups: the checks not done yet (none: no badge)
+            text = str(left)
+            r = 7 if len(text) == 1 else 9     # a round badge on the square's top-right corner
+            bx, by = x + size / 2, y - size / 2
+            photo = self.ui_photo(('count_badge', r), lambda: count_badge(r))   # smooth edges
+            if photo is not None:
+                self.canvas.create_image(bx + 0.5, by + 0.5, image=photo)
+            else:
+                self.canvas.create_oval(bx - r, by - r, bx + r, by + r, fill='#fff4d6', outline='#1f2a24', width=1.5)
+            self.canvas.create_text(bx, by, text=text, fill='#000000',
+                                    font=(self.app.fonts.small[0], 8 if len(text) > 1 else 9, 'bold'))
         if any(c.id in self.pinned_ids for c in marker.checks):   # pinned: a push pin on its corner
             photo = self.ui_photo(('map_pin', 15), lambda: map_pin(15))
             if photo is not None:
                 self.canvas.create_image(x + size / 2 + 1, y - size / 2 - 1, image=photo)
-        written = ([self.group_note(marker)] if len(marker.checks) > 1 else []) + list(marker.notes.values())
+        written = ([self.group_note(marker)] if len(marker.checks) > 1 else []) + [
+            note for note in marker.notes.values() if not item_picker.item_of(note)]
         written = [w for w in dict.fromkeys(written) if w]
         if written:
             text = ', '.join(written)
@@ -1096,7 +1188,8 @@ class MapView:
         if hovered is not None:
             parts = [mm.shown_name(hovered.name)] if len(marker.checks) > 1 else []
             if marker.notes.get(hovered.id):
-                parts.append(f'Note: {marker.notes[hovered.id]}')
+                note = marker.notes[hovered.id]
+                parts.append(f'Item: {item_picker.label_of(note)}' if item_picker.item_of(note) else f'Note: {note}')
             if parts:
                 lines.append(' · '.join(parts))
         footer = '\n'.join(lines)
@@ -1135,8 +1228,7 @@ class MapView:
         tile_boxes = []
         for index, check in enumerate(marker.checks):
             cx = left + pad + CARD_TILE / 2 + index * (CARD_TILE + gap)
-            self.draw_tile(canvas, cx, row_y, CARD_TILE, marker.statuses[check.id],
-                           self.icon_of(check.area, check.name, check.category))
+            self.draw_tile(canvas, cx, row_y, CARD_TILE, marker.statuses[check.id], self.check_icon(check))
             if check.id == self.card_tile:
                 canvas.create_rectangle(cx - CARD_TILE / 2 - 2, row_y - CARD_TILE / 2 - 2,
                                         cx + CARD_TILE / 2 + 2, row_y + CARD_TILE / 2 + 2, outline='#f2c94c', width=2)
@@ -1146,7 +1238,7 @@ class MapView:
                                fill=colors['muted'] if 'muted' in colors else colors['text'], font=fonts.small)
         if footer_item is not None:            # below the icons, never over them
             canvas.coords(footer_item, left + pad, row_y + CARD_TILE / 2 + 6)
-            canvas.tag_lower(back, footer_item)
+            canvas.tag_lower(back, title)       # the card under both texts: under the title, made first
         # The card touches its marker, so the pointer can move from one to the other.
         self.card = {'box': (min(left, x - TILE / 2), top, max(left + width, x + TILE / 2), top + height),
                      'marker': marker, 'buttons': boxes, 'tiles': tile_boxes}
@@ -1273,10 +1365,17 @@ class MapView:
             for index, row in enumerate(rows):
                 cx = 10 + CARD_TILE / 2 + (index % per_row) * (CARD_TILE + gap)
                 cy = y + CARD_TILE / 2 + (index // per_row) * (CARD_TILE + gap)
-                status = mm.check_status(row, self.states.get(row['id'], {}))
+                picked = item_picker.item_of(self.notes.get(row['id']))
+                status = mm.check_status(row, self.states.get(row['id'], {}),
+                                         () if picked else mm.INSPECTABLE_CATEGORIES)
                 area = next((p.get('area') for p in row.get('places') or () if p.get('area')), '')
-                self.draw_tile(canvas, cx, cy, CARD_TILE, status, self.icon_of(area, row.get('name', ''),
-                                                                             row.get('category', '')))
+                if picked:
+                    icon = item_picker.PREFIX + picked
+                elif row.get('category') in mm.INSPECTABLE_CATEGORIES:
+                    icon = UNSET                         # not set yet: a plain blue square
+                else:
+                    icon = self.icon_of(area, row.get('name', ''), row.get('category', ''))
+                self.draw_tile(canvas, cx, cy, CARD_TILE, status, icon)
                 self.pinned_boxes.append(((cx - CARD_TILE / 2, cy - CARD_TILE / 2, cx + CARD_TILE / 2, cy + CARD_TILE / 2),
                                           'tick', row))
             if not rows:
@@ -1292,6 +1391,7 @@ class MapView:
                 note = self.notes.get(row['id'])
                 if not note:
                     continue
+                note = item_picker.label_of(note)
                 text = f'Note: {note}' if len(rows) == 1 else f'{mm.shown_name(row.get("name", ""))} · Note: {note}'
                 item = canvas.create_text(10, y, anchor='nw', text=text, fill='#000000', width=width - 20,
                                           font=(fonts.small[0], fonts.small[1], 'bold'))
@@ -1358,7 +1458,7 @@ class MapView:
             return
         rows = self.shown()
         area = self.map_area()
-        own = [row for row in rows if not row.get('places') and row.get('zone') == area]
+        own = [row for row in rows if not row.get('places') and mm.home_area(row.get('zone')) == area]
         if not own and not any(row.get('zone') == area for row in rows):
             # A map whose area is no zone of the tracker: fall back on the regions drawn here.
             regions = {row.get('region') for row in self.rows for place in row.get('places') or ()
@@ -1504,7 +1604,10 @@ class MapView:
             return
         if self.pin_drag is not None:                        # pin editor: move this check
             x, z = view.to_world(event.x, event.y)
-            self.pins.set(self.pin_drag.area, self.pin_drag.name, x=x, z=z)
+            # On a dungeon map it stays on the floor shown: without one, its height put it
+            # back on another floor and it vanished from under the mouse (Volvagia, 01/12).
+            floor = self.floor.get(self.current) if self.floor_list() else None
+            self.pins.set(self.pin_drag.area, self.pin_drag.name, x=x, z=z, **({'floor': floor} if floor else {}))
             self.drag = (event.x, event.y, True)
             self.hover = None
             self.draw()
@@ -1567,7 +1670,10 @@ class MapView:
         inside = self.card_at(event)
         if inside is not None and not self.editing.get():
             if inside[0] == 'tile':                      # right-click an icon: tick it too
-                self.toggle(inside[1].id)
+                if inside[1].category in mm.INSPECTABLE_CATEGORIES:   # a shop shelf: pick its item too
+                    self.item_menu(inside[1], event)
+                else:
+                    self.toggle(inside[1].id)
             return                                       # notes: only with the note button
         if self.editing.get() and self.current:
             link = self.link_at(event)
@@ -1586,7 +1692,11 @@ class MapView:
                 self.pin_menu(marker.checks[0], event)
             return
         if len(marker.checks) == 1:                      # right-click a square: tick it (notes: the card's button)
-            self.toggle(marker.checks[0].id)
+            check = marker.checks[0]
+            if check.category in mm.INSPECTABLE_CATEGORIES:   # a shop shelf…: what is on it, too
+                self.item_menu(check, event)
+                return
+            self.toggle(check.id)
 
     # ---- pin editor ----------------------------------------------------------------------
     def pin_menu(self, check, event):
@@ -1858,8 +1968,113 @@ class MapView:
         if selection:
             self.toggle(selection[0])
 
+    def item_menu(self, check, event):
+        """Right-click on a check whose item can be seen (a shop shelf): pick the item, clear it,
+        or tick the check."""
+        menu = tk.Menu(self.canvas, tearoff=False)
+        menu.add_command(label=mm.shown_name(check.name), state='disabled')
+        picked = item_picker.item_of(self.notes.get(check.id))
+        menu.add_command(label='Set item…', command=lambda: self.pick_item(check))
+        if picked:
+            menu.add_command(label=f'Clear item ({item_picker.LABELS[picked]})',
+                             command=lambda: self.set_note(check.id, ''))
+        done = self.states.get(check.id, {}).get('completed')
+        menu.add_command(label='Mark as not done' if done else 'Mark as done', command=lambda: self.toggle(check.id))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def pick_item(self, check):
+        """The item picker: the game's Collection, Equipment and Items screens (and the rest), the
+        player's own game's icons. A click sets the check's item."""
+        window = tk.Toplevel(self.canvas)
+        window.title(f'Item at {mm.shown_name(check.name)}')
+        window.transient(self.canvas.winfo_toplevel())
+        notebook = ttk.Notebook(window)
+        notebook.pack(fill='both', expand=True, padx=8, pady=8)
+        scale = 0.68
+        hint = 'Click an item: it is noted for this check.'
+        name = tk.StringVar(value=hint)
+        ttk.Label(window, textvariable=name).pack(anchor='w', padx=10, pady=(0, 8))
+        current = item_picker.item_of(self.notes.get(check.id))
+        photos = []
+        missing = [False]
+        images = self.images()
+        menu = images.ui_image('MenuBgA_00')                      # the game's own pause-menu art
+        frames = {n: images.ui_image(f'MenuBtnBase_{n:02d}') for n in item_picker.FRAMES}
+
+        def choose(key):
+            window.destroy()
+            self.set_note(check.id, item_picker.PREFIX + key)
+
+        for screen in item_picker.SCREENS:
+            title, _, _, (width, height), slots = screen
+            page = tk.Canvas(notebook, width=width * scale, height=height * scale, background='#3a2a1c',
+                             highlightthickness=0)
+            notebook.add(page, text=title)
+            art = item_picker.page_art(screen, menu, frames) if menu is not None else None
+            if art is not None:
+                from PIL import Image, ImageTk
+                art = ImageTk.PhotoImage(art.resize((round(width * scale), round(height * scale)), Image.LANCZOS))
+                photos.append(art)
+                page.create_image(0, 0, anchor='nw', image=art)
+            else:
+                missing[0] = True
+            oval = None
+            if title == 'Equipment':                         # the game shows Link there: the name here
+                ox0, oy0, ox1, oy1 = (v * scale for v in item_picker.EQUIPMENT_OVAL)
+                oval = page.create_text((ox0 + ox1) / 2, (oy0 + oy1) / 2, text='', fill='#f2e6c8',
+                                        width=ox1 - ox0 - 40, justify='center',
+                                        font=(self.app.fonts.small[0], 14, 'bold'))
+            boxes = []
+            for x0, y0, x1, y1, frame, key, label in slots:
+                x0, y0, x1, y1 = x0 * scale, y0 * scale, x1 * scale, y1 * scale
+                boxes.append(((x0, y0, x1, y1), key, label))
+                if key == current:
+                    page.create_rectangle(x0, y0, x1, y1, outline='#f2d48a', width=3)
+                if art is None:
+                    page.create_rectangle(x0, y0, x1, y1, fill='#4a3826', outline='#2a1d12', width=2)
+                side = int(min(x1 - x0, y1 - y0) * 0.82)
+                photo = self.picker_photo(key, max(side, 16))
+                photos.append(photo)
+                if photo is not None:
+                    page.create_image((x0 + x1) / 2, (y0 + y1) / 2, image=photo)
+                else:
+                    missing[0] = True
+                    page.create_text((x0 + x1) / 2, (y0 + y1) / 2, text=label, fill='#f2e6c8', width=x1 - x0 - 6,
+                                     font=self.app.fonts.small)
+
+            def slot_at(event, boxes=boxes):           # the whole slot is the button, not only its icon
+                return next((found for found in boxes if found[0][0] <= event.x <= found[0][2]
+                             and found[0][1] <= event.y <= found[0][3]), None)
+
+            def moved(event, page=page, oval=oval, slot_at=slot_at):
+                found = slot_at(event)
+                text = found[2] if found else ''
+                name.set(text or hint)
+                page.configure(cursor='hand2' if found else '')
+                if oval is not None:
+                    page.itemconfigure(oval, text=text)
+
+            def clicked(event, slot_at=slot_at):
+                found = slot_at(event)
+                if found:
+                    choose(found[1])
+            page.bind('<Motion>', moved)
+            page.bind('<Button-1>', clicked)
+        if current:                                      # open on the page of the item already picked
+            for index, screen in enumerate(item_picker.SCREENS):
+                if any(slot[5] == current for slot in screen[4]):
+                    notebook.select(index)
+                    break
+        if missing[0]:
+            name.set('Some icons are still being read from your game: their names are shown meanwhile.')
+        window._photos = photos                          # keep the pictures alive with the window
+        window.bind('<Escape>', lambda event: window.destroy())
+        window.grab_set()
+
     def ask_note(self, check):
         current = self.notes.get(check.id, '')
+        if item_picker.item_of(current):              # a picked item: a text note replaces it
+            current = ''
         item = simpledialog.askstring(mm.shown_name(check.name), 'Note:',
                                       initialvalue=current, parent=self.canvas)
         if item is not None:
@@ -1925,6 +2140,27 @@ def glyph(kind, size, colour, filled=False):
     return image.resize((size, size), Image.LANCZOS)
 
 
+def count_badge(radius):
+    """The round badge behind a group's count: cream disc, dark rim and a soft shadow, drawn 4x
+    larger and scaled down so its edge stays smooth (Tk's own circles are jagged). RGBA image
+    centred on the disc."""
+    from PIL import Image, ImageDraw, ImageFilter
+    k = 4
+    side = (radius + 3) * 2
+    big = Image.new('RGBA', (side * k, side * k))
+    c = side * k / 2
+    shadow = Image.new('RGBA', big.size)
+    ImageDraw.Draw(shadow).ellipse((c - radius * k + k, c - radius * k + 2 * k, c + radius * k + k,
+                                    c + radius * k + 2 * k), fill=(20, 28, 24, 150))
+    big.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(k)))
+    draw = ImageDraw.Draw(big)
+    draw.ellipse((c - radius * k, c - radius * k, c + radius * k, c + radius * k), fill='#1f2a24')
+    rim = round(1.5 * k)
+    draw.ellipse((c - radius * k + rim, c - radius * k + rim, c + radius * k - rim, c + radius * k - rim),
+                 fill='#fff4d6')
+    return big.resize((side, side), Image.LANCZOS)
+
+
 def map_pin(size):
     """The push pin on a pinned check's corner: dark, filled, with a light edge to stand out on the
     map, leaning 45 degrees clockwise. RGBA PIL image, ``size`` square."""
@@ -1958,6 +2194,9 @@ def turned(image, angle):
         return image
     from PIL import Image
     return image.rotate(-angle, resample=Image.BICUBIC)
+
+
+UNSET = 'unset'          # the tile of an inspectable check (a shop shelf) whose item is not set yet
 
 
 def draw_square(canvas, x, y, size, status, shapes=True):

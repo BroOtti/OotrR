@@ -187,7 +187,9 @@ OPTION_TIPS = {
     'shuffle_enemy_spawns': 'Enemies only appear once you have found their soul. Bosses only: one soul per boss. '
                             'One soul per region: all enemies of a region at once. One soul per enemy type: '
                             'every kind of enemy has its own soul. A new game is required.',
-    'big_poe_count': 'The Poe collector gives his reward after this many Big Poes (vanilla: 10). '
+    'big_poe_first_count': 'The Poe collector gives his 1st reward after this many Big Poes (vanilla: 5). '
+                           'To be confirmed in game.',
+    'big_poe_count': 'The Poe collector gives his 2nd reward after this many Big Poes (vanilla: 10). '
                      'To be confirmed in game.',
     'chicken_count': 'The cucco lady in Kakariko gives her reward once this many of her cuccos are back in the '
                      'pen (vanilla: 7). Her lines name the new number. To be confirmed in game.',
@@ -218,7 +220,7 @@ SETTING_GROUPS = (
     ('Dungeon contents', '',
      ['shuffle_mapcompass', 'shuffle_smallkeys', 'key_rings', 'key_rings_list', 'shuffle_bosskeys']),
     ('Enemy souls', '', ['shuffle_enemy_spawns']),
-    ('Minigames', '', ['big_poe_count', 'chicken_count']),
+    ('Minigames', '', ['big_poe_first_count', 'big_poe_count', 'chicken_count']),
 )
 # Kept in settings files (older seeds, AP YAML), but never shown.
 HIDDEN_OPTIONS = ('progressive_order', 'progressive_strict', 'fast_chests')
@@ -270,6 +272,27 @@ class ListVar:
 
     def set(self, value):
         self.text.set(', '.join(value or ()))
+
+
+class CountOrRandomVar:
+    """A count option that can also be ``'random'``, shown as text in a drop-down."""
+
+    def __init__(self, value):
+        self.text = tk.StringVar(value=self.shown(value))
+
+    @staticmethod
+    def shown(value):
+        return 'Random' if value == 'random' else str(value)
+
+    def get(self):
+        text = self.text.get()
+        return 'random' if text == 'Random' else int(text)
+
+    def set(self, value):
+        self.text.set(self.shown(value))
+
+    def trace_add(self, mode, callback):
+        return self.text.trace_add(mode, callback)
 
 
 class ItemsVar:
@@ -1305,6 +1328,7 @@ class Application(PartiesPage):
         self.root.bind_all('<Key-slash>', self.focus_setting_search, add='+')
         for name in {o for opts in rando_options.CATEGORY_OPTIONS.values() for o, _, _ in opts}:
             self.full_vars[name].trace_add('write', lambda *args: self.sync_categories())
+        self.keep_big_poes_apart()
         self.show_setting_group(groups[0][0])
         self.apply_full(rando_options.preset('ap_defaults'), enable=True)
 
@@ -2163,6 +2187,14 @@ class Application(PartiesPage):
                     self.setting_rows[option.name]['marks'][1].configure(command=lambda: self.reset_option(option.name))
             else:
                 widget = None
+        elif option.kind == 'int' and option.random:
+            # A count or "Random" (drawn from the seed): a drop-down.
+            variable = CountOrRandomVar(option.default)
+            choices = ['Random'] + [str(v) for v in option.supported_ints if v != 'random']
+            widget = ttk.Combobox(parent, state='readonly', values=choices, textvariable=variable.text,
+                                  width=8) if parent else None
+            if widget:
+                widget.bind('<<ComboboxSelected>>', lambda event: describe(), add='+')
         elif option.kind == 'int':
             variable = tk.IntVar(value=option.default)
             widget = ttk.Spinbox(parent, from_=min(option.supported_ints), to=max(option.supported_ints), textvariable=variable, width=8, command=describe) if parent else None
@@ -2255,6 +2287,32 @@ class Application(PartiesPage):
 
     def full_value(self, option):
         return self.full_vars[option.name].get()
+
+    def keep_big_poes_apart(self):
+        """Big Poes to bring back: the 2nd reward always asks for at least one more than the 1st.
+        Raising the 1st to the 2nd lifts the 2nd; lowering the 2nd to the 1st lowers the 1st."""
+        first, second = self.full_vars.get('big_poe_first_count'), self.full_vars.get('big_poe_count')
+        if first is None or second is None:
+            return
+
+        def value(variable):
+            try:
+                return int(variable.get())
+            except (tk.TclError, ValueError):
+                return None
+
+        def first_changed(*args):
+            a, b = value(first), value(second)
+            if a is not None and b is not None and b <= a:
+                second.set(min(10, a + 1))
+
+        def second_changed(*args):
+            a, b = value(first), value(second)
+            if a is not None and b is not None and b <= a:
+                first.set(max(1, b - 1))
+
+        first.trace_add('write', first_changed)
+        second.trace_add('write', second_changed)
 
     def full_values(self):
         values = {option.name: self.full_value(option) for option in rando_options.OPTIONS
@@ -2880,6 +2938,8 @@ class Application(PartiesPage):
         try:
             manifest, catalogue = read_artifact(self.artifact)
             self.all_checks = catalogue['checks']
+            from oot_rando.tracker.map_model import remember_doubled
+            remember_doubled(self.all_checks)        # a check's child and adult copies keep their age
             self.map_spots = catalogue.get('map_spots') or []     # Map Tracker: places to name in the pin editor
             self.current_checks = self.without_twins()
             live = live_memory.LiveGameData() if live_memory.supported() else None
@@ -2933,7 +2993,8 @@ class Application(PartiesPage):
         """Gold Skulltulas named in the Map Tracker's pin editor: their actor's save flag ticks them."""
         if not self.tracker or not getattr(self.tracker, 'metadata', None):
             return
-        from oot_rando.tracker import map_pins, map_places
+        from oot_rando.tracker import map_pins
+        from oot_rando.game import map_places
         known = self.tracker.metadata.get('_known64') or set(self.tracker.metadata.get('known_bool64', []))
         refs = {}
         for ident, spot in map_places.named_spots(self.all_checks, self.map_spots, map_pins.Pins()).items():

@@ -72,7 +72,8 @@ class LogicTests(unittest.TestCase):
                          ['DMC Lower Grotto Chest', 'GC Hammer Rock Chest', 'GC Lower Ledge Chests', 'GC Maze Rocks',
                           'GC Silver Rock Chest',
                           'HF Fairy Memory Chest',
-                          'Kak Impas House Heart Piece', 'Kak Windmill Heart Piece', 'LLR Ruins Hookshot Chest'])
+                          'Kak Impas House Heart Piece', 'Kak Windmill Heart Piece', 'LLR Ruins Hookshot Chest',
+                          'Well Beamos Pitfall Room Chest'])
         self.logic.virtual = {'chest_6': rule_members({'id': 'GoronCity#3870071239709713434',
                                                        'ap': ['GC Maze Center Chest']}),
                               'chest_4': rule_members({'id': 'GoronCity#14647422914070455120', 'ap': []})}
@@ -332,9 +333,12 @@ class LogicTests(unittest.TestCase):
         events = {e for r in self.logic.regions.values() for e, _ in r['events']}
         self.assertIn('Met Zelda', events)
 
-    def test_saria_gift_waits_for_deku_tree(self):
-        self.assertNotIn('LW Gift from Saria', self.reachable({'LW Gift from Saria': None}))
-        self.assertIn('LW Gift from Saria', self.reachable({'LW Gift from Saria': None}, {'Deku Tree Clear': 1}))
+    def test_saria_gift_on_leaving_the_forest(self):
+        # 01/12, in game: with the forest closed_deku, Saria gives it before the Deku Tree.
+        self.assertIn('LW Gift from Saria', self.reachable({'LW Gift from Saria': None}))
+        closed = Logic(self.data, {'open_forest': 'closed'})
+        state, got, _ = closed.sweep({'LW Gift from Saria': None}, closed.new_state({}))
+        self.assertNotIn('LW Gift from Saria', got)                  # a closed forest still holds Link in
 
     def test_saria_song_waits_for_darunia(self):
         # Remake: Saria teaches her song after Darunia (Fire Stone quest), not on
@@ -553,13 +557,15 @@ class AreaPotTests(unittest.TestCase):
         self.assertNotIn('ShadowTemple', AREA_REGIONS)          # dungeons keep the whole-dungeon rule
         from oot_rando.game.extra_sources import BEYOND_THE_AREA
         self.assertIn('GanonCastle#pots#1337254747199514230', BEYOND_THE_AREA)   # crumbling castle
+        from oot_rando.game.extra_sources import AFTER_GANONDORF
+        self.assertIn('HyruleCastle#crates#5862372604076992768', AFTER_GANONDORF)   # store room: filler only
 
 
 class N64PotRuleTests(unittest.TestCase):
     def test_medigoron_pot_needs_bombs_hammer_or_strength(self):
         from oot_rando.game.extra_sources import N64_POTS, AFTER_GANONDORF
         self.assertEqual(N64_POTS['GoronCity#pots#5019133693822726830'], ('GC Medigoron Pot',))
-        self.assertEqual(len(AFTER_GANONDORF), 4)
+        self.assertEqual(len(AFTER_GANONDORF), 6)
 
 
 class N64PotNameTests(unittest.TestCase):
@@ -576,3 +582,13 @@ class N64PotNameTests(unittest.TestCase):
                     self.assertIn(member[len('Souls|'):], logic.referenced | {'HF Northwest Storms Grotto'})
                 else:
                     self.assertIn(member, logic.location_region)
+
+
+class BigPoeSameRuleTests(unittest.TestCase):
+    def test_both_rewards_share_the_sheet_rule(self):
+        import re
+        from oot_rando.paths import resource
+        text = resource('logic', 'world', 'remake.json').read_text(encoding='utf-8')
+        rule = lambda name: re.search(r'"' + name + r'": \{\s*"rule": "([^"]+)"', text).group(1)
+        self.assertEqual(rule('Market Big Poes 1st Reward'), 'is_adult and can_ride_epona and Bow and has_bottle')
+        self.assertEqual(rule('Market 10 Big Poes'), rule('Market Big Poes 1st Reward'))

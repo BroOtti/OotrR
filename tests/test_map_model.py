@@ -22,7 +22,8 @@ class Statuses(unittest.TestCase):
         self.assertEqual(mm.check_status(chest, {'access': 'available'}), 'available')
         self.assertEqual(mm.check_status(chest, {'access': 'blocked'}), 'blocked')
         self.assertEqual(mm.check_status(shop, {'access': 'blocked'}), 'inspectable')
-        self.assertEqual(mm.check_status(shop, {'access': 'available'}), 'available')
+        self.assertEqual(mm.check_status(shop, {'access': 'available'}), 'inspectable')   # blue until noted
+        self.assertEqual(mm.check_status(shop, {'access': 'available'}, inspectable=()), 'available')
         self.assertEqual(mm.check_status(chest, {'access': 'partial'}), 'unknown')
         self.assertEqual(mm.check_status(chest, {}), 'unknown')
 
@@ -59,14 +60,24 @@ class Markers(unittest.TestCase):
         found = mm.markers(self.rows, states, 'KokiriForest_Child', notes={'shop2': 'Hookshot'})
         self.assertEqual(len(found), 2)                                    # shelf + chest; junk hidden
         shelf = next(m for m in found if len(m.checks) == 2)
-        self.assertEqual(shelf.status, 'partial')
-        self.assertEqual(shelf.colour, mm.COLOURS['partial'])
+        self.assertEqual(shelf.status, 'inspectable')                     # nothing picked yet: blue
+        self.assertEqual(shelf.colour, mm.COLOURS['inspectable'])
         self.assertIn('Shop item 2: Inspectable  [Hookshot]', shelf.lines())
-        self.assertEqual(shelf.title(), '2 checks')
+        self.assertEqual(shelf.title(), 'Shop')                            # one marker per shop
+        picked = mm.markers(self.rows, states, 'KokiriForest_Child', notes={'shop1': 'item:Icon/Weapon_Range_Bow'})
+        self.assertEqual(next(m for m in picked if len(m.checks) == 2).statuses['shop1'], 'available')
         with_filler = mm.markers(self.rows, states, 'KokiriForest_Child', show_filler=True)
         self.assertEqual(len(with_filler), 3)
         self.assertEqual(next(m for m in with_filler if m.checks[0].id == 'junk').status, 'unknown')
-        self.assertEqual(mm.counts(found), {'available': 1, 'inspectable': 1, 'blocked': 1, 'partial': 1})
+        self.assertEqual(mm.counts(found), {'inspectable': 2, 'blocked': 1})
+
+    def test_a_shop_shows_its_shuffled_shelves_as_one_marker(self):
+        rows = [row(f's{i}', 10.0 + i * 3, 10.0, 'full_shop', name=f'KF Shop Item {i}') for i in (2, 7, 5)]
+        found = mm.markers(rows, {}, 'KokiriForest_Child')
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0].name, 'KF Shop')
+        self.assertEqual([c.name for c in found[0].checks], ['KF Shop Item 2', 'KF Shop Item 5', 'KF Shop Item 7'])
+        self.assertEqual(len(mm.markers(rows, {}, 'KokiriForest_Child', radius=-1)), 3)   # pin editor: apart
 
     def test_map_list(self):
         maps = mm.map_list(self.rows)
@@ -300,6 +311,8 @@ class PlacedByHand(unittest.TestCase):
             pins.set('KokiriForest', 'KF Gift from Saria', maps=['KokiriForest_Child'], x=-20.5, z=4.0, floor=None)
             placed = pins.apply(rows)
             self.assertEqual(placed[0]['places'], [{'map': 'KokiriForest_Child', 'area': 'KokiriForest',
+                                                    'x': -20.5, 'z': 4.0, 'y': 0.0, 'added': True},
+                                                   {'map': 'KokiriForest_Adult', 'area': 'KokiriForest',
                                                     'x': -20.5, 'z': 4.0, 'y': 0.0, 'added': True}])
             self.assertEqual(len(mm.markers(placed, {}, 'KokiriForest_Child')), 1)
             pins.set('KokiriForest', 'KF Gift from Saria', x=-21.0, z=5.0)      # dragged later
@@ -331,7 +344,8 @@ class LinkStatus(unittest.TestCase):
         s = lambda **k: {i: ({'access': v} if v != 'done' else {'completed': True}) for i, v in k.items()}
         self.assertEqual(mm.map_status(rows, s(a='available', b='available'), 'Deku'), 'available')
         self.assertEqual(mm.map_status(rows, s(a='available', b='blocked'), 'Deku'), 'partial')
-        self.assertEqual(mm.map_status(rows, s(a='blocked', b='unknown'), 'Deku'), 'blocked')
+        self.assertEqual(mm.map_status(rows, s(a='blocked', b='unknown'), 'Deku'), 'unknown')   # as its checks: maybe
+        self.assertEqual(mm.map_status(rows, s(a='blocked', b='blocked'), 'Deku'), 'blocked')
         self.assertEqual(mm.map_status(rows, s(a='done', b='available'), 'Deku'), 'available')
         self.assertEqual(mm.map_status(rows, s(a='done', b='done'), 'Deku'), 'cleared')
         self.assertIsNone(mm.map_status(rows, {}, 'Elsewhere'))
@@ -682,3 +696,71 @@ class GroupOfUnshuffledChecks(unittest.TestCase):
         self.assertEqual(mm.markers([], {}, 'Market_Child', show_filler=True, groups=groups, empty_groups=True), [])
         found = mm.markers(rows, {}, 'Market_Child', show_filler=True, groups=groups)
         self.assertEqual([c.name for c in found[0].checks], ['Market Guard House Child Pot 02'])
+
+
+class BossFollowTests(unittest.TestCase):
+    def test_a_boss_reward_follows_its_heart_unless_pinned_itself(self):
+        from oot_rando.tracker import map_model as mm
+        heart = {'id': 'h', 'category': 'full_bossheart', 'zone': 'ForestTemple', 'name': 'FoT Phantom Ganon Heart',
+                 'places': [{'map': 'ForestTemple', 'area': 'ForestTemple', 'x': 1.0, 'z': 2.0, 'floor': 'B2'}]}
+        boss = {'id': 'boss#Phantom Ganon', 'category': 'full_boss', 'zone': 'ForestTemple', 'name': 'Phantom Ganon',
+                'places': [{'map': 'ForestTemple', 'area': 'ForestTemple', 'x': 9.0, 'z': 9.0}]}
+        followed = mm.boss_follow([heart, boss], lambda row: False)
+        self.assertEqual(followed[1]['places'], heart['places'])
+        self.assertEqual(boss['places'][0]['x'], 9.0)                      # copied, not changed
+        own = mm.boss_follow([heart, boss], lambda row: row['name'] == 'Phantom Ganon')
+        self.assertEqual(own[1]['places'][0]['x'], 9.0)
+
+
+class MovedCheckFloorTests(unittest.TestCase):
+    def test_a_moved_check_never_moves_the_others(self):
+        from types import SimpleNamespace as C
+        from oot_rando.tracker import map_model as mm
+        floors = [('B1', lambda x, z: x < 0), ('1F', lambda x, z: x >= 0)]
+        game = [C(x=-5, z=0, y=0.0), C(x=-6, z=0, y=1.0), C(x=5, z=0, y=10.0), C(x=6, z=0, y=11.0)]
+        before = mm.assign_floors(game, floors)
+        moved = C(x=-7, z=0, y=30.0)                     # dragged far from its height
+        after = mm.assign_floors(game, floors, extra=[moved])
+        self.assertEqual({p: after[p] for p in before}, before)
+        self.assertIn((moved.x, moved.z, moved.y), after)
+
+
+class HandPlacedBothAgesTests(unittest.TestCase):
+    def test_a_check_placed_on_one_age_map_shows_on_both(self):
+        from oot_rando.tracker.map_pins import both_ages
+        self.assertEqual(both_ages(['ZoraFountain_Child']), ['ZoraFountain_Child', 'ZoraFountain_Adult'])
+        self.assertEqual(both_ages(['ZoraFountain_Child'], 'child'), ['ZoraFountain_Child'])
+        self.assertEqual(both_ages(['Market_Child'], 'adult'), ['Market_Adult'])        # set to adult: the adult map
+        self.assertEqual(both_ages(['Market_Adult', 'Market_Child'], 'adult'), ['Market_Adult'])
+        self.assertEqual(both_ages(['ZoraFountain_Adult'], 'both'), ['ZoraFountain_Adult', 'ZoraFountain_Child'])
+        self.assertEqual(both_ages(['InsideTheDekuTree']), ['InsideTheDekuTree'])
+        self.assertEqual(both_ages(['Market_Child']), ['Market_Child'])      # the adult Market is a ruin
+
+
+class LogicAgesTests(unittest.TestCase):
+    def test_a_shared_map_shows_a_check_only_for_the_ages_the_logic_allows(self):
+        rows = [{'id': 'a', 'name': 'FoT Map Chest', 'places': [{'map': 'ForestTemple', 'area': 'ForestTemple', 'age': None}]},
+                {'id': 'b', 'name': 'Both', 'places': [{'map': 'ForestTemple', 'area': 'ForestTemple'}]},
+                {'id': 'c', 'name': 'Pinned', 'places': [{'map': 'ForestTemple', 'area': 'ForestTemple', 'age': 'child'}]},
+                {'id': 'd', 'name': 'Field', 'places': [{'map': 'KokiriForest_Child', 'area': 'KokiriForest'}]}]
+        ages = {'a': {'adult'}, 'b': {'child', 'adult'}, 'c': {'adult'}, 'd': {'adult'}}
+        marked = {row['id']: mm.row_ages(row) for row in mm.logic_ages(rows, ages)}
+        self.assertEqual(marked['a'], {'adult'})
+        self.assertEqual(marked['b'], {'child', 'adult'})
+        self.assertEqual(marked['c'], {'child'})                  # its own age wins
+        self.assertEqual(marked['d'], {'child'})                  # an age's own map: left as it is
+        self.assertIs(mm.logic_ages(rows, {}), rows)
+
+
+class DoubledNameTests(unittest.TestCase):
+    def test_a_check_with_a_copy_for_each_age_keeps_its_age(self):
+        rows = [{'zone': 'KakarikoVillage', 'name': 'KaK Skullhouse Grotto Hive 1 (child)'},
+                {'zone': 'KakarikoVillage', 'name': 'KaK Skullhouse Grotto Hive 1 (adult)'},
+                {'zone': 'KokiriForest', 'name': 'KF Shop Rupee (child)'}]
+        try:
+            mm.remember_doubled(rows)
+            self.assertEqual(mm.shown_name('KaK Skullhouse Grotto Hive 1 (adult)'), 'KaK Skullhouse Grotto Hive 1 (adult)')
+            self.assertEqual(mm.shown_name('KF Shop Rupee (child)'), 'KF Shop Rupee')
+        finally:
+            mm.remember_doubled([])
+        self.assertEqual(mm.shown_name('KaK Skullhouse Grotto Hive 1 (adult)'), 'KaK Skullhouse Grotto Hive 1')

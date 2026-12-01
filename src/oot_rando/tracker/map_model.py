@@ -23,6 +23,8 @@ from dataclasses import dataclass, field
 import math
 import re
 
+from oot_rando.tracker import item_picker
+
 STATUSES = ('available', 'inspectable', 'partial', 'unknown', 'blocked', 'cleared')
 COLOURS = {'available': '#2fb344', 'inspectable': '#3b82f6', 'partial': '#f08c2e',
            'unknown': '#e8c32a', 'blocked': '#d63939', 'cleared': '#8a8f98'}
@@ -34,6 +36,9 @@ LABELS = {'available': 'Available', 'inspectable': 'Inspectable', 'partial': 'Pa
 # Checks whose item can be seen before it can be reached. Start with the obvious ones and grow
 # the list as players confirm others in game (Master Checklist).
 INSPECTABLE_CATEGORIES = {'full_shop'}
+SHOP_CATEGORIES = ('full_shop',)
+SHOP_ITEM = re.compile(r'\s+Item\s+\d+$', re.I)           # "KF Shop Item 7" -> the shop "KF Shop"
+SHOP_NUMBER = re.compile(r'Item\s+(\d+)$', re.I)
 
 FLOOR_SLACK = 12.0          # metres: see assign_floors
 GROUP_RADIUS = 1.5          # metres: checks this close share one marker (a shop's shelf…)
@@ -102,10 +107,14 @@ def check_status(row, state, inspectable=INSPECTABLE_CATEGORIES):
     if state.get('completed'):
         return 'cleared'
     access = state.get('access', 'unknown')
+    if row.get('category') in inspectable:
+        # Seen, not yet noted (a shop shelf): blue whatever the logic says, until the player
+        # picks what it holds (item picker); then green or red like any check (Ryan, 01/12).
+        return 'inspectable'
     if access == 'available':
         return 'available'
     if access == 'blocked':
-        return 'inspectable' if row.get('category') in inspectable else 'blocked'
+        return 'blocked'
     return 'unknown'                 # 'unknown', or 'partial' (an area-wide source that may be open)
 
 
@@ -140,8 +149,8 @@ def map_checks(rows, map_name, show_filler=False):
 
 def map_status(rows, states, map_name, show_filler=False, inspectable=INSPECTABLE_CATEGORIES):
     """One status for a whole map, for the pin on a link to it: 'available' when every check left
-    there is available, 'partial' when some are, 'blocked' when none are, 'cleared' when all are
-    done; None when the map has no checks."""
+    there is available, 'partial' when some are, 'unknown' when none are but some may be,
+    'blocked' when none are, 'cleared' when all are done; None when the map has no checks."""
     by_id = {row['id']: row for row in rows}
     statuses = {c.id: check_status(by_id[c.id], states.get(c.id, {}), inspectable)
                 for c in map_checks(rows, map_name, show_filler)}
@@ -151,7 +160,9 @@ def map_status(rows, states, map_name, show_filler=False, inspectable=INSPECTABL
     if not left:
         return 'cleared'
     available = sum(s == 'available' for s in left)
-    return 'available' if available == len(left) else 'partial' if available else 'blocked'
+    if available:
+        return 'available' if available == len(left) else 'partial'
+    return 'unknown' if 'unknown' in left else 'blocked'    # as its checks show: maybe, or not yet
 
 
 def group(checks, radius=GROUP_RADIUS):
@@ -195,11 +206,24 @@ def markers(rows, states, map_name, notes=None, show_filler=False, inspectable=I
     inside = {id(c) for marker in gathered for c in marker.checks}
     keys = {tuple(pair) for definition in groups or () for pair in definition['checks']}
     checks = [c for c in checks if id(c) not in inside and (c.area, c.name) not in keys]
+    shops = defaultdict(list)                   # a shop's shuffled shelves: one marker (Ryan, 01/12)
+    if radius >= 0:
+        for c in checks:
+            if c.category in SHOP_CATEGORIES:
+                shops[SHOP_ITEM.sub('', AGE_SUFFIX.sub('', c.name))].append(c)
+    for shop, members in sorted(shops.items()):
+        members.sort(key=lambda c: int(m.group(1)) if (m := SHOP_NUMBER.search(AGE_SUFFIX.sub('', c.name))) else 0)
+        gathered.append(Marker(map_name, sum(c.x for c in members) / len(members),
+                               sum(c.z for c in members) / len(members), members, name=shown_name(shop)))
+    grouped = {id(c) for members in shops.values() for c in members}
+    checks = [c for c in checks if id(c) not in grouped]
     result = gathered + group(checks, radius)    # radius < 0: every check its own square (pin editor)
     for marker in result:
         for check in marker.checks:
             state = states.get(check.id, {})
-            marker.statuses[check.id] = check_status(by_id[check.id], state, inspectable)
+            # An item noted with the picker: the check reads like any other (green / red / grey).
+            seen = () if item_picker.item_of(notes.get(check.id)) else inspectable
+            marker.statuses[check.id] = check_status(by_id[check.id], state, seen)
             if state.get('untracked') and marker.statuses[check.id] != 'cleared':
                 marker.by_hand = True
             if notes.get(check.id):
@@ -263,7 +287,7 @@ def default_icon(category, name=''):
 
 # ---- dungeon floors -------------------------------------------------------------------------
 
-def assign_floors(checks, floors):
+def assign_floors(checks, floors, extra=()):
     """{(x, z, y): floor name} for the checks of one dungeon.
 
     ``floors`` is [(name, contains)] bottom first, ``contains(x, z)`` telling whether a point is
@@ -274,8 +298,13 @@ def assign_floors(checks, floors):
     a boss room the map does not draw…). With no shapes at all, checks are split by height."""
     names = [name for name, _ in floors]
     points = list(dict.fromkeys((c.x, c.z, c.y) for c in checks))
+    # ``extra``: checks placed by hand (pin editor). They get a floor from the same heights but
+    # never move the others: a check dragged elsewhere left the other checks' floors as they were.
+    others = [p for p in dict.fromkeys((c.x, c.z, c.y) for c in extra) if p not in set(points)]
     if not names:
         return {}
+    if not points:
+        points, others = others, []
     if not points:
         return {}
     inside = {p: [i for i, (_, contains) in enumerate(floors) if contains and contains(p[0], p[1])]
@@ -305,7 +334,9 @@ def assign_floors(checks, floors):
     result = {}
     def nearest(where, y):
         return min(where, key=lambda i: (abs(level[i] - y), -i))
-    for point in points:
+    for point in others:
+        inside[point] = [i for i, (_, contains) in enumerate(floors) if contains and contains(point[0], point[1])]
+    for point in points + others:
         best = nearest(range(len(names)), point[2])
         if inside[point]:
             own = nearest(inside[point], point[2])
@@ -445,7 +476,11 @@ SHOWN_WORDS = ((r"Dodongo'?s Cavern", 'Dodongo Cavern'),   # the official names,
                (r'(?<!Evil )Desert Colossus', 'Evil Desert Colossus'),
                (r'\bMarket\b', 'Hyrule Castle Town'),
                (r"Outside Ganon'?s Castle", "Ganondorf's Castle"))
-SHOWN_REGIONS.update({'Gerudo Training Ground': 'Gerudo Proving Grounds',
+# Whole check names shown otherwise (the logic and Archipelago keep theirs), before the words below.
+SHOWN_NAMES = {'Market 10 Big Poes': 'Market Big Poes 2nd Reward'}    # team sheet, 01/12
+SHOWN_REGIONS.update({"Ganon's Castle": "Inside Ganondorf's Castle", 'Ganons Castle': "Inside Ganondorf's Castle",
+                      'Inside Ganon Castle': "Inside Ganondorf's Castle", 'Ganon Castle': "Ganondorf's Castle",
+                      'Gerudo Training Ground': 'Gerudo Proving Grounds',
                       'Gerudo Training Grounds': 'Gerudo Proving Grounds'})
 
 
@@ -464,6 +499,25 @@ CHECK_AGES = {'GC Sign Puzzle Pass Chest': 'adult', 'GC Sign Puzzle Fail Chest':
 ADULT_ZONES = ('GerudoTrainingGround', 'InsideGanonCastle')
 
 
+def logic_ages(rows, ages):
+    """The rows whose places are on maps both ages share (a dungeon, Hyrule Castle…) marked with
+    the ages the logic lets get them (``ages``: {check id: set}): the age switch shows a dungeon's
+    adult-only checks to the adult alone. A place with its own age is left as it is; one age
+    only, two ages are the default."""
+    if not ages:
+        return rows
+    result = []
+    for row in rows:
+        found = ages.get(row.get('id'))
+        if found and len(found) == 1 and row.get('places'):
+            age = next(iter(found))
+            places = [dict(p, age=age) if age_of(p.get('map', '')) is None and not p.get('age') else p
+                      for p in row['places']]
+            row = dict(row, places=places)
+        result.append(row)
+    return result
+
+
 def fixed_ages(rows):
     """The rows with the places of :data:`CHECK_AGES` checks (and of ADULT_ZONES) set to that age."""
     result = []
@@ -476,11 +530,32 @@ def fixed_ages(rows):
     return result
 
 
+# Checks the remake has twice, one copy on each age's map with its own save flag (a rock, a pot,
+# a hive…): they keep their "(child)" / "(adult)" so the two locations read apart (Ryan, 01/12).
+_DOUBLED = set()
+
+
+def remember_doubled(rows):
+    """Note the seed's checks that come as a child copy and an adult copy (same area, same name
+    but for the age); shown_name keeps their age."""
+    found = {}
+    for row in rows or ():
+        name = row.get('name') or ''
+        match = AGE_SUFFIX.search(name)
+        if match:
+            found.setdefault((row.get('zone'), AGE_SUFFIX.sub('', name)), set()).add(match.group(0).strip())
+    _DOUBLED.clear()
+    _DOUBLED.update(base for (_, base), ages in found.items() if len(ages) > 1)
+
+
 def shown_name(name):
     """A check's name as shown: without "(child)"/"(adult)" (the age switch says whose checks
-    are shown), in the remake's words ("Wasteland Chest" -> "Mirage Desert Chest"). The full name
-    stays the check's key (pins, twins…)."""
-    name = AGE_SUFFIX.sub('', name or '')
+    are shown) unless the check has a copy for the other age, in the remake's words ("Wasteland
+    Chest" -> "Mirage Desert Chest"). The full name stays the check's key (pins, twins…)."""
+    name = name or ''
+    if AGE_SUFFIX.sub('', name) not in _DOUBLED:
+        name = AGE_SUFFIX.sub('', name)
+    name = SHOWN_NAMES.get(name, name)
     for old, new in SHOWN_WORDS:
         name = re.sub(old, new, name)
     for old, new in SHOWN_PREFIXES:
@@ -575,6 +650,15 @@ def shared_places(rows):
     return result
 
 
+# Areas with no map of their own, drawn inside another area's (its checks are listed there to be
+# placed): the Temple of Time stands in Hyrule Castle Town.
+ZONE_HOMES = {'TempleOfTime': 'Market'}
+
+
+def home_area(zone):
+    return ZONE_HOMES.get(zone, zone)
+
+
 def named_zones(rows):
     """The rows with no place in the game listed under the area their name says (NAME_ZONES).
     Rows are copied, never changed."""
@@ -615,6 +699,19 @@ def boss_places(rows):
         return rows
     return [dict(row, places=[dict(p) for p in hearts[row.get('zone')]])
             if str(row.get('id', '')).startswith('boss#') and not row.get('places') and row.get('zone') in hearts
+            else row for row in rows]
+
+
+def boss_follow(rows, pinned):
+    """After the team's pins: each boss's reward stays where its dungeon's heart container is
+    shown (moved or put on another floor in the pin editor), unless the reward has a pin of its
+    own (``pinned(row)``). Rows are copied, never changed."""
+    hearts = {}
+    for row in rows:
+        if row.get('category') == 'full_bossheart' and row.get('places'):
+            hearts.setdefault(row.get('zone'), row['places'])
+    return [dict(row, places=[dict(p) for p in hearts[row.get('zone')]])
+            if str(row.get('id', '')).startswith('boss#') and row.get('zone') in hearts and not pinned(row)
             else row for row in rows]
 
 

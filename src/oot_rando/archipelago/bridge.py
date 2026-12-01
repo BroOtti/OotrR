@@ -246,6 +246,9 @@ class PlayerWorld:
         self.seed_key = seed_key
         self.values = dict(values)
         self.options, self.open_forest = full_options(values)
+        # Random Big Poe counts drawn once here: the patch carries the counts themselves.
+        from oot_rando.logic.rando_options import with_big_poe_counts
+        self.options = with_big_poe_counts(self.options, seed_key)
         self.c = prepare(data, self.options, copy.deepcopy(catalog['groups']), copy.deepcopy(catalog['enemies']),
                          seed_key, self.open_forest, extra=copy.deepcopy(catalog['extra']))
         missing = sorted(g for g in self.c.shuffled if g not in catalog['locations'])

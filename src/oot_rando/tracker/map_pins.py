@@ -46,6 +46,33 @@ DEFAULT_PATH = Path(__file__).with_name('map_pins.json')
 FIELDS = ('x', 'z', 'floor', 'hidden', 'maps', 'icon', 'spot', 'age')   # age: 'child', 'adult' or 'both'
 
 
+# Pictures whose places stay on that age's map: the adult Market is a ruin, what is placed by
+# hand on the child's (bowling, shooting gallery…) is not there, and the reverse (the Temple of
+# Time's adult checks).
+ONE_AGE_PICTURES = ('Market_Child', 'Market_Adult')
+
+
+def both_ages(maps, age=None):
+    """The maps a check placed by hand is shown on: with no age set in its pin (or both), the
+    other age's map of the same area too (same coordinates), so a check placed on Zora's Fountain
+    as a child is on the frozen adult picture as well (Ryan, 01/12)."""
+    result = list(maps)
+    if age in ('child', 'adult'):
+        # One age only: on that age's picture of the area, whichever picture it was placed on
+        # (the Temple of Time's adult checks placed on the child Market, 01/12).
+        mine, other = ('_Child', '_Adult') if age == 'child' else ('_Adult', '_Child')
+        return list(dict.fromkeys(name[:-len(other)] + mine if name.endswith(other) else name for name in maps))
+    for name in maps:
+        if name in ONE_AGE_PICTURES and age != 'both':   # "both" asked for: the other picture too
+            continue
+        for mine, other in (('_Child', '_Adult'), ('_Adult', '_Child')):
+            if name.endswith(mine):
+                twin = name[:-len(mine)] + other
+                if twin not in result:
+                    result.append(twin)
+    return result
+
+
 class Pins:
     def __init__(self, path=DEFAULT_PATH):
         self.path = Path(path)
@@ -231,7 +258,7 @@ class Pins:
             extra = [{'map': name, 'area': area, 'x': fix['x'], 'z': fix['z'], 'y': 0.0, 'added': True,
                       **({'floor': fix['floor']} if fix.get('floor') else {}),
                       **({'age': fix['age']} if fix.get('age') in ('child', 'adult') else {})}
-                     for area, fix in added.get(row.get('name'), ()) for name in fix['maps']
+                     for area, fix in added.get(row.get('name'), ()) for name in both_ages(fix['maps'], fix.get('age'))
                      if not any(p.get('map') == name for p in places)]
             if not extra and (not places or not any(row.get('name') in self.pins.get(p.get('area'), {})
                                                     for p in places)):
