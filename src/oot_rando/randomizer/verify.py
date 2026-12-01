@@ -278,7 +278,32 @@ def verify(nup_path, seed_dir):
             for variant in record['variants']:
                 map_edits[variant['resource']].setdefault(variant['index'], {})['GetEventName'] = record['event']
         report['chest_flags'] = len(chest_records)
-    mailbox = manifest.get('skips', {}).get('ap_mailbox')
+    # Ganon's Castle trials (patching/ganon_trials.py): the required trials, drawn from the
+    # seed key by the replay, and the trial doors locked by their medallion.
+    from oot_rando.patching import ganon_trials
+    from oot_rando.patching.chest_flags import EVENT_SETTINGS as EVENT_SETTINGS_PATH
+    trial_skip =manifest.get('skips', {}).get('ganon_trials') or {}
+    required_trials = list(plan['required_trials'])
+    if trial_skip.get('required', list(ganon_trials.TRIALS)) != required_trials:
+        raise ValueError("Ganon's Castle trials differ from the settings.")
+    trial_records = trial_skip.get('doors', [])
+    if bool(trial_records) != bool(manifest['settings']['full'].get('medallion_locked_trials')):
+        raise ValueError('Medallion locked trial doors differ from the settings.')
+    if trial_records:
+        original_rows = {row['__RowId']: row
+                         for row in Byml(decompress(nup.read(members[EVENT_SETTINGS_PATH]), d)).root}
+        expected_doors = ganon_trials.door_records(
+            Byml(decompress(nup.read(members[ganon_trials.MAP]), d)).root, original_rows)
+        if expected_doors != trial_records:
+            raise ValueError('Trial doors differ from the settings.')
+        settings_rows = {row['__RowId']: row for row in Byml(out(EVENT_SETTINGS_PATH)).root}
+        for record in trial_records:
+            if settings_rows.get(record['event'], {}).get('EntryPointName') != record['event']:
+                raise ValueError('Missing trial door row: ' + record['event'])
+            map_edits[record['resource']].setdefault(record['index'], {})['NomralEvent'] = record['event']
+        report['trial_doors'] = len(trial_records)
+    trial_flows = ganon_trials.by_flow(trial_records)
+    mailbox =manifest.get('skips', {}).get('ap_mailbox')
     if mailbox is not None:
         # Archipelago reception: the global sequence's watcher and its event row.
         from oot_rando.patching import ap_mailbox
@@ -679,6 +704,8 @@ def verify(nup_path, seed_dir):
                 check_song_ops({path: song_flows[path]}, event_edits)
                 original = patch_song_flow(original, song_flows[path])
                 report['song_flows'] = report.get('song_flows', 0) + 1
+            if path in trial_flows:
+                original = ganon_trials.add_entries(original, trial_flows[path])
             if path in chest_flows:
                 from oot_rando.patching.chest_flags import add_entries
                 original = add_entries(original, chest_flows[path])
@@ -726,6 +753,7 @@ def verify(nup_path, seed_dir):
                     if presentation_flags != presentation_start_values():
                         raise ValueError('Area presentation flags differ from the spoiler.')
                     values = dict(values, **presentation_flags)
+                values = dict(values, **ganon_trials.start_values(required_trials))
                 from oot_rando.patching import adult_start, child_castle_skip
                 if adult_start.enabled((manifest.get('settings') or {}).get('full')):
                     # Adult start: era flag, then the banc change to the Temple of Time.

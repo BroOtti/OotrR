@@ -91,10 +91,13 @@ def load_report(directory, extra_roots=()):
         if checks.is_file():
             catalogue = {c['id']: c for c in json.loads(checks.read_text(encoding='utf-8'))['checks']}
             break
-    seed = ''
+    seed, trials = '', None
     manifest = path.parent / 'manifest.json'
     if manifest.is_file():
-        seed = json.loads(manifest.read_text(encoding='utf-8')).get('settings', {}).get('seed', '')
+        document = json.loads(manifest.read_text(encoding='utf-8'))
+        seed = document.get('settings', {}).get('seed', '')
+        # Ganon's Castle trials to complete, when not all six (patching/ganon_trials.py).
+        trials = ((document.get('skips') or {}).get('ganon_trials') or {}).get('required')
     rows, renamed = [], {}
     for placement in spoiler.get('placements', []):
         ident = str(placement.get('id', placement.get('hash', '')))
@@ -122,8 +125,11 @@ def load_report(directory, extra_roots=()):
     for sphere in spoiler.get('playthrough', []):
         playthrough.append({'sphere': sphere['sphere'],
                             'items': [_renamed(_playthrough_entry(text), renamed) for text in sphere.get('items', [])]})
-    return {'seed_id': spoiler.get('seed_id', ''), 'seed': seed, 'rows': rows,
-            'playthrough': playthrough, 'path': str(path)}
+    report = {'seed_id': spoiler.get('seed_id', ''), 'seed': seed, 'rows': rows,
+              'playthrough': playthrough, 'path': str(path)}
+    if trials is not None:
+        report['trials'] = list(trials)
+    return report
 
 
 def render_text(report):
@@ -131,6 +137,8 @@ def render_text(report):
              'Seed: ' + (report.get('seed') or '?'),
              'Identity: ' + report.get('seed_id', '')[:16],
              f'{len(report["rows"])} shuffled locations', '']
+    if 'trials' in report:
+        lines[-1:-1] = ["Ganon's Castle trials: " + (', '.join(report['trials']) or 'none (skipped)')]
     if report['playthrough']:
         lines += ['PROGRESSION PLAYTHROUGH', '-' * 40]
         for sphere in report['playthrough']:

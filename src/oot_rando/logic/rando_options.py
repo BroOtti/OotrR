@@ -164,8 +164,21 @@ OPTIONS = [
            'and stones: the six medallions and the three Spiritual Stones; Zelda\'s revelation does not raise '
            'the bridge. The logic requires the same rewards. To be confirmed in game.',
            experimental=('medallions', 'dungeons')),
-    Option('trials', 'Goal', 'Ganon\'s Castle trials', None, 6, kind='int',
-           minimum=0, maximum=6, supported_ints=(6,), help='The remake keeps all six trials.'),
+    Option('ganon_trials', 'Goal', 'Ganon\'s Castle trials',
+           (('set', 'Set number', OK), ('skip', 'Skip', OK), ('random', 'Random number', OK)), 'set',
+           'Skip: every trial starts completed and the tower barrier is gone from the start. Set number: '
+           'the trials to complete are drawn at random among the six (6: all of them, as in the vanilla '
+           'game). Random number: the generator also draws how many (0 to 6); you find out at the castle. '
+           'A trial is completed by reaching its end and shooting the dark magic with the Light Arrows. '
+           'The other trials start completed: their rooms and chests stay open. To be confirmed in game.',
+           experimental=('skip', 'random')),
+    Option('trials', 'Goal', 'Number of trials', None, 6, kind='int',
+           minimum=0, maximum=6, supported_ints=tuple(range(7)), experimental=tuple(range(6)),
+           help='Trials to complete with "Set number" (6: all of them). Which trials is drawn at random.'),
+    Option('medallion_locked_trials', 'Goal', 'Medallion locked trials', ((False, OK), (True, OK)), False,
+           'Each trial door stays shut until its medallion is held (Forest Medallion for the Forest '
+           'Trial...); entering a trial is needed for its chests and to complete it. To be confirmed in game.',
+           kind='bool', experimental=(True,)),
     Option('shuffle_ganon_bosskey', 'Goal', 'Ganon\'s Boss Key',
            (('vanilla', 'Vanilla', OK), ('remove', 'Removed', NO_ADAPTER), ('dungeon', 'In the castle', NO_ADAPTER),
             ('medallions', 'Medallions', NO_ADAPTER), ('stones', 'Stones', NO_ADAPTER),
@@ -380,7 +393,7 @@ OUT_OF_SCOPE = ('Entrance shuffle, Master Quest, multiworld and gossip stone hin
 # Options added after a release, left out of the stored settings at this value: stored settings
 # without the option mean it, and seeds made before the option keep their identity.
 UNRECORDED = {'spiritual_stones': 'all', 'door_of_time_requirement': 'song', 'blue_fire_arrows': False,
-              'fake_item_traps': 'none'}
+              'fake_item_traps': 'none', 'ganon_trials': 'set', 'medallion_locked_trials': False}
 
 
 def recorded(values):
@@ -633,6 +646,9 @@ def ap_settings(options, open_forest):
                                                'logic_no_night_tokens_without_suns_song',
                                                'skip_child_zelda')}
     values['open_forest'] = 'closed_deku' if open_forest else 'closed'
+    if options.get('medallion_locked_trials'):
+        values['medallion_locked_trials'] = True   # absent when off: the logic settings stay as before
+    # Which trials remain is drawn from the seed key (full_randomizer.required_trials), not here.
     # AP rules' ``keysanity``: false lets one Fire Temple door open without its key
     # ("Fire Temple Lower Locked Door": (Small Key, 8) or not keysanity), OoTR's
     # "a vanilla key may sit behind its own door". Shuffled small keys are key rings
