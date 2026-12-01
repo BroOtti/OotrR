@@ -50,6 +50,20 @@ class SettingsTests(unittest.TestCase):
             Settings.from_dict({'seed': 'economy', 'economy_preset': 'better_ammo'}).economy_preset,
             'more_ammo')
 
+    def test_custom_rupee_settings_validate_and_migrate_legacy_names(self):
+        values = {'Rupee (1)': ['Deku Sticks (1)', 'Bombs (5)'], 'Rupees (5)': []}
+        settings = Settings.from_dict({'seed': 'legacy', 'economy_preset': 'custom',
+                                       'custom_rupee_replacements': values})
+        self.assertEqual(settings.custom_rupee_replacements,
+                         {'Rupee (1)': ['Deku Stick (1)', 'Bombs (5)'], 'Rupees (5)': []})
+        self.assertEqual(Settings.from_dict(settings.to_dict()).to_dict(), settings.to_dict())
+        for invalid in ([], None, {'invalid': ['Bombs (5)']}, {'Rupee (1)': ['Bombs (10)']},
+                        {'Rupee (1)': ['unknown']}, {'Rupee (1)': [None]}, {'Rupee (1)': ['']},
+                        {'Rupee (1)': ['Soul (unknown)']}, {'Rupee (1)': ['Small Key Ring (unknown)']}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                Settings.from_dict({'seed': 'bad', 'economy_preset': 'custom',
+                                    'custom_rupee_replacements': invalid})
+
     def test_require_all_keeps_the_identity_of_seeds_made_before_the_option(self):
         settings = full_settings(spiritual_stones='all')
         self.assertEqual(settings.full['spiritual_stones'], 'all')

@@ -4,9 +4,9 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from oot_rando.gui import theme
-from oot_rando.gui.randomizer_gui import Application, ECONOMY_OPTION
+from oot_rando.gui.randomizer_gui import Application, GAME_CHOICE_OPTIONS, SETTING_GROUPS
 from oot_rando.logic import rando_options
-from oot_rando.patching.item_replacements import ECONOMY_PRESETS, economy_preset_tooltip
+from oot_rando.patching.item_replacements import ECONOMY_PRESETS
 
 
 class WheelTests(unittest.TestCase):
@@ -66,33 +66,36 @@ class ChoiceRowTests(unittest.TestCase):
             self.value = value
 
     def test_economy_and_full_choices_keep_separate_values(self):
+        self.assertTrue(any('game:economy_preset' in names for _, _, names in SETTING_GROUPS))
         app = Application.__new__(Application)
         app.label_cell = MagicMock(return_value=(MagicMock(), MagicMock()))
         app.fonts = object()
         app.full_vars = {}
-        app.economy_preset = self.Variable('vanilla')
-        app.economy_display = self.Variable(ECONOMY_PRESETS['vanilla'].label)
+        choice_option = GAME_CHOICE_OPTIONS['economy_preset']
+        choice_var = self.Variable('vanilla')
+        choice_display = self.Variable(ECONOMY_PRESETS['vanilla'].label)
+        app.game_choice_vars = {'economy_preset': choice_var}
+        app.game_choice_displays = {'economy_preset': choice_display}
         option = next(option for option in rando_options.OPTIONS if option.name == 'item_pool_value')
-        economy_widget, option_widget = MagicMock(), MagicMock()
+        choice_widget, option_widget = MagicMock(), MagicMock()
 
         with patch('oot_rando.gui.randomizer_gui.tk.StringVar', side_effect=self.Variable), \
                 patch('oot_rando.gui.randomizer_gui.ttk.Combobox',
-                      side_effect=[economy_widget, option_widget]) as combobox, \
+                      side_effect=[choice_widget, option_widget]) as combobox, \
                 patch('oot_rando.gui.randomizer_gui.theme.Tooltip') as tooltip, \
                 patch('oot_rando.gui.randomizer_gui.theme.rule') as rule:
-            app.option_row(object(), 0, ECONOMY_OPTION, variable=app.economy_preset,
-                           display=app.economy_display, tip=economy_preset_tooltip())
+            app.option_row(object(), 0, choice_option, variable=choice_var, display=choice_display)
             app.option_row(object(), 1, option)
 
         self.assertEqual(combobox.call_args_list[0].kwargs['values'],
                          [preset.label for preset in ECONOMY_PRESETS.values()])
-        self.assertEqual(tooltip.call_args_list[0].args[1], economy_preset_tooltip())
+        self.assertIn(choice_option.help, tooltip.call_args_list[0].args[1])
         self.assertEqual(rule.call_count, 1)
-        app.economy_display.set(ECONOMY_PRESETS['gold_rush'].label)
-        economy_selected = next(call.args[1] for call in economy_widget.bind.call_args_list
+        choice_display.set(ECONOMY_PRESETS['gold_rush'].label)
+        choice_selected = next(call.args[1] for call in choice_widget.bind.call_args_list
                                 if call.args[0] == '<<ComboboxSelected>>')
-        economy_selected()
-        self.assertEqual(app.economy_preset.get(), 'gold_rush')
+        choice_selected()
+        self.assertEqual(choice_var.get(), 'gold_rush')
         self.assertNotIn('economy_preset', app.full_vars)
         self.assertEqual(app.full_vars[option.name].get(), option.default)
 
@@ -104,8 +107,12 @@ class ChoiceRowTests(unittest.TestCase):
                                if call.args[0] == '<<ComboboxSelected>>')
         option_selected()
         self.assertEqual(app.full_vars[option.name].get(), selected_value)
-        self.assertEqual(app.economy_preset.get(), 'gold_rush')
-        economy_widget.bind.assert_any_call('<MouseWheel>', unittest.mock.ANY)
+        self.assertEqual(choice_var.get(), 'gold_rush')
+        option_widget.unbind_class.assert_called_once_with('TCombobox', '<MouseWheel>')
+        choice_widget.bind.assert_any_call('<<ComboboxSelected>>', unittest.mock.ANY)
+        # Ensure <MouseWheel> is NOT bound to the choice widget
+        for call in choice_widget.bind.call_args_list:
+            self.assertNotEqual(call.args[0], '<MouseWheel>')
         option_widget.unbind_class.assert_called_once_with('TCombobox', '<MouseWheel>')
 
 

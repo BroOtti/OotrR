@@ -23,7 +23,7 @@ from oot_rando.patching.item_replacements import (ECONOMY_PRESETS, apply_resourc
                                                    _DROP_GLOBAL, _DropGlobalByml, _patch_drop_pack,
                                                    _patch_environment_drops, _patch_global_drop_substitutions,
                                                    patch_event_items, patch_map_items,
-                                                   replace_planned_shop_rewards, ReplacementCycle,
+                                                   prepare_shop_rewards, replace_planned_shop_rewards, ReplacementCycle,
                                                    replacement_actor, replacement_item,
                                                    update_spoiler, update_tracker)
 
@@ -74,6 +74,10 @@ class ItemReplacementTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             replacement_item('Rupee (1)', {'Rupee (1)': 200})
 
+    def test_deku_sticks_preset_uses_a_supported_item(self):
+        actor = replacement_actor('Obj_Rupee_Green', '', economy_replacements('deku_sticks'))
+        self.assertEqual(actor, 'Obj_DekuStick')
+
     def test_map_rewards_change_without_touching_other_actor_fields(self):
         raw = byml_codec.dump({'endian': '<', 'version': 7, 'root': {'Actors': [
             {'Gyaml': 'Obj_Rupee_Green',
@@ -111,6 +115,37 @@ class ItemReplacementTests(unittest.TestCase):
         self.assertEqual(plan['placements'][0]['item'], 'Rupees (200)')
         self.assertEqual(plan['placements'][0]['after'], 'Shop_Rando_TBox_Rupee_Gold')
         self.assertEqual(plan['spoiler'][0]['ap_item'], 'Rupees (200)')
+
+    def test_custom_shop_rewards_use_custom_rules_and_ignore_empty_lists(self):
+        plan = {
+            'placements': [
+                {'id': 'shop#1', 'item': 'Rupee (1)', 'folder': 'Market',
+                 'form': 'shop', 'after': 'Shop_Rando_TBox_Rupee_Green'},
+                {'id': 'shop#2', 'item': 'Rupees (5)', 'folder': 'Market',
+                 'form': 'shop', 'after': 'Shop_Rando_TBox_Rupee_Blue'},
+            ],
+            'spoiler': [
+                {'id': 'shop#1', 'item': 'Rupee (1)', 'ap_item': 'Rupee (1)',
+                 'actor': 'Shop_Rando_TBox_Rupee_Green'},
+                {'id': 'shop#2', 'item': 'Rupees (5)', 'ap_item': 'Rupees (5)',
+                 'actor': 'Shop_Rando_TBox_Rupee_Blue'},
+            ],
+        }
+        rules = {'Rupee (1)': ['Rupees (200)'], 'Rupees (5)': []}
+        self.assertEqual(prepare_shop_rewards(plan, 'custom', rules), 1)
+        self.assertEqual(plan['placements'][0]['after'], 'Shop_Rando_TBox_Rupee_Gold')
+        self.assertEqual(plan['spoiler'][0]['ap_item'], 'Rupees (200)')
+        self.assertEqual(plan['placements'][1]['item'], 'Rupees (5)')
+
+    def test_custom_rules_do_not_override_other_presets(self):
+        custom = {'Rupee (1)': ['Bombs (5)']}
+        args = (Mock(), {}, {}, {}, {}, {}, {}, lambda _: self.global_drop_fixture(), lambda _: None)
+        self.assertIsNone(apply_to_generation(*args, economy_preset='vanilla',
+                                              custom_rupee_replacements=custom))
+        stats = apply_to_generation(*args, economy_preset='gold_rush', custom_rupee_replacements=custom)
+        self.assertEqual(stats['configured'], {'Rupee*': 'Rupees (200)'})
+        self.assertIsNone(apply_to_generation(*args, economy_preset='custom',
+                                              custom_rupee_replacements={'Rupee (1)': []}))
 
     def test_randomized_environment_reward_is_retargeted_before_pack_generation(self):
         plan = {
@@ -496,7 +531,7 @@ class ItemReplacementTests(unittest.TestCase):
             },
         }
         tracking = {'checks': {
-            'random#1': {'item': 'Rupee (1)', 'reward': 'Green Rupee'},
+            'random#1': {'item': 'Rupee (1)', 'reward': 'Green Rupee', 'actor': 'TBox_Rupee_Green'},
             'vanilla#2': {'item': 'Rupee (1)', 'reward': 'Green Rupee'},
         }}
         stats = {}
@@ -508,6 +543,34 @@ class ItemReplacementTests(unittest.TestCase):
         for check in tracking['checks'].values():
             self.assertEqual(check['item'], 'Rupees (5)')
             self.assertEqual(check['reward'], 'Blue Rupee')
+        self.assertEqual(tracking['checks']['random#1']['actor'], 'TBox_Rupee_Blue')
+
+    def test_tracker_updates_cosmetic_world_placements_with_full_randomizer(self):
+        resource = 'Banc/KokiriForest/Map.bcett.byml.zs'
+        world = {'placements': [{'id': 'KokiriForest#1#Drop', 'hash': '1',
+                                 'resources': [resource], 'after': 'Obj_Rupee_Green'}]}
+        tracking = {'checks': {'KokiriForest#1#Drop': {
+            'item': 'Rupee (1)', 'reward': 'Green Rupee',
+            'collection': {'type': 'bool64', 'hash': '1'}}}}
+        stats = {'configured': {'Rupee (1)': ['Bombs (5)']}}
+        self.assertEqual(update_tracker(tracking, {'placements': [], 'matches': {}}, world, [], stats), 1)
+        row = tracking['checks']['KokiriForest#1#Drop']
+        self.assertEqual((row['item'], row['reward']), ('Bombs (5)', 'Bombs (5)'))
+        self.assertEqual(row['collection'], {'type': 'bool64', 'hash': '1'})
+
+    def test_preserved_green_rupee_keeps_all_age_variants(self):
+        paths = ['Banc/KokiriForest/KokiriForest_Child_Static.bcett.byml.zs',
+                 'Banc/KokiriForest/KokiriForest_Adult_Static.bcett.byml.zs']
+        raw = byml_codec.dump({'endian': '<', 'version': 7, 'root': {'Actors': [
+            {'Gyaml': 'Obj_Rupee_Green', 'Hash': byml_codec.U64(123)}]}})
+        compressed = zstd.ZstdCompressor().compress(raw)
+        maps = {}
+        stats = apply_resource_replacements(
+            dict.fromkeys(paths, 'member'), maps, {}, {}, lambda _: compressed,
+            {'Rupee (1)': 'Rupees (200)'}, seed='test')
+        self.assertEqual(maps, {})
+        self.assertEqual({(entry[0], entry[1], entry[3]) for entry in stats['hash_assignments']},
+                         {(path, '123', 'Rupee (1)') for path in paths})
 
     def test_spoiler_updates_world_reward_actors(self):
         resource = 'Banc/KokiriForest/KokiriForest_Child_Dynamic.bcett.byml.zs'
@@ -612,6 +675,20 @@ class ItemReplacementTests(unittest.TestCase):
 
         self.assertEqual(updated, 0)
 
+
+    def test_greg_exception_preserves_matching_hash_across_age_variants(self):
+        paths = ['Banc/KokiriForest/KokiriForest_Child_Static.bcett.byml.zs',
+                 'Banc/KokiriForest/KokiriForest_Adult_Static.bcett.byml.zs']
+        raw = byml_codec.dump({'endian': '<', 'version': 7, 'root': {'Actors': [
+            {'Gyaml': 'Obj_Rupee_Green', 'Hash': byml_codec.U64(123)}]}})
+        compressed = zstd.ZstdCompressor().compress(raw)
+        maps = {}
+        stats = apply_resource_replacements(
+            dict.fromkeys(paths, 'member'), maps, {}, {}, lambda _: compressed,
+            {'Rupee (1)': 'Rupees (200)'}, seed=123)
+        self.assertEqual(maps, {})
+        self.assertEqual({(entry[0], entry[1], entry[3]) for entry in stats['hash_assignments']},
+                         {(path, '123', 'Rupee (1)') for path in paths})
 
 if __name__ == '__main__':
     unittest.main()

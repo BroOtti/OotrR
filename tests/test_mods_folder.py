@@ -50,6 +50,26 @@ class ServiceTests(unittest.TestCase):
                     (root / 'checks.json').write_text(json.dumps({'seed_id': old_identity, 'checks': []}), encoding='utf-8')
                     self.assertEqual(read_artifact(root)[0]['seed_id'], old_identity)
 
+    def test_legacy_custom_item_name_keeps_recorded_artifact_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self.make_artifact(Path(directory) / 'legacy', 'custom')
+            path = root / 'manifest.json'
+            manifest = json.loads(path.read_text(encoding='utf-8'))
+            manifest['settings'].update(economy_preset='custom',
+                                        custom_rupee_replacements={'Rupee (1)': ['Deku Sticks (1)']})
+            manifest['generator_version'] = '0.12.25'
+            identity = hashlib.sha256(json.dumps(
+                {'generator': '0.12.25', 'adapter': ADAPTER_VERSION, 'settings': manifest['settings']},
+                ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            manifest['seed_id'] = identity
+            path.write_text(json.dumps(manifest), encoding='utf-8')
+            (root / 'checks.json').write_text(json.dumps({'seed_id': identity, 'checks': []}), encoding='utf-8')
+            self.assertEqual(read_artifact(root)[0]['seed_id'], identity)
+            manifest['settings']['custom_rupee_replacements']['Rupee (1)'] = ['Bombs (5)']
+            path.write_text(json.dumps(manifest), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'Seed identity'):
+                read_artifact(root)
+
     def test_stable_full_seed_identity_uses_its_historical_option_defaults(self):
         from oot_rando.logic import rando_options
         with tempfile.TemporaryDirectory() as directory:

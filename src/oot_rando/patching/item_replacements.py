@@ -16,6 +16,7 @@ Global drop substitutions use their own cycle.
 """
 from fnmatch import fnmatchcase
 import struct
+from random import Random
 from typing import NamedTuple
 
 from oot_rando.formats.byml_writer import patch_strings
@@ -29,8 +30,10 @@ from oot_rando.game.randomizer_categories import candidate_category
 from oot_rando.game.remake_world import ACTOR_ITEMS, actor_item, item_actor
 from oot_rando.patching.event_patch import patch_event_params
 from oot_rando.patching.repeatable_adapter import REPEATABLE
-
-
+ 
+ 
+CUSTOM_RUPEE_SOURCES = ('Rupee (1)', 'Rupees (5)', 'Rupees (20)', 'Rupees (50)')
+CUSTOM_RUPEE_TARGETS = tuple(dict.fromkeys(name for name in ACTOR_ITEMS.values() if name and not name.startswith(('Remake: ', 'Small Key', 'Boss Key', 'Map (', 'Compass ('))))
 DEFAULT_ECONOMY_PRESET = 'vanilla'  # Default Economy preset for new seeds.
 
 class EconomyPreset(NamedTuple):
@@ -59,7 +62,7 @@ ECONOMY_PRESETS = {
     'deku_sticks': EconomyPreset(
         'STICKS!',
         'Replace all rupees with sticks',
-        {'Rupee (1)': "Deku Sticks (1)"}),
+        {'Rupee (1)': "Deku Stick (1)"}),
     'bombs': EconomyPreset(
         'Bombs',
         'Replace all rupees with bombs.',
@@ -94,12 +97,16 @@ def _load_byml(raw, resource):
         raise ValueError(f'Failed to decode BYML {resource}: {error}') from error
 
 
-def economy_replacements(preset):
+def economy_replacements(economy_preset='vanilla', custom_rupee_replacements=None):
     """Replacement rules selected by the seed's Economy preset."""
+    if economy_preset == 'custom':
+        if not custom_rupee_replacements:
+            return {}
+        return {src: (tuple(targets) if isinstance(targets, (list, tuple)) else targets) for src, targets in custom_rupee_replacements.items() if src in CUSTOM_RUPEE_SOURCES and targets}
     try:
-        return ECONOMY_PRESETS[preset].replacements
+        return ECONOMY_PRESETS[economy_preset].replacements
     except KeyError as error:
-        raise ValueError(f'Unknown Economy preset: {preset}') from error
+        raise ValueError(f'Unknown Economy preset: {economy_preset}') from error
 
 
 def _canonical_actor(actor):
@@ -189,11 +196,13 @@ def replacement_actor(actor, folder, replacements, form=None, replacement_cycle=
     return result
 
 
-def patch_map_items(raw, path, replacements, required_derived=None, replacement_cycle=None):
+def patch_map_items(raw, path, replacements, required_derived=None, replacement_cycle=None, excluded_hashes=None):
     """Replace item actors in map pickups, object drops, and scrub item fields."""
     if not replacements:
         return raw, 0
     replacement_cycle = replacement_cycle or ReplacementCycle(replacements)
+    if excluded_hashes is None:
+        excluded_hashes = set()
     try:
         root = Byml(raw).root
     except (IndexError, struct.error, ValueError) as error:
@@ -209,6 +218,8 @@ def patch_map_items(raw, path, replacements, required_derived=None, replacement_
 
     for index, actor in enumerate(root.get('Actors', [])):
         if not isinstance(actor, dict):
+            continue
+        if actor.get('Hash') is not None and str(actor['Hash']) in excluded_hashes:
             continue
         gyaml = actor.get('Gyaml')
         if isinstance(gyaml, str):
@@ -291,7 +302,7 @@ def _source_actor_names(replacements):
     return names
 
 
-def apply_resource_replacements(members, raw_maps, extra_raw, dictionaries, read, replacements):
+def apply_resource_replacements(members, raw_maps, extra_raw, dictionaries, read, replacements, seed=None):
     """Apply configured replacements to all game maps and event-flow resources."""
     if not replacements:
         return {'map_fields': 0, 'event_parameters': 0}
@@ -303,6 +314,8 @@ def apply_resource_replacements(members, raw_maps, extra_raw, dictionaries, read
     required_derived = set()
     environment_actors = set()
     replacement_cycle = ReplacementCycle(replacements)
+    excluded_hashes = set()
+    greg_exception = None
     for path in sorted(members):
         is_map = path.startswith('Banc/') and path.endswith('.bcett.byml.zs')
         is_event = path.startswith('Event/EventFlow/') and path.endswith('.bfevfl.zs')
@@ -313,18 +326,39 @@ def apply_resource_replacements(members, raw_maps, extra_raw, dictionaries, read
             current = decompress(read(path), dictionaries)
         if is_map:
             try:
-                actors = Byml(current).root.get('Actors', [])
+                root = Byml(current).root
+                actors = root.get('Actors', [])
             except (IndexError, struct.error, ValueError) as error:
                 raise ValueError(f'Failed to decode map BYML {path}: {error}') from error
             for actor in actors:
                 if (isinstance(actor, dict) and candidate_category(actor) in REPEATABLE
                         and isinstance(actor.get('Gyaml'), str)):
                     environment_actors.add(actor['Gyaml'])
+            if seed is not None and greg_exception is None:
+                map_green = {}
+                for mpath in sorted(members):
+                    if not (mpath.startswith('Banc/') and mpath.endswith('.bcett.byml.zs')):
+                        continue
+                    mraw = raw_maps[mpath] if mpath in raw_maps else decompress(read(mpath), dictionaries)
+                    try:
+                        mactors = Byml(mraw).root.get('Actors', [])
+                    except (IndexError, struct.error, ValueError):
+                        continue
+                    for a in mactors:
+                        if isinstance(a, dict) and a.get('Hash') is not None and a.get('Gyaml') == 'Obj_Rupee_Green':
+                            map_green.setdefault(str(a['Hash']), []).append(mpath)
+                if map_green:
+                    chosen_hash = Random(seed).choice(sorted(map_green))
+                    chosen_paths = map_green[chosen_hash]
+                    greg_exception = (chosen_paths, chosen_hash)
+                    excluded_hashes.add(chosen_hash)
+                    for mpath in chosen_paths:
+                        replacement_cycle.hash_assignments[(mpath, chosen_hash, 'Rupee (1)')] = 'Rupee (1)'
         if not any(actor in current for actor in needles):
             continue
         if is_map:
             changed, count = patch_map_items(current, path, replacements, required_derived,
-                                             replacement_cycle)
+                                             replacement_cycle, excluded_hashes=excluded_hashes)
             if count:
                 raw_maps[path] = changed
                 counts['map_fields'] += count
@@ -340,6 +374,7 @@ def apply_resource_replacements(members, raw_maps, extra_raw, dictionaries, read
         ((resource, actor_hash, item, target)
          for (resource, actor_hash, item), target in replacement_cycle.hash_assignments.items()),
         key=repr)
+    counts['greg_exception'] = greg_exception
     return counts
 
 
@@ -376,9 +411,9 @@ def replace_planned_shop_rewards(plan, replacements):
     return changed
 
 
-def prepare_shop_rewards(plan, economy_preset=DEFAULT_ECONOMY_PRESET):
+def prepare_shop_rewards(plan, economy_preset=DEFAULT_ECONOMY_PRESET, custom_rupee_replacements=None):
     """Apply configured replacements before generated shop and repeatable actors."""
-    return replace_planned_shop_rewards(plan, economy_replacements(economy_preset))
+    return replace_planned_shop_rewards(plan, economy_replacements(economy_preset, custom_rupee_replacements=custom_rupee_replacements))
 
 
 def _build_derived_actors(actors, members, extra_raw, new_files, dictionaries, read, report):
@@ -512,9 +547,9 @@ def _patch_global_drop_substitutions(raw, replacements):
 
 
 def apply_to_generation(nup, members, raw_maps, extra_raw, plain_raw, new_files, dictionaries, read, report,
-                        economy_preset=DEFAULT_ECONOMY_PRESET):
+                        economy_preset=DEFAULT_ECONOMY_PRESET, custom_rupee_replacements=None):
     """Apply configured replacements and build required actor resources."""
-    replacements = economy_replacements(economy_preset)
+    replacements = economy_replacements(economy_preset, custom_rupee_replacements=custom_rupee_replacements)
     if not replacements:
         return None
     report('Applying manual item replacements…')
@@ -556,7 +591,7 @@ def _hash_replacement_assignments(replacement_stats):
             for resource, actor_hash, item, target in replacement_stats.get('hash_assignments', ())}
 
 
-def _assigned_target(gid, item, full, world, chests, replacement_stats, replacements):
+def _assigned_target(gid, item, full, world, chests, replacement_stats, replacements, fallback_cycle=None):
     assignments = _replacement_assignments(replacement_stats)
     if full:
         shop_assignments = full.get('item_replacements_assignments', {})
@@ -572,6 +607,7 @@ def _assigned_target(gid, item, full, world, chests, replacement_stats, replacem
                 return assignments[source]
 
     hash_assignments = _hash_replacement_assignments(replacement_stats)
+    fallback_cycle = ReplacementCycle(replacements) if replacements else None
     for placement in world.get('placements', []):
         if placement['id'] == gid:
             for resource in placement.get('resources', []):
@@ -585,6 +621,8 @@ def _assigned_target(gid, item, full, world, chests, replacement_stats, replacem
                 target = hash_assignments.get((resource, str(chest['hash']), item))
                 if target is not None:
                     return target
+    if fallback_cycle is not None:
+        return fallback_cycle.next_target(item, ('fallback', str(gid)))
     return replacement_item(item, replacements)
 
 
@@ -592,10 +630,13 @@ def update_spoiler(spoiler, full, world, chests, replacement_stats, replacements
     """Update spoiler placements and playthrough labels to match replaced rewards."""
     if replacement_stats is None:
         return 0
+    if replacement_stats.get('greg_exception'):
+        spoiler['greg_exception'] = list(replacement_stats['greg_exception'])
     replacements = replacement_stats.get('configured', {}) if replacements is None else replacements
     if not replacements:
         return 0
 
+    fallback_cycle = ReplacementCycle(replacements) if replacements else None
     rows = {str(row.get('id', row.get('hash', ''))): row
             for row in spoiler.get('placements', [])}
     updated = 0
@@ -605,7 +646,7 @@ def update_spoiler(spoiler, full, world, chests, replacement_stats, replacements
     def replace_row(gid, item, folder, actor, item_key='item', form=None):
         nonlocal updated
         gid = str(gid)
-        target = _assigned_target(gid, item, full, world, chests, replacement_stats, replacements)
+        target = _assigned_target(gid, item, full, world, chests, replacement_stats, replacements, fallback_cycle=fallback_cycle)
         row = rows.get(gid)
         if target is None or row is None:
             return
@@ -631,6 +672,8 @@ def update_spoiler(spoiler, full, world, chests, replacement_stats, replacements
                 playthrough_items[row['location']] = target
             updated += 1
         handled_ids.add(gid)
+        if 'after' in row:
+            row['after'] = target_actor
 
     if full:
         original_items = full.get('item_replacements_original_items', {})
@@ -640,7 +683,7 @@ def update_spoiler(spoiler, full, world, chests, replacement_stats, replacements
             actor = rows.get(gid, {}).get('actor', placement.get('after', ''))
             if gid in original_items or placement['id'] in original_items:
                 # Shop rewards were already retargeted before their derived actors were built.
-                target = _assigned_target(gid, item, full, world, chests, replacement_stats, replacements)
+                target = _assigned_target(gid, item, full, world, chests, replacement_stats, replacements, fallback_cycle=fallback_cycle)
                 row = rows.get(gid)
                 if target is not None and row is not None:
                     changed = False
@@ -695,20 +738,25 @@ def update_tracker(tracking, full, world, chests, replacement_stats, replacement
         return 0
     from oot_rando.game.tracking_metadata import reward_label
 
+    fallback_cycle = ReplacementCycle(replacements) if replacements else None
     rows = tracking.get('checks', {})
     updated = 0
 
     def replace_row(gid, item):
         nonlocal updated
-        target = _assigned_target(gid, item, full, world, chests, replacement_stats, replacements)
+        target = _assigned_target(gid, item, full, world, chests, replacement_stats, replacements, fallback_cycle=fallback_cycle)
         row = rows.get(gid)
         if target is None or row is None:
             return
         reward = reward_label(target)
-        changed = row.get('item') != target or row.get('reward') != reward
+        target_actor = item_actor(target, 'KokiriForest') if 'actor' in row else None
+        changed = (row.get('item') != target or row.get('reward') != reward
+                   or ('actor' in row and row.get('actor') != target_actor))
         if changed:
             row['item'] = target
             row['reward'] = reward
+            if 'actor' in row:
+                row['actor'] = target_actor
             updated += 1
 
     if full:
@@ -719,6 +767,12 @@ def update_tracker(tracking, full, world, chests, replacement_stats, replacement
         for gid, entry in full.get('matches', {}).items():
             if gid not in placements:
                 replace_row(gid, entry.get('vanilla', ''))
+    if isinstance(world, dict):
+        for placement in world.get('placements', []):
+            gid = str(placement['id'])
+            if not (full and gid in full.get('matches', {})):
+                item = placement.get('item') or actor_item(_canonical_actor(placement.get('after', '')), gid.split('#', 1)[0])
+                replace_row(gid, item)
     else:
         for chest in chests:
             replace_row(str(chest['hash']), actor_item(_canonical_actor(chest['after']), 'KokiriForest'))

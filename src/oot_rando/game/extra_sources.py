@@ -580,7 +580,7 @@ def area_locations(data, logic, folder):
                   and data.location_type(l) not in ('HintStone', 'Hint', 'Drop', 'Event'))
 
 
-def collect(nup, dictionaries, members, maps):
+def collect(nup, dictionaries, members, maps, raw_cache: dict[str, bytes] | None = None):
     """All candidate entries of the local game (read-only)."""
     from oot_rando.formats.inspect_resources import Byml, decompress, sarc
     from oot_rando.formats import byml_codec
@@ -613,7 +613,13 @@ def collect(nup, dictionaries, members, maps):
 
     def read_event(path):
         flow = EventFlow()
-        flow.read(decompress(nup.read(members[path]), dictionaries))
+        if raw_cache is not None and path in raw_cache:
+            raw = raw_cache[path]
+        else:
+            raw = decompress(nup.read(members[path]), dictionaries)
+            if raw_cache is not None:
+                raw_cache[path] = raw
+        flow.read(raw)
         return flow
 
     entries = scan_map_sources(maps, instance_param, world_respawn)
@@ -641,12 +647,12 @@ def mark_underwater(nup, dictionaries, members, maps, extra):
     return marked
 
 
-def scan_world(nup, dictionaries, members, progress=None):
+def scan_world(nup, dictionaries, members, progress=None, raw_cache: dict[str, bytes] | None = None):
     """Maps, chest groups, enemies and the other reward sources."""
     from oot_rando.game.remake_world import scan_maps
     from oot_rando.game.check_names import label_entries
-    maps, groups, enemies = scan_maps(nup, dictionaries, members, progress)
-    extra = collect(nup, dictionaries, members, maps)
+    maps, groups, enemies = scan_maps(nup, dictionaries, members, progress, raw_cache=raw_cache)
+    extra = collect(nup, dictionaries, members, maps, raw_cache=raw_cache)
     label_entries(maps, groups, extra)   # readable check names (game/check_names.py)
     mark_underwater(nup, dictionaries, members, maps, extra)
     return maps, groups, enemies, extra

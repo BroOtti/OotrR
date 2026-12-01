@@ -101,14 +101,15 @@ def load_report(directory, extra_roots=()):
         check = catalogue.get(ident, {})
         zone = check.get('zone') or ident.split('#', 1)[0]
         region = check.get('region') or zone_label(zone) or 'Autres'
-        if placement.get('category') == 'kokiri_chests' or 'item' not in placement:
+        if 'item' not in placement:
             # Historical Kokiri/world chests: only the replaced actor is known.
             after = placement.get('after', '')
             item = reward_label(actor_item(after, zone or 'KokiriForest'), after) if after else ''
-            source = 'chest'
         else:
             item = item_label(placement['item'], placement.get('reward_actor') or placement.get('actor'))
-            source = placement.get('source', '')
+        category = placement.get('category', '')
+        source = placement.get('source') or ('chest' if category in ('kokiri_chests', 'world_chests')
+                                              else category)
         aps = placement.get('ap_locations') or []
         name = check.get('name') or placement.get('location') or ident
         if placement.get('location'):
@@ -123,7 +124,7 @@ def load_report(directory, extra_roots=()):
         playthrough.append({'sphere': sphere['sphere'],
                             'items': [_renamed(_playthrough_entry(text), renamed) for text in sphere.get('items', [])]})
     return {'seed_id': spoiler.get('seed_id', ''), 'seed': seed, 'rows': rows,
-            'playthrough': playthrough, 'path': str(path)}
+            'playthrough': playthrough, 'greg_exception': spoiler.get('greg_exception'), 'path': str(path)}
 
 
 def render_text(report):
@@ -131,6 +132,8 @@ def render_text(report):
              'Seed: ' + (report.get('seed') or '?'),
              'Identity: ' + report.get('seed_id', '')[:16],
              f'{len(report["rows"])} shuffled locations', '']
+    if report.get('greg_exception'):
+        lines += ['Preserved green rupee: ' + ' | '.join(report['greg_exception']), '']
     if report['playthrough']:
         lines += ['PROGRESSION PLAYTHROUGH', '-' * 40]
         for sphere in report['playthrough']:
