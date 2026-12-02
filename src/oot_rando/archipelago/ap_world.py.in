@@ -7,7 +7,8 @@ imported by the application itself: it needs Archipelago's modules.
 The logic, the item pool and the location list come from the application
 (vendored under ``vendor/``) and from ``catalog.json``, built from the game of
 whoever built the apworld. Generation writes one ``.aprmk`` patch per remake
-player; the application turns it into the RomFS mod.
+player (a registered player container, so archipelago.gg rooms offer it for
+download); the application turns it into the RomFS mod.
 """
 import json
 import os
@@ -29,6 +30,7 @@ from BaseClasses import Item, ItemClassification, Location, LocationProgressType
 from Options import (Choice, DefaultOnToggle, OptionError, OptionSet, PerGameCommonOptions,  # noqa: E402
                      StartInventoryPool, Toggle)
 from worlds.AutoWorld import World  # noqa: E402
+from worlds.Files import APPlayerContainer, AutoPatchRegister  # noqa: E402
 
 from oot_rando.archipelago import bridge  # noqa: E402
 
@@ -61,6 +63,24 @@ RemakeOptions.__module__ = __name__
 
 CLASSIFICATION = {'progression': ItemClassification.progression, 'useful': ItemClassification.useful,
                   'filler': ItemClassification.filler}
+
+
+class RemakePatch(APPlayerContainer, metaclass=AutoPatchRegister):
+    """The ``.aprmk``: registered so that the WebHost keeps it and offers it for download."""
+
+    game = GAME
+    patch_file_ending = bridge.PATCH_SUFFIX
+
+    def __init__(self, path=None, player=None, player_name='', server='', data=None):
+        super().__init__(path, player, player_name, server)
+        self.data = data
+
+    def write_contents(self, opened_zipfile):
+        super().write_contents(opened_zipfile)
+        opened_zipfile.writestr(bridge.PATCH_MEMBER, json.dumps(self.data, ensure_ascii=False, indent=1))
+
+    def patch(self, target):
+        raise NotImplementedError(f'Open this {bridge.PATCH_SUFFIX} file with the OoT Randomizer application.')
 
 
 class RemakeItem(Item):
@@ -186,8 +206,7 @@ class OoTRemakeWorld(World):
         patch = remake.patch(placements, remote, multiworld.seed_name, self.player_name, self.player,
                              CATALOG['game_build'], precollected)
         path = os.path.join(output_directory, multiworld.get_out_file_name_base(self.player) + bridge.PATCH_SUFFIX)
-        with open(path, 'w', encoding='utf-8') as handle:
-            json.dump(patch, handle, ensure_ascii=False, indent=1)
+        RemakePatch(path, self.player, self.player_name, data=patch).write()
 
     def fill_slot_data(self):
         return {'patch_version': bridge.PATCH_VERSION, 'scan': CATALOG['scan'], 'seed_key': self.remake.seed_key}
