@@ -34,6 +34,39 @@ def add_saved_flags(raw, flags):
     meta['AllDataSaveOffset'] += grown
     return byml_codec.dump(document)
 
+# Items the tracker only reads, for the logic: the trade quests, masks, beans and filled bottles.
+# They are not in ACTOR_ITEMS (the items the randomizer places), so without this list the
+# tracker never looks for their IsGet flags and the logic counts them as unreadable. Every name
+# below was found in the game's save layout with tools/find_flags.py (2026-11-29); a flag that a
+# save lacks is simply not read (see ``inventory`` below).
+TRADE_ACTORS = {
+    # Young Link: the egg, and the masks (worn as armour: Armor_Child_Mask_*)
+    'Item_WeirdEgg': 'Weird Egg',
+    'Armor_Child_Mask_Keaton': 'Keaton Mask', 'Armor_Child_Mask_Skull': 'Skull Mask',
+    'Armor_Child_Mask_Spooky': 'Spooky Mask', 'Armor_Child_Mask_Bunny': 'Bunny Hood',
+    'Armor_Child_Mask_Truth': 'Mask of Truth', 'Armor_Child_Mask_Goron': 'Goron Mask',
+    'Armor_Child_Mask_Zora': 'Zora Mask', 'Armor_Child_Mask_Gerudo': 'Gerudo Mask',
+    # Adult Link (the game calls Cojiro "CojiroCucco" and the Odd Potion "OddPowder")
+    'Item_PocketEgg': 'Pocket Egg', 'Item_PocketCucco': 'Pocket Cucco', 'Item_CojiroCucco': 'Cojiro',
+    'Item_OddMushroom': 'Odd Mushroom', 'Item_OddPowder': 'Odd Potion',
+    'Item_PoacherSaw': 'Poachers Saw', 'Item_BrokenSword': 'Broken Sword',
+    'Item_Prescription': 'Prescription', 'Item_EyeballFrog': 'Eyeball Frog', 'Item_EyeDrop': 'Eyedrops',
+    'Item_ClaimCheck': 'Claim Check',
+    # Beans and bottles that hold something (each still counts as a bottle in the logic)
+    'Item_MagicBean': 'Magic Bean',
+    'Item_Bottle_RedPotion': 'Bottle with Red Potion', 'Item_Bottle_GreenPotion': 'Bottle with Green Potion',
+    'Item_Bottle_BluePotion': 'Bottle with Blue Potion', 'Item_Bottle_BlueFire': 'Bottle with Blue Fire',
+    'Item_Bottle_Bug': 'Bottle with Bugs', 'Item_Bottle_Fish': 'Bottle with Fish',
+    'Item_Bottle_Fairy': 'Bottle with Fairy', 'Item_Bottle_Poe': 'Bottle with Poe',
+    'Item_Bottle_BigPoe': 'Bottle with Big Poe',
+    # Bombchus and the Scarecrow's song
+    'Item_Bombchu': 'Bombchus', 'Item_Melody_ScarecrowSong': 'Scarecrow Song',
+}
+
+# Items the save holds as a number: the logic gets the exact count, so a check that needs more
+# shows blocked, not "logic unknown" (found with tools/find_flags.py, 2026-11-29).
+COUNTERS = {'Gold Skulltula Token': 'PouchData.Item_Token_Gold.StockNum'}
+
 ITEM_LABELS = {
     'Rupee (1)': 'Green Rupee', 'Rupees (5)': 'Blue Rupee', 'Rupees (20)': 'Red Rupee',
     'Rupees (50)': 'Purple Rupee', 'Rupees (200)': 'Gold Rupee', 'Kokiri Sword': 'Kokiri Sword',
@@ -115,6 +148,8 @@ def build_tracking(seed_id, checks, full, read_raw):
         gid = check['id']
         entry, placement = matches.get(gid, {}), placements.get(gid, {})
         ident = entry.get('hash') or (gid.rsplit('#', 1)[-1] if '#' in gid else gid)
+        if check.get('spot_id'):            # a Gold Skulltula left in place: its actor's flag
+            ident = check['spot_id'].rsplit('#', 1)[-1]
         collection = None
         if str(ident).isdigit() and int(ident) in keys.get('Bool64bitKey', set()):
             if not check.get('repeatable'):
@@ -128,6 +163,7 @@ def build_tracking(seed_id, checks, full, read_raw):
                      'location': 'Remake|' + gid if entry else None}
     inventory = []
     actors = dict(ACTOR_ITEMS)
+    actors.update({actor: item for actor, item in TRADE_ACTORS.items() if actor not in actors})
     for item in (full or {}).get('souls', {}).get('items', []):
         actors[soul_actor(item)] = item
 
@@ -155,7 +191,13 @@ def build_tracking(seed_id, checks, full, read_raw):
     for actor, item in sorted(actors.items()):
         if item.startswith(('Rupee', 'Remake:')) or item in counted or item == 'Recovery Heart':
             continue
-        canonical = pouch_actor(actor)
+        if actor in ACTOR_ITEMS:
+            canonical = pouch_actor(actor)
+        else:                                   # TRADE_ACTORS: some names are guesses, so a
+            try:                                # missing actor must never stop the seed
+                canonical = pouch_actor(actor)
+            except Exception:                   # noqa: BLE001
+                canonical = actor
         aliases = {
             'Item_Sword_Kokiri': ['Weapon_Sword_Kokiri'],
             'Item_Sword_Biggoron': ['Weapon_Sword_Biggoron'],
@@ -165,10 +207,17 @@ def build_tracking(seed_id, checks, full, read_raw):
             # The seed bag is given at the start: it no longer proves the slingshot.
             'Item_Range_SlingShot': ['Weapon_Range_SlingShot'],
             'Item_HeavyBoot': ['Armor_Adult_HeavyBoot'], 'Item_HoverBoot': ['Armor_Adult_HoverBoot'],
-            'Item_GlassTruth': ['Armor_Child_GlassTruth', 'Armor_Adult_GlassTruth'],
+            # Worn items: the save names them as armour (found with tools/find_flags.py, 2026-11-29).
+            'Item_Gauntlet_Goron': ['Armor_Child_Gauntlet_Goron'],
+            'Item_Gauntlet_Silver': ['Armor_Adult_Gauntlet_Silver'],
+            'Item_Gauntlet_Gold': ['Armor_Adult_Gauntlet_Gold'],
+            'Obj_Armor_Goron': ['Armor_Adult_Goron'], 'Obj_Armor_Zora': ['Armor_Adult_Zora'],
+            # The save's flag is Armor_GlassTruth (found with tools/find_flags.py, 2026-11-29).
+            'Item_GlassTruth': ['Armor_GlassTruth', 'Armor_Child_GlassTruth', 'Armor_Adult_GlassTruth'],
         }
         level = PROGRESSIVE[item].index(actor) + 1 if actor in PROGRESSIVE.get(item, []) else 1
-        for candidate in set([canonical] + aliases.get(actor, [])):
+        own = [] if actor in ACTOR_ITEMS else [actor]     # TRADE_ACTORS: the flag bears its name
+        for candidate in set([canonical] + aliases.get(actor, []) + own):
             key = murmur3('IsGet.' + candidate)
             if key in keys.get('Bool', set()):
                 inventory.append({'item': item, 'hash': str(key), 'count': level})
@@ -177,8 +226,10 @@ def build_tracking(seed_id, checks, full, read_raw):
     souls = [{'item': soul_item(key), 'zones': list(folders)} for key, folders in sorted(families.items())]
     # Dungeon keys (small keys found / total, boss key), read from DungeonInfo.<folder>.
     dungeon_keys = key_tracking(full.get('options'), keys) if full else []
+    counters = [{'item': item, 'hash': str(murmur3(name))} for item, name in COUNTERS.items()
+                if murmur3(name) in keys.get('Int', set())]
     return {'schema_version': 1, 'seed_id': seed_id, 'checks': rows, 'inventory': inventory, 'souls': souls,
-            'keys': dungeon_keys,
+            'keys': dungeon_keys, 'counters': counters,
             'logic': (full or {}).get('tracking_logic'),
             'event_markers': (full or {}).get('collection_markers', {}),
             'repeatables': (full or {}).get('repeatables', []),

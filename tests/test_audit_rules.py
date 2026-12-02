@@ -156,10 +156,10 @@ class OracleTests(unittest.TestCase):
             with self.subTest(location=location):
                 self.assertEqual(self.with_fixes.ages(location), {'adult'})
                 self.assertEqual(self.with_fixes.ages(location, 'bean'), set())
-        # Child DMC is deliberately excluded, so planting its bean is out of logic.
-        self.assertEqual(self.with_fixes.ages('DMC Volcano Freestanding PoH'), set())
-        # Child crater visits, including planting its bean, are excluded.
-        self.assertEqual(self.with_fixes.ages('DMC Volcano Freestanding PoH'), set())
+        # The child crater stays out of the logic, but child Link plants its bean at the Bolero
+        # warp pad ('DMC Bean Planted') and adult Link rides it to the Volcano heart (01/12).
+        self.assertEqual(self.with_fixes.ages('DMC Volcano Freestanding PoH'), {'adult'})
+        self.assertEqual(self.with_fixes.ages('DMC Volcano Freestanding PoH', 'bean'), set())
 
     def test_removed_items_also_blocked_as_events(self):
         state = self.with_fixes.state(('fire', 'blast_or_smash'))

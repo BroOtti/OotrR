@@ -167,7 +167,8 @@ def verify(nup_path, seed_dir):
     # Reconstruct both alternate-talk rewards from the spoiler, rather than
     # accepting the generator's fallback configuration as independent evidence.
     npc_gifts = {}
-    for key, location in (('goron', 'GC Rolling Goron as Adult'), ('zora', 'ZD King Zora Thawed')):
+    for key, location in (('goron', 'GC Rolling Goron as Adult'), ('zora', 'ZD King Zora Thawed'),
+                          ('big_poes', 'Market 10 Big Poes')):
         gid = 'npc#' + location
         placement = next((p for p in full if p['id'] == gid), None)
         if placement:
@@ -278,7 +279,32 @@ def verify(nup_path, seed_dir):
             for variant in record['variants']:
                 map_edits[variant['resource']].setdefault(variant['index'], {})['GetEventName'] = record['event']
         report['chest_flags'] = len(chest_records)
-    mailbox = manifest.get('skips', {}).get('ap_mailbox')
+    # Ganon's Castle trials (patching/ganon_trials.py): the required trials, drawn from the
+    # seed key by the replay, and the trial doors locked by their medallion.
+    from oot_rando.patching import ganon_trials
+    from oot_rando.patching.chest_flags import EVENT_SETTINGS as EVENT_SETTINGS_PATH
+    trial_skip =manifest.get('skips', {}).get('ganon_trials') or {}
+    required_trials = list(plan['required_trials'])
+    if trial_skip.get('required', list(ganon_trials.TRIALS)) != required_trials:
+        raise ValueError("Ganon's Castle trials differ from the settings.")
+    trial_records = trial_skip.get('doors', [])
+    if bool(trial_records) != bool(manifest['settings']['full'].get('medallion_locked_trials')):
+        raise ValueError('Medallion locked trial doors differ from the settings.')
+    if trial_records:
+        original_rows = {row['__RowId']: row
+                         for row in Byml(decompress(nup.read(members[EVENT_SETTINGS_PATH]), d)).root}
+        expected_doors = ganon_trials.door_records(
+            Byml(decompress(nup.read(members[ganon_trials.MAP]), d)).root, original_rows)
+        if expected_doors != trial_records:
+            raise ValueError('Trial doors differ from the settings.')
+        settings_rows = {row['__RowId']: row for row in Byml(out(EVENT_SETTINGS_PATH)).root}
+        for record in trial_records:
+            if settings_rows.get(record['event'], {}).get('EntryPointName') != record['event']:
+                raise ValueError('Missing trial door row: ' + record['event'])
+            map_edits[record['resource']].setdefault(record['index'], {})['NomralEvent'] = record['event']
+        report['trial_doors'] = len(trial_records)
+    trial_flows = ganon_trials.by_flow(trial_records)
+    mailbox =manifest.get('skips', {}).get('ap_mailbox')
     if mailbox is not None:
         # Archipelago reception: the global sequence's watcher and its event row.
         from oot_rando.patching import ap_mailbox
@@ -439,7 +465,9 @@ def verify(nup_path, seed_dir):
             raise ValueError('Unexpected Door of Time ocarina condition in the game data.')
         report['story_fixes'] = report.get('story_fixes', 0) + 1
     if (manifest.get('skips', {}).get('story_fixes') or {}).get('scene_conditions') is not None:
-        if not story_fixes.scene_expressions_applied(out(GAMEDATA)):
+        from oot_rando.logic import rando_options
+        bridge = rando_options.stored_value((manifest.get('settings') or {}).get('full') or {}, 'bridge')
+        if not story_fixes.scene_expressions_applied(out(GAMEDATA), bridge):
             raise ValueError('Unexpected scene conditions in the game data.')
         opened = bool(((manifest.get('settings') or {}).get('full') or {}).get('open_door_of_time'))
         for module, key, fix in story_fixes.scene_module_fixes():
@@ -659,9 +687,15 @@ def verify(nup_path, seed_dir):
             if skips.get('big_poes'):
                 from oot_rando.patching import big_poes
                 if path in {f'Event/EventFlow/{big_poes.FLOW}.bfevfl.zs', f'Event/EventFlow/{big_poes.FLOW}.110.bfevfl.zs'}:
-                    if skips['big_poes'] != ((manifest.get('settings') or {}).get('full') or {}).get('big_poe_count'):
+                    full_settings = (manifest.get('settings') or {}).get('full') or {}
+                    # Older seeds: the 2nd reward's count alone (the 1st left at 5).
+                    count, first = (skips['big_poes'] if isinstance(skips['big_poes'], list)
+                                    else (skips['big_poes'], big_poes.VANILLA_FIRST))
+                    from oot_rando.logic import rando_options
+                    drawn = rando_options.big_poe_counts(full_settings, manifest['seed_id'])
+                    if (first, count) != drawn:
                         raise ValueError('Big Poe count differs from the settings.')
-                    original = big_poes.patch_flow(original, skips['big_poes'])
+                    original = big_poes.patch_flow(original, count, first)
                     report['big_poes'] = skips['big_poes']
             if skips.get('cuccos'):
                 if path in {f'Event/EventFlow/{cuccos.FLOW}.bfevfl.zs', f'Event/EventFlow/{cuccos.FLOW}.110.bfevfl.zs'}:
@@ -677,6 +711,8 @@ def verify(nup_path, seed_dir):
                 check_song_ops({path: song_flows[path]}, event_edits)
                 original = patch_song_flow(original, song_flows[path])
                 report['song_flows'] = report.get('song_flows', 0) + 1
+            if path in trial_flows:
+                original = ganon_trials.add_entries(original, trial_flows[path])
             if path in chest_flows:
                 from oot_rando.patching.chest_flags import add_entries
                 original = add_entries(original, chest_flows[path])
@@ -744,6 +780,7 @@ def verify(nup_path, seed_dir):
                     if presentation_flags != presentation_start_values():
                         raise ValueError('Area presentation flags differ from the spoiler.')
                     values = dict(values, **presentation_flags)
+                values = dict(values, **ganon_trials.start_values(required_trials))
                 from oot_rando.patching import adult_start, child_castle_skip
                 if adult_start.enabled((manifest.get('settings') or {}).get('full')):
                     # Adult start: era flag, then the banc change to the Temple of Time.

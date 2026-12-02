@@ -1,6 +1,22 @@
 {
  "description": "Remake layer: where the Nintendo Switch remake differs from the base OoT world. Each rule replaces the base rule of the location; each move puts a location in another region. Found in game or by the audit (python -m oot_rando audit).",
  "location_rules": {
+  "DMC Volcano Freestanding PoH": {
+   "rule": "can_use(Goron_Tunic) and (plant_beans or 'DMC Bean Planted' or (logic_crater_bean_poh_with_hovers and Hover_Boots))",
+   "why": "DMC_heart_piece_1 (744856631664786545). Child Link warps in with the Bolero of Fire and plants the bean by the warp pad; adult Link rides it to the heart (Ryan, 01/12, in game). Adult crater checks need the Goron Tunic (team's check sheet)."
+  },
+  "Market 10 Big Poes": {
+   "rule": "is_adult and can_ride_epona and Bow and has_bottle",
+   "why": "The Poe collector's 2nd reward (the gold rupee, Event330). Team sheet (Token and Check naming): Adult and Epona and Bow; plus a bottle to carry the Big Poes (Ryan, 01/12). Same rule as the 1st reward, whatever the count."
+  },
+  "DMC Wall Freestanding PoH": {
+   "rule": "can_use(Goron_Tunic) and can_blast_or_smash",
+   "why": "DMC_heart_piece_2: the team's check sheet (Token and Check naming) asks adult, Goron Tunic and can_blast_or_smash."
+  },
+  "DMC Upper Grotto Chest": {
+   "rule": "can_use(Goron_Tunic)",
+   "why": "DMC_chest_2: the team's check sheet (Token and Check naming) asks adult, Goron Tunic and can_blast_or_smash; the grotto itself still needs can_blast_or_smash (DMC Upper Nearby -> DMC Upper Grotto)."
+  },
   "Graveyard GS Wall": {
    "rule": "is_adult and can_use(Hookshot) and at_night",
    "why": "The remake's wall Skulltula reward needs adult Link and the Hookshot (in-game report, 21/11). Its actor also exists on the child map, which does not prove the drop is collectable with the Boomerang."
@@ -14,8 +30,8 @@
    "why": "The base world hands the Link's Pocket reward out at the start; the remake gives it through Rauru only after the first Master Sword pull (11/10: an Ocarina placed there was counted in sphere 0)."
   },
   "LW Gift from Saria": {
-   "rule": "Deku_Tree_Clear",
-   "why": "Saria's bridge gift is only proven after the Deku Tree (the only vanilla way out of the forest); with the forest opened early the cutscene trigger is not validated in game."
+   "rule": "True",
+   "why": "Saria's bridge gift plays on leaving Kokiri Forest, the Deku Tree not beaten (Ryan, in game 01/12, forest closed_deku): the bridge reached is enough, as in the N64 logic. The team's check sheet agrees: any way out of the forest (open forest, Deku Tree beaten, bombs, gold scale)."
   },
   "LW Near Shortcuts Grotto Chest": {
    "rule": "is_adult and at('Lost Woods', can_plant_bean)",
@@ -177,6 +193,110 @@
   }
  },
  "events": {
+  "Bolero of Fire Warp": {
+   "DMC Bean Planted": {
+    "rule": "is_child and _oot_has_beans",
+    "why": "The crater's bean soil is by the Bolero warp pad: child Link plants it there without entering the rest of the child crater, whose checks stay out of the logic (Bolero of Fire Warp -> DMC Central Local is adult only)."
+   }
+  },
+  "Kokiri Forest": {
+   "KF Underwater Rupee Reach": {
+    "rule": "can_dive or can_use(Iron_Boots)",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): the rupee lies under water by the shop."
+   }
+  },
+  "Lake Hylia": {
+   "LH Underwater Rupees Reach": {
+    "rule": "can_use(Iron_Boots) or (Progressive_Scale, 2)",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12): the rupees lie deep by the Water Temple."
+   },
+   "LH Scarecrow Rupee Reach": {
+    "rule": "Scarecrow",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): the rupee by the warp pad is reached with the scarecrow."
+   }
+  },
+  "Zoras Fountain": {
+   "ZF Scarecrow Chest Reach": {
+    "rule": "Scarecrow",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): the chest is reached with the scarecrow."
+   }
+  },
+  "Death Mountain Summit": {
+   "DMT Summit Big Rocks Breakable": {
+    "rule": "can_blast_or_smash",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): big rocks break with bombs or the hammer."
+   }
+  },
+  "Death Mountain": {
+   "DMT Megaton Rocks Breakable": {
+    "rule": "can_use(Megaton_Hammer)",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): megaton rocks break with the hammer."
+   }
+  },
+  "DMC Upper Local": {
+   "DMC Big Rocks Breakable": {
+    "rule": "can_blast_or_smash",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): big rocks break with bombs or the hammer."
+   }
+  },
+  "DMC Lower Nearby": {
+   "DMC Megaton Rocks Breakable": {
+    "rule": "can_use(Megaton_Hammer)",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): megaton rocks break with the hammer."
+   }
+  },
+  "Gerudo Valley": {
+   "GV Big Rock Breakable": {
+    "rule": "can_blast_or_smash",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): big rocks break with bombs or the hammer."
+   }
+  },
+  "GV Fortress Side": {
+   "GV Megaton Rocks Breakable": {
+    "rule": "can_use(Megaton_Hammer)",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): megaton rocks break with the hammer."
+   }
+  },
+  "LW Beyond Mido": {
+   "LW Big Rock Breakable": {
+    "rule": "can_blast_or_smash",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): big rocks break with bombs or the hammer."
+   }
+  },
+  "ZR Front": {
+   "ZR Big Rocks Breakable": {
+    "rule": "can_blast_or_smash",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): big rocks break with bombs or the hammer."
+   }
+  },
+  "Bottom of the Well Main Area": {
+   "Well Beamos Pitfall Room Chest": {
+    "rule": "True",
+    "why": "A chest of the remake alone (no AP chest there, 01/12): reached in the well's main area."
+   },
+   "Well Big Rocks Breakable": {
+    "rule": "can_blast_or_smash",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): big rocks break with bombs (the child has no hammer)."
+   }
+  },
+  "Fire Temple Upper": {
+   "FiT Megaton Rocks Breakable": {
+    "rule": "can_use(Megaton_Hammer)",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): megaton rocks break with the hammer."
+   }
+  },
+  "Desert Colossus": {
+   "Colossus Silver Boulder Chest Reach": {
+    "rule": "is_adult and Silver_Gauntlets",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): the chest is behind a silver boulder."
+   }
+  },
+  "Ice Cavern Spinning Blades": {
+   "IC Block Puzzle SoT Chest Reach": {
+    "rule": "can_play(Song_of_Time)",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): the chest needs the Song of Time."
+   }
+  },
   "GC Woods Warp": {
    "GC Woods Warp Open": {
     "rule": "can_blast_or_smash",
@@ -184,6 +304,14 @@
    }
   },
   "Hyrule Field": {
+   "HF Big Rocks Breakable": {
+    "rule": "can_blast_or_smash",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): big rocks break with bombs or the hammer."
+   },
+   "HF Northwest Storms Grotto": {
+    "rule": "can_open_storm_grotto",
+    "why": "A Song of Storms grotto of the remake's Hyrule Field (its crates, 30/11): the N64 field has none, so its rule is the one of every storms grotto."
+   },
    "HF Fairy Memory Chest": {
     "rule": "is_child and at('Hyrule Field', is_adult)",
     "why": "Obj_TBox_A_01_memo11 (2967378296224661060, HF_chest_1): HrlField_Note_11 exists only as adult. Reading it sets HaveReadHrlField_Note11; the native HrlField_Note_11_Treaurebox only opens as child after that memory. Conservatively require the prior adult visit even when chest tracking replaces the native opening dialogue."
@@ -244,6 +372,14 @@
    }
   },
   "Goron City": {
+   "GC Big Rocks Breakable": {
+    "rule": "can_blast_or_smash",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): big rocks break with bombs or the hammer."
+   },
+   "GC Megaton Rocks Breakable": {
+    "rule": "can_use(Megaton_Hammer)",
+    "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): megaton rocks break with the hammer."
+   },
    "GC Lower Ledge Chests": {
     "rule": "can_use(Hookshot)",
     "why": "Goron City chests of the remake (6 where AP has 3), checked in game by Robophill (Discord 16/11): GC_chest_1 and 2, past the sign-cutting puzzle, are only reached with the Hookshot."
@@ -271,6 +407,18 @@
    "Skull Mask": {
     "rule": "'Kakariko Village Gate Open' and (complete_mask_quest or at('Kakariko Village', is_child))",
     "why": "The mask shop opens on the Kakariko gate flag (Npc_Hylia_Soldier_003_GateOpen in Market_Child modules and DisplayShop), not on Zelda's Letter held."
+   }
+  },
+  "Market Guard House": {
+   "Market Big Poes 1st Reward": {
+    "rule": "is_adult and can_ride_epona and Bow and has_bottle",
+    "why": "The Poe collector's 1st reward (the bottle, Event329: flow read 01/12). Team sheet (Token and Check naming): Adult and Epona and Bow; plus a bottle to carry the Big Poes (Ryan, 01/12). Same rule as Market 10 Big Poes, whatever the count."
+   }
+  },
+  "DMC Hammer Grotto": {
+   "DMC Lower Grotto Chest": {
+    "rule": "can_use(Goron_Tunic)",
+    "why": "DMC_chest_1 (9128916506605227251), a chest the remake adds in the Hammer Grotto of the lower crater (Ryan, 30/11): reached like the grotto's scrubs, through the rock only the Megaton Hammer breaks (AP: DMC Lower Nearby -> DMC Hammer Grotto). The team's check sheet (Token and Check naming) asks adult, Goron Tunic and hammer: the tunic is added."
    }
   }
  },
