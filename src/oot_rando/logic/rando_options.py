@@ -23,6 +23,7 @@ class Option:
     maximum: int = 0
     supported_ints: tuple = ()
     experimental: tuple = ()  # supported values requiring an in-game pilot
+    random: bool = False      # int: 'random' is also a value (drawn from the seed)
 
     def supported(self, value):
         if self.kind in ('items', 'list'):
@@ -53,7 +54,7 @@ class Option:
         if self.kind == 'bool':
             return (False, True)
         if self.kind == 'int':
-            return tuple(range(self.minimum, self.maximum + 1))
+            return tuple(range(self.minimum, self.maximum + 1)) + (('random',) if self.random else ())
         return tuple(v for v, _, _ in self.values)
 
 
@@ -377,9 +378,14 @@ OPTIONS = [
            'Same patch as "Chests without cutscene" in the setup: the lid opens and Link holds the item up.',
            kind='bool'),
     Option('free_scarecrow', 'Quality of life', 'Free scarecrow', ((False, OK), (True, NO_EVENT)), False, kind='bool'),
-    Option('big_poe_count', 'Quality of life', 'Big Poes to bring back', None, 10,
-           'The collector gives his reward after this many Big Poes. Not validated in game.',
-           kind='int', minimum=1, maximum=10, supported_ints=tuple(range(1, 11)), experimental=tuple(range(1, 10))),
+    Option('big_poe_first_count', 'Quality of life', 'Big Poes to bring back: 1st reward', None, 5,
+           'The Poe collector gives his 1st reward after this many Big Poes (vanilla: 5). To be confirmed in game.',
+           kind='int', minimum=1, maximum=9, supported_ints=tuple(range(1, 10)) + ('random',),
+           experimental=tuple(v for v in range(1, 10) if v != 5) + ('random',), random=True),
+    Option('big_poe_count', 'Quality of life', 'Big Poes to bring back: 2nd reward', None, 10,
+           'The Poe collector gives his 2nd reward after this many Big Poes (vanilla: 10). To be confirmed in game.',
+           kind='int', minimum=2, maximum=10, supported_ints=tuple(range(2, 11)) + ('random',),
+           experimental=tuple(range(2, 10)) + ('random',), random=True),
     Option('chicken_count', 'Quality of life', 'Cuccos to bring back', None, 7,
            'The cucco lady in Kakariko gives her reward after this many cuccos. Not validated in game.',
            kind='int', minimum=0, maximum=7, supported_ints=tuple(range(1, 8)), experimental=tuple(range(1, 7))),
@@ -393,7 +399,8 @@ OUT_OF_SCOPE = ('Entrance shuffle, Master Quest, multiworld and gossip stone hin
 # Options added after a release, left out of the stored settings at this value: stored settings
 # without the option mean it, and seeds made before the option keep their identity.
 UNRECORDED = {'spiritual_stones': 'all', 'door_of_time_requirement': 'song', 'blue_fire_arrows': False,
-              'fake_item_traps': 'none', 'ganon_trials': 'set', 'medallion_locked_trials': False}
+              'fake_item_traps': 'none', 'big_poe_first_count': 5,
+              'ganon_trials': 'set', 'medallion_locked_trials': False}
 
 
 def recorded(values):
@@ -440,11 +447,20 @@ def format_items(items):
 def validate(values, supported_only=False):
     if not isinstance(values, dict):
         raise ValueError('Invalid full randomizer options.')
+    values = dict(values)
+    # 'Random' was a separate switch for an hour (01/12): now a value of the count.
+    for switch, count in (('big_poe_first_random', 'big_poe_first_count'), ('big_poe_random', 'big_poe_count')):
+        if values.pop(switch, False) is True:
+            values[count] = 'random'
     unknown = set(values) - set(BY_NAME)
     if unknown:
         raise ValueError('Unknown options: ' + ', '.join(sorted(unknown)))
     result = defaults()
     result.update(values)
+    if 'big_poe_first_count' not in values and type(result['big_poe_count']) is int:
+        # Settings from before the 1st reward (01/12): keep it below the 2nd.
+        result['big_poe_count'] = max(2, result['big_poe_count'])
+        result['big_poe_first_count'] = min(result['big_poe_first_count'], result['big_poe_count'] - 1)
     for name, value in result.items():
         option = BY_NAME[name]
         if option.kind == 'list':
@@ -461,12 +477,17 @@ def validate(values, supported_only=False):
             if type(value) is not bool:
                 raise ValueError(f'{name} must be a boolean.')
         elif option.kind == 'int':
-            if type(value) is not int or not option.minimum <= value <= option.maximum:
+            if option.random and value == 'random':
+                pass
+            elif type(value) is not int or not option.minimum <= value <= option.maximum:
                 raise ValueError(f'{name} must be an integer between {option.minimum} and {option.maximum}.')
         elif value not in option.allowed():
             raise ValueError(f'Unknown value for {name}: {value!r}')
         if supported_only and not option.supported(value):
             raise ValueError(f'{option.label} = {value!r}: {option.reason(value)}')
+    if ('random' not in (result['big_poe_count'], result['big_poe_first_count'])
+            and result['big_poe_count'] <= result['big_poe_first_count']):
+        raise ValueError('Big Poes to bring back: the 2nd reward must ask for more Big Poes than the 1st.')
     if result['starting_age'] == 'adult':
         result['open_door_of_time'] = True   # the adult starts beyond the door: it stands open
     if supported_only:
@@ -568,6 +589,8 @@ def from_ap_yaml(text):
         option = BY_NAME[key]
         if option.kind == 'bool':
             raw = raw if isinstance(raw, bool) else str(raw).lower() in ('true', 'on', '1')
+        elif option.kind == 'int' and option.random and str(raw).lower() in ('random', 'randomized'):
+            raw = 'random'
         elif option.kind == 'int':
             try:
                 raw = int(raw)
@@ -635,12 +658,35 @@ def set_category(values, category, checked):
     return result
 
 
+def big_poe_counts(options, seed_key):
+    """``(1st reward, 2nd reward)``: the Big Poe counts of a seed, a ``'random'`` one drawn from
+    ``seed_key`` (always the same for a seed). 1 <= 1st < 2nd <= 10."""
+    import hashlib
+    import random
+    first, second = options.get('big_poe_first_count', 5), options.get('big_poe_count', 10)
+    if 'random' not in (first, second):
+        return first, second
+    rng = random.Random(hashlib.sha256((seed_key + '\0big-poes-v1').encode('utf-8')).digest())
+    if first == 'random' and second == 'random':
+        first = rng.randint(1, 9)
+        return first, rng.randint(first + 1, 10)
+    if first == 'random':
+        return rng.randint(1, second - 1), second
+    return first, rng.randint(first + 1, 10)
+
+
+def with_big_poe_counts(options, seed_key):
+    """``options`` with the seed's Big Poe counts in place of ``'random'``."""
+    first, second = big_poe_counts(options, seed_key)
+    return dict(options, big_poe_first_count=first, big_poe_count=second)
+
+
 def ap_settings(options, open_forest):
     """Settings of the AP rules (``logic.rules.Logic``) for remake options ``options``."""
     values = {name: options[name] for name in ('open_kakariko', 'open_door_of_time', 'door_of_time_requirement', 'zora_fountain',
                                                'spiritual_stones', 'gerudo_fortress', 'open_gerudo_valley_bridge',
                                                'starting_age', 'bridge', 'trials',
-                                               'shuffle_ganon_bosskey', 'big_poe_count', 'chicken_count',
+                                               'shuffle_ganon_bosskey', 'big_poe_count', 'big_poe_first_count', 'chicken_count',
                                                'free_scarecrow', 'shuffle_child_trade', 'logic_rules',
                                                'shuffle_master_sword', 'shuffle_gerudo_card',
                                                'logic_no_night_tokens_without_suns_song',

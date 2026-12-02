@@ -76,7 +76,7 @@ from oot_rando.patching.soul_adapter import RSDB_FILES
 from oot_rando.patching.soul_adapter import build_soul_files
 from oot_rando.patching.soul_adapter import presence_changes
 
-GENERATOR_VERSION = '0.12.25'  # AP songs/ocarinas in the mailbox show text only, AP items may sit in shops
+GENERATOR_VERSION = '0.12.26'  # Big Poes 1st reward threshold, map tracker and logic fixes (PR #118)
 ADAPTER_VERSION = 'ap-glitchless-v5'   # v5: progressive tokens (every copy gives the next level)
 ADULT_MAP = MAP.replace('_Child_', '_Adult_')
 # The amiibo menu: given by Kaepora's first field arrival, now never played
@@ -597,7 +597,8 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
             extra_raw[link_goron.SCHEDULES], story['link_goron_rolling'] = link_goron.stunnable_before_intro(
                 extra_raw.get(link_goron.SCHEDULES) or decompress(read(link_goron.SCHEDULES), d))
             npc_gifts = {}
-            for key, location in (('goron', 'GC Rolling Goron as Adult'), ('zora', 'ZD King Zora Thawed')):
+            for key, location in (('goron', 'GC Rolling Goron as Adult'), ('zora', 'ZD King Zora Thawed'),
+                                  ('big_poes', 'Market 10 Big Poes')):
                 gid = 'npc#' + location
                 placement = next((p for p in full['placements'] if p['id'] == gid), None)
                 if placement:
@@ -789,12 +790,12 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                 story['child_castle_start'] = castle_events
             # Big Poes to bring back: the collector's reward threshold (patching/big_poes.py).
             from oot_rando.patching import big_poes
-            poe_count = settings.full.get('big_poe_count', big_poes.VANILLA_COUNT)
-            if poe_count != big_poes.VANILLA_COUNT:
+            poe_first, poe_count = rando_options.big_poe_counts(settings.full, settings_identity(settings))
+            if (poe_count, poe_first) != (big_poes.VANILLA_COUNT, big_poes.VANILLA_FIRST):
                 from oot_rando.game.extra_sources import event_paths
                 for path in event_paths(members, big_poes.FLOW):
                     extra_raw[path] = big_poes.patch_flow(
-                        extra_raw[path] if path in extra_raw else decompress(read(path), d), poe_count)
+                        extra_raw[path] if path in extra_raw else decompress(read(path), d), poe_count, poe_first)
             # Cuccos to bring back: the cucco lady's pen, its logic module and her lines (patching/cuccos.py).
             from oot_rando.patching import cuccos
             cucco_count = settings.full.get('chicken_count', cuccos.VANILLA_COUNT)
@@ -830,8 +831,9 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                 skips['songs'] = full['song_flows']
             if full.get('master_sword_flows'):
                 skips['master_sword_flows'] = full['master_sword_flows']
-            if settings.full.get('big_poe_count', 10) != 10:
-                skips['big_poes'] = settings.full['big_poe_count']
+            poe_first, poe_count = rando_options.big_poe_counts(settings.full, settings_identity(settings))
+            if (poe_count, poe_first) != (10, 5):
+                skips['big_poes'] = [poe_count, poe_first]
             if settings.full.get('chicken_count', 7) != 7:
                 skips['cuccos'] = settings.full['chicken_count']
         current_flow = lambda path: extra_raw[path] if path in extra_raw else decompress(read(path), d)
@@ -1042,6 +1044,18 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                   'checks': full['checks'] + world['checks'] if full else (
                       [dict(check, randomized=active and check['id'] not in settings.excluded_checks)
                        for check in CHECKS] + world['checks'])}
+        if full is not None:
+            # The tracker's map view: where each check stands, from the player's own maps.
+            from oot_rando.game import map_places
+            placed = map_places.attach(checks['checks'], full['matches'],
+                                       map_places.cached(lambda path: Byml(decompress(read(path), d)).root))
+            report(f'Map places of {placed} checks recorded for the tracker.')
+            # Gold Skulltulas left in place: their rows get the game's position where it can
+            # only be theirs; the other positions are kept for the pin editor to name.
+            checks['map_spots'] = map_places.attach_spots(checks['checks'], full.get('skulltula_spots') or [])
+            for row in checks['checks']:                 # NPC gifts and other event rewards
+                if not row.get('places') and row['id'] in (full.get('event_places') or {}):
+                    row['places'] = full['event_places'][row['id']]
         spoiler = {'schema_version': 1, 'seed_id': manifest['seed_id'],
                    'placements': [dict(c, id=c['hash'], category='kokiri_chests', resources=[MAP, ADULT_MAP])
                                   for c in chests] + world['placements']
@@ -1117,6 +1131,9 @@ def _build_full(nup, dictionaries_, members, settings, raw_maps, sources, read, 
         report('Glitchless placement and independent check…')
         plan = full_randomizer.plan(data, settings.full, groups, enemies, settings_identity(settings),
                                     settings.open_forest, report, extra=extra)
+    from oot_rando.game import map_places
+    plan['skulltula_spots'] = map_places.skulltula_spots(extra, data, skip=set(plan['matches']))
+    plan['event_places'] = map_places.event_places(plan['matches'], maps)     # NPC gifts: where the NPC stands
     from oot_rando.patching.repeatable_adapter import (prepare_repeatables, patch_repeatable_sources,
                                      build_repeatable_packs, register_repeatable_flags)
     repeatables = prepare_repeatables(plan, maps)

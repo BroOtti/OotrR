@@ -35,7 +35,7 @@ AP_VANILLA_SETTINGS = {
     'deadly_bonks': 'normal', 'dungeon_shortcuts': [], 'entrance_shuffle': False,
     'shuffle_dungeon_entrances': False, 'shuffle_interior_entrances': False,
     'shuffle_overworld_entrances': False, 'warp_songs': False, 'plant_beans': False,
-    'free_scarecrow': False, 'big_poe_count': 10, 'chicken_count': 7,
+    'free_scarecrow': False, 'big_poe_count': 10, 'big_poe_first_count': 5, 'chicken_count': 7,
     'complete_mask_quest': False, 'disable_trade_revert': False, 'fix_broken_drops': False,
     'hints': 'none', 'keysanity': False, 'shuffle_scrubs': 'off', 'shuffle_pots': 'off',
     'shuffle_child_trade': 'vanilla', 'blue_fire_arrows': False, 'had_night_start': False,
@@ -104,6 +104,11 @@ def escape_name(name):
 # A virtual location member ``<prefix><AP location>`` counts only when that age can do
 # the location (``is_child`` / ``is_adult`` true in a region reached at that age).
 AGE_MEMBER_PREFIXES = {'child': 'Child|', 'adult': 'Adult|'}
+
+
+# A virtual location member ``Region|<region>``: counts once that region is reached (by the
+# member's age, if it has one). For sources one only has to get to: the remake's trees.
+REGION_MEMBER = 'Region|'
 
 
 def age_member(age, location):
@@ -606,6 +611,9 @@ class Logic:
         if location.startswith('Souls|'):
             return all(state.counts.get(item, 0) >= 1 for item in location.split('|')[1:])
         only, location = split_age_member(location)
+        if location.startswith(REGION_MEMBER):         # being in a region is enough (trees)
+            region = location[len(REGION_MEMBER):]
+            return any(region in state.reached[age] for age in ((only,) if only else ('child', 'adult')))
         for region_name, rule in self.location_rules.get(location, ()):
             for age in (only,) if only else ('child', 'adult'):
                 if region_name in state.reached[age] and rule(state, state.counts, age):

@@ -39,6 +39,9 @@ MAX_ATTEMPTS = int(__import__("os").environ.get("OOT_MAX_ATTEMPTS", "300"))
 # A crate deep under water (``underwater.mark_deep``): adult Link walks to it with
 # the Iron Boots and breaks it with the Hookshot (AP's "LH GS Lab Crate" rule).
 DEEP_GUARD = 'Souls|Iron Boots|Progressive Hookshot'
+# A region every Link of that age reaches once he exists: an age member for sources whose
+# other members never name the age (only "Souls|" ones). Adult Link starts at the Temple of Time.
+AGE_GATES = {'child': 'Region|Root', 'adult': 'Region|Temple of Time'}
 SHOP_FILLER = 'Rupees (5)'
 POOL_FILLER = 'Rupees (5)'
 EMPTY_BOTTLES = ('Bottle', 'Bottle with Milk')
@@ -315,6 +318,8 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
     """
     report = progress or (lambda message: None)
     options = rando_options.validate(options, supported_only=True)
+    # Random Big Poe counts: drawn from the seed, the logic sees the counts.
+    options = rando_options.with_big_poe_counts(options, seed_key)
     settings = ap_settings(options, open_forest)
     trials = required_trials(options, seed_key)
     if trials != TRIALS:
@@ -325,6 +330,9 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
         entry.setdefault('source', 'chest')
         entry.setdefault('form', 'chest')
         entry.setdefault('guards', [])
+    # Remake chests the matching left on the whole-area rule: their own rule, by label (01/12).
+    from oot_rando.game.extra_sources import apply_label_rules
+    apply_label_rules(matches, probe, unmatched=True)
     sources = enabled_sources(options)
     if extra:
         import copy as _copy
@@ -501,6 +509,7 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
 
     # Area fallbacks only keep members the logic can reach with every item.
     everything = Counter({item: 9 for item in relevant})
+    everything['Gold Skulltula Token'] = 100      # 9 never reached the 10-50 token rewards (01/12)
     everything_state, reachable_all, _ = logic.sweep({l: None for l in logic.location_names()},
                                                      logic.new_state(everything))
     for gid, entry in matches.items():
@@ -518,7 +527,8 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
             # A conjunction holding a check the AP rules never reach (bean
             # planting through ``here()``…) can never be in logic: filler only.
             members = list(entry['ap']) + list(entry.get('guards', []))
-            if not all(l in reachable_all for l in members):
+            if not all(l in reachable_all or (l.startswith(('Region|', 'Souls|')) and logic.accessible(everything_state, l))
+                       for l in members):
                 # The AP members stay empty: the physical object is this remake
                 # entry (filler once shuffled). Giving them back their vanilla
                 # item credited phantom tokens/hearts (11/11: 2 Lost Woods
@@ -540,6 +550,11 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
                    for m in logic.virtual[name]]
         if members != logic.virtual[name]:
             logic.virtual[name] = members
+            continue
+        if all(m.startswith('Souls|') for m in members):
+            # Remake events and item guards only (Hammer Grotto chest, deep crates…): "Souls|"
+            # members count items, never the age, so the age itself is a member too.
+            logic.virtual[name] = members + [age_member(age, AGE_GATES[age])]
             continue
         # Nothing of it is ever done at that age: no proof the age reaches it, filler only.
         if entry['kind'] == 'area':

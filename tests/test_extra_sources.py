@@ -253,9 +253,15 @@ class Integration(unittest.TestCase):
         self.assertGreaterEqual(counts['freestanding'], 24)
         remake_npc_overrides = {'npc#Kak 40 Gold Skulltula Reward': 'Bombchus (20)'}
         for entry in self.extra.values():
-            if entry['source'] == 'npc':
+            if entry['id'] == 'npc#Market 10 Big Poes':
+                # The N64 gives the bottle at 10 Big Poes; the remake gives it at 5 (its own
+                # check, Market Big Poes 1st Reward) and a gold rupee at 10.
+                self.assertEqual(entry['vanilla'], 'Remake: Obj_Rupee_Gold')
+            elif entry['source'] == 'npc' and entry['ap']:
                 expected = remake_npc_overrides.get(entry['id'], self.data.vanilla_item(entry['ap'][0]))
                 self.assertEqual(expected, entry['vanilla'], entry['id'])
+            elif entry['source'] == 'npc':        # a remake reward (Big Poes' 1st): its event is its rule
+                self.assertTrue(any(g.startswith('Souls|') for g in entry['guards']), entry['id'])
 
     def test_everything_mixed_beatable(self):
         from oot_rando.randomizer import full_randomizer
@@ -357,3 +363,37 @@ class Integration(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class FreestandingRegionTests(unittest.TestCase):
+    def test_zora_river_rupees_need_only_the_river(self):
+        import re
+        from oot_rando.game.extra_sources import FREESTANDING_REGIONS
+        def region(label):
+            return next((r for p, r in FREESTANDING_REGIONS if re.match(p, label)), None)
+        self.assertEqual(region('ZR Rupee 01'), 'Zora River')
+        self.assertEqual(region('ZR Rupee 20'), 'Zora River')
+        self.assertIsNone(region('ZF Underwater Rupee 01'))
+
+
+class LabelRuleTests(unittest.TestCase):
+    def test_label_tables_name_real_locations_regions_and_events(self):
+        import json
+        import re
+        from oot_rando.game.extra_sources import LABEL_LOCATIONS, LABEL_RULES
+        from oot_rando.logic.world import World
+        from oot_rando.paths import resource
+        data = World()
+        regions = {r['region_name'] for r in data.regions}
+        locations = set(json.loads(resource('logic', 'world', 'locations.json').read_text(encoding='utf-8')))
+        events = {e for block in json.loads(resource('logic', 'world', 'remake.json').read_text(encoding='utf-8'))['events'].values()
+                  for e in block}
+        for pattern, names in LABEL_LOCATIONS:
+            for name in names:
+                if '\\' not in name:
+                    self.assertIn(name, locations, pattern)
+        for pattern, region, event in LABEL_RULES:
+            re.compile(pattern)
+            self.assertIn(region, regions, pattern)
+            if event:
+                self.assertIn(event, events, pattern)
