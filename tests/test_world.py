@@ -21,7 +21,7 @@ class WorldTests(unittest.TestCase):
         # Installed seeds keep it (tracker accessibility) and Archipelago patches compare it.
         # Gerudo Membership Card now grants access independently of the rescues.
         # Change this value on purpose only, when the logic files change.
-        self.assertEqual(self.world.fingerprint(), '69aeb96ae9130caa7c62334be1b5b5286d031e2e12039e82022e28784ad61cb8')
+        self.assertEqual(self.world.fingerprint(), 'bf71c161d9c5f44de6a9cc8bbe774df596f6d97de02a6beb5348d050880f6e9d')
 
     def test_tables_and_regions(self):
         self.assertEqual(len(self.world.location_table), 1707)

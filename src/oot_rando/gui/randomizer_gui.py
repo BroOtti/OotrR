@@ -22,6 +22,7 @@ from oot_rando.randomizer.mods_folder import validate_mod_directory
 from oot_rando.randomizer.qol_install import install_qol
 from oot_rando.tracker.auto_tracker import TrackerSession, find_save_slots, newest_save
 from oot_rando.tracker import game_overlay
+from oot_rando.tracker.map_model import shown_name
 from oot_rando.tracker import live_memory
 from oot_rando.randomizer import spoiler_report
 from oot_rando.randomizer import settings_string
@@ -186,7 +187,18 @@ OPTION_TIPS = {
     'shuffle_enemy_spawns': 'Enemies only appear once you have found their soul. Bosses only: one soul per boss. '
                             'One soul per region: all enemies of a region at once. One soul per enemy type: '
                             'every kind of enemy has its own soul. A new game is required.',
-    'big_poe_count': 'The Poe collector gives his reward after this many Big Poes (vanilla: 10). '
+    'ganon_trials': 'Skip: every trial starts completed, the tower barrier is gone and you can climb to Ganon\'s '
+                    'Boss Key chest at once. Set number: choose how many trials to complete below (6 is the '
+                    'vanilla game); which ones is drawn at random. Random number: the generator draws how many '
+                    '(0 to 6), you find out at the castle. A trial is completed by reaching its end and shooting '
+                    'the dark magic with the Light Arrows. To be confirmed in game.',
+    'trials': 'Only used with "Set number": how many trials must be completed (0 to 6).',
+    'medallion_locked_trials': 'Each trial door stays shut until you hold its medallion (Forest Medallion for '
+                               'the Forest Trial...). You need to enter a trial to open its chests and to '
+                               'complete it. To be confirmed in game.',
+    'big_poe_first_count': 'The Poe collector gives his 1st reward after this many Big Poes (vanilla: 5). '
+                           'To be confirmed in game.',
+    'big_poe_count': 'The Poe collector gives his 2nd reward after this many Big Poes (vanilla: 10). '
                      'To be confirmed in game.',
     'chicken_count': 'The cucco lady in Kakariko gives her reward once this many of her cuccos are back in the '
                      'pen (vanilla: 7). Her lines name the new number. To be confirmed in game.',
@@ -202,6 +214,7 @@ SETTING_GROUPS = (
     ('Open world', 'Zones and quests open from the start.',
      ['game:open_forest', 'starting_age', 'open_kakariko', 'open_door_of_time', 'door_of_time_requirement', 'spiritual_stones', 'zora_fountain', 'gerudo_fortress',
       'open_gerudo_valley_bridge', 'skip_child_zelda']),
+    ('Goal', 'What opens the way to Ganon.', ['bridge', 'ganon_trials', 'trials', 'medallion_locked_trials']),
     ('Logic and accessibility', '',
      ['accessibility', 'logic_no_night_tokens_without_suns_song', 'game:skulltulas_always_present']),
     ('Item pool', 'What is shuffled and what you start with.',
@@ -217,7 +230,7 @@ SETTING_GROUPS = (
     ('Dungeon contents', '',
      ['shuffle_mapcompass', 'shuffle_smallkeys', 'key_rings', 'key_rings_list', 'shuffle_bosskeys']),
     ('Enemy souls', '', ['shuffle_enemy_spawns']),
-    ('Minigames', '', ['big_poe_count', 'chicken_count']),
+    ('Minigames', '', ['big_poe_first_count', 'big_poe_count', 'chicken_count']),
 )
 # Kept in settings files (older seeds, AP YAML), but never shown.
 HIDDEN_OPTIONS = ('progressive_order', 'progressive_strict', 'fast_chests')
@@ -271,6 +284,27 @@ class ListVar:
         self.text.set(', '.join(value or ()))
 
 
+class CountOrRandomVar:
+    """A count option that can also be ``'random'``, shown as text in a drop-down."""
+
+    def __init__(self, value):
+        self.text = tk.StringVar(value=self.shown(value))
+
+    @staticmethod
+    def shown(value):
+        return 'Random' if value == 'random' else str(value)
+
+    def get(self):
+        text = self.text.get()
+        return 'random' if text == 'Random' else int(text)
+
+    def set(self, value):
+        self.text.set(self.shown(value))
+
+    def trace_add(self, mode, callback):
+        return self.text.trace_add(mode, callback)
+
+
 class ItemsVar:
     """A starting inventory (``{'Hover Boots': 1, 'Bow': 2}``), shown as removable tags."""
 
@@ -306,7 +340,7 @@ class Application(PartiesPage):
         self.artifact_manifest = None   # manifest of self.artifact (set by use_artifact)
         self.hud_status = tk.StringVar(value='')
         self.zone_open, self.tracker_scroll, self.tracker_trees = {}, {}, {}
-        self.current_checks = []
+        self.current_checks, self.all_checks, self.map_spots = [], [], []
         self.tracker_refreshing, self.closed = False, False
         self.tracker_details, self.tracker_signature = {}, None
         self.hotkey_thread_id = None
@@ -386,6 +420,8 @@ class Application(PartiesPage):
                                    'Find each adventure with its seed and its save.')
         self.settings_tab = self.tab('newseed', 'New seed', 'New seed', 'Pick an adventure, then generate it.')
         self.tracker_tab = self.tab('tracker', 'Tracker', 'Tracker', 'What you found, and what you can reach now.')
+        self.map_tab = self.tab('map', 'Map Tracker', 'Ocarina of Time Randomizer Map Tracker', '')
+        self.map_view = None             # gui/map_view.py, built when the page is first shown
         self.multiworld_tab = self.tab('multiworld', 'Multiworld', 'Multiworld', 'Play with friends through Archipelago. Three steps.')
         self.sidebar.set_visible('parties', self.parties_enabled.get())
         self.sidebar.gap()
@@ -608,11 +644,11 @@ class Application(PartiesPage):
         for index, (key, *_) in enumerate(self.TUTORIAL):
             self.tutorial_marks[key].set('done' if done[key] else 'on' if key == current else 'off', str(index + 1))
 
-    def tab(self, key, nav, title, subtitle):
+    def tab(self, key, nav, title, subtitle, sub=False):
         frame = ttk.Frame(self.tabs, style='Page.TFrame')
         self.tabs.add(frame, text=nav)
         self.pages[key] = (frame, title, subtitle)
-        self.sidebar.add(key, nav)
+        self.sidebar.add(key, nav, sub=sub)
         return frame
 
     def show_page(self, key):
@@ -631,6 +667,8 @@ class Application(PartiesPage):
                     self.clear_notices()
                     if self.busy:
                         self.show_status_bar()
+                if key == 'map':
+                    self.show_map()
 
     def shortcut_page(self, number):
         """Ctrl+1 … Ctrl+9: the menu entries, in their order on screen."""
@@ -638,6 +676,25 @@ class Application(PartiesPage):
         if number <= len(shown):
             self.show_page(shown[number - 1])
         return 'break'
+
+    def show_map(self):
+        """The Map Tracker page: built on first view, then fed the tracker's current states."""
+        if self.map_view is None:
+            from oot_rando.gui.map_view import MapView
+            self.map_view = MapView(self.card(self.map_tab, fill='both', expand=True), self)
+        self.update_map()
+
+    def map_shown(self):
+        return getattr(self, 'map_view', None) is not None and self.tabs.select() == str(self.map_tab)
+
+    def update_map(self, states=None):
+        if getattr(self, 'map_view', None) is None:
+            return
+        checks = getattr(self, 'current_checks', None) or []
+        tracker = getattr(self, 'tracker', None)
+        if states is None:
+            states = {check['id']: tracker.check_state(check['id']) for check in checks} if tracker else {}
+        self.map_view.update(checks, states, tracker.notes() if tracker else {}, getattr(self, 'map_spots', None))
 
     # ------------------------------------------------------------ feedback
     def notify(self, text, action=None):
@@ -1088,7 +1145,7 @@ class Application(PartiesPage):
             row = ttk.Frame(self.home_list)
             row.pack(fill='x', pady=7)
             ttk.Label(row, image=self.images['dot_ok']).pack(side='left', padx=(0, 10))
-            name = check['name'] if check.get('category') != 'world_chests' else 'Chest'
+            name = shown_name(check['name']) if check.get('category') != 'world_chests' else 'Chest'
             ttk.Label(row, text=f'{check.get("region") or "Other"} — {name}').pack(side='left')
             ttk.Label(row, text=TRACKER_KINDS.get(check.get('category', ''), ''), style='Small.TLabel').pack(side='right')
 
@@ -1286,6 +1343,7 @@ class Application(PartiesPage):
         self.root.bind_all('<Key-slash>', self.focus_setting_search, add='+')
         for name in {o for opts in rando_options.CATEGORY_OPTIONS.values() for o, _, _ in opts}:
             self.full_vars[name].trace_add('write', lambda *args: self.sync_categories())
+        self.keep_big_poes_apart()
         self.show_setting_group(groups[0][0])
         self.apply_full(rando_options.preset('ap_defaults'), enable=True)
 
@@ -1558,6 +1616,9 @@ class Application(PartiesPage):
                                            self.set_tracker_view)
         self.view_switch.pack(side='left')
         theme.search_entry(top, self.tracker_search, 'Search a location, a reward…', width=28).pack(side='right')
+        self.show_unshuffled = tk.BooleanVar(value=bool(self.app_state.get('show_unshuffled', False)))
+        ttk.Checkbutton(top, text='Show unshuffled checks', variable=self.show_unshuffled,
+                        command=self.toggle_unshuffled).pack(side='right', padx=(0, 14))
         filters = self.tracker_filters = self.buttons(box, pady=(0, 12))
         self.counters = {}
         # The counters are the filters of the location list; each wears the mark of its rows.
@@ -2141,6 +2202,14 @@ class Application(PartiesPage):
                     self.setting_rows[option.name]['marks'][1].configure(command=lambda: self.reset_option(option.name))
             else:
                 widget = None
+        elif option.kind == 'int' and option.random:
+            # A count or "Random" (drawn from the seed): a drop-down.
+            variable = CountOrRandomVar(option.default)
+            choices = ['Random'] + [str(v) for v in option.supported_ints if v != 'random']
+            widget = ttk.Combobox(parent, state='readonly', values=choices, textvariable=variable.text,
+                                  width=8) if parent else None
+            if widget:
+                widget.bind('<<ComboboxSelected>>', lambda event: describe(), add='+')
         elif option.kind == 'int':
             variable = tk.IntVar(value=option.default)
             widget = ttk.Spinbox(parent, from_=min(option.supported_ints), to=max(option.supported_ints), textvariable=variable, width=8, command=describe) if parent else None
@@ -2233,6 +2302,32 @@ class Application(PartiesPage):
 
     def full_value(self, option):
         return self.full_vars[option.name].get()
+
+    def keep_big_poes_apart(self):
+        """Big Poes to bring back: the 2nd reward always asks for at least one more than the 1st.
+        Raising the 1st to the 2nd lifts the 2nd; lowering the 2nd to the 1st lowers the 1st."""
+        first, second = self.full_vars.get('big_poe_first_count'), self.full_vars.get('big_poe_count')
+        if first is None or second is None:
+            return
+
+        def value(variable):
+            try:
+                return int(variable.get())
+            except (tk.TclError, ValueError):
+                return None
+
+        def first_changed(*args):
+            a, b = value(first), value(second)
+            if a is not None and b is not None and b <= a:
+                second.set(min(10, a + 1))
+
+        def second_changed(*args):
+            a, b = value(first), value(second)
+            if a is not None and b is not None and b <= a:
+                first.set(max(1, b - 1))
+
+        first.trace_add('write', first_changed)
+        second.trace_add('write', second_changed)
 
     def full_values(self):
         values = {option.name: self.full_value(option) for option in rando_options.OPTIONS
@@ -2848,6 +2943,7 @@ class Application(PartiesPage):
         if self.busy:
             return
         self.tracker, self.current_checks = None, []
+        self.all_checks, self.map_spots = [], []
         self.tracker_details, self.tracker_signature = {}, None
         self.tracker_summary.set('Open a seed to show its locations.')
         self.tracker_scroll = {}
@@ -2856,7 +2952,11 @@ class Application(PartiesPage):
             return
         try:
             manifest, catalogue = read_artifact(self.artifact)
-            self.current_checks = catalogue['checks']
+            self.all_checks = catalogue['checks']
+            from oot_rando.tracker.map_model import remember_doubled
+            remember_doubled(self.all_checks)        # a check's child and adult copies keep their age
+            self.map_spots = catalogue.get('map_spots') or []     # Map Tracker: places to name in the pin editor
+            self.current_checks = self.without_twins()
             live = live_memory.LiveGameData() if live_memory.supported() else None
             manual_directory = None
             if self.party_context:
@@ -2870,6 +2970,8 @@ class Application(PartiesPage):
                     self.follow_newest_save()
             self.tracker = TrackerSession(self.artifact, self.slot.get(), save_path=self.save_path.get(),
                                           live=live, manual_directory=manual_directory)
+            self.tracker.twins = {row['id']: row['twin'] for row in self.current_checks if row.get('twin')}
+            self.spot_flags(refresh=False)
             if self.party_context:
                 imported = self.party_library.folder(self.party_context['id']) / 'imported-tracker.json'
                 if imported.is_file() and not self.tracker.manual.path.exists():
@@ -2884,6 +2986,48 @@ class Application(PartiesPage):
         except Exception as error:
             self.error(error)
 
+    def without_twins(self):
+        """The seed's checks with each place listed once: a remake check and the logic's row for
+        the same place become one row (tracker/check_twins)."""
+        from oot_rando.tracker import check_twins
+        rows = getattr(self, 'all_checks', None) or []
+        rows = check_twins.same_rule(check_twins.merge(rows, check_twins.Twins().find(rows)))
+        show = getattr(self, 'show_unshuffled', None)
+        if show is not None and not show.get():         # only what this seed shuffles
+            rows = [row for row in rows if row.get('randomized', True)]
+        from oot_rando.tracker.map_model import shown_region
+        return [dict(row, region=shown_region(row['region'])) if shown_region(row.get('region')) != row.get('region')
+                else row for row in rows]
+
+    def toggle_unshuffled(self):
+        """Tracker and Map Tracker: show or hide the checks this seed leaves as they are."""
+        self.write_app_state(show_unshuffled=bool(self.show_unshuffled.get()))
+        self.relink_twins()
+
+    def spot_flags(self, refresh=True):
+        """Gold Skulltulas named in the Map Tracker's pin editor: their actor's save flag ticks them."""
+        if not self.tracker or not getattr(self.tracker, 'metadata', None):
+            return
+        from oot_rando.tracker import map_pins
+        from oot_rando.game import map_places
+        known = self.tracker.metadata.get('_known64') or set(self.tracker.metadata.get('known_bool64', []))
+        refs = {}
+        for ident, spot in map_places.named_spots(self.all_checks, self.map_spots, map_pins.Pins()).items():
+            flag = map_places.spot_flag(spot)
+            if flag and flag in known:
+                refs[ident] = {'type': 'bool64', 'hash': flag}
+        if refs:
+            self.tracker.add_collections(refs)
+            if refresh:
+                self.refresh_tracker()
+
+    def relink_twins(self):
+        """After the pin editor links a pair: list the checks again, keep the tracker going."""
+        self.current_checks = self.without_twins()
+        if self.tracker is not None:
+            self.tracker.twins = {row['id']: row['twin'] for row in self.current_checks if row.get('twin')}
+        self.render_tracker()
+
     def render_tracker(self):
         if not hasattr(self, 'tracker_rows') or not hasattr(self, 'home_list'):
             return
@@ -2891,6 +3035,8 @@ class Application(PartiesPage):
         if self.overlay and self.overlay.winfo_exists():
             containers.append(self.overlay_rows)
         states = {check['id']: self.tracker.check_state(check['id']) for check in self.current_checks} if self.tracker else {}
+        if self.map_shown():
+            self.update_map(states)
         query = self.tracker_search.get().strip().casefold()
         totals, done, available = {}, {}, {}
         for check in self.current_checks:
@@ -2950,7 +3096,7 @@ class Application(PartiesPage):
                     continue
                 if not completed and access == 'blocked' and not self.show_blocked.get():
                     continue
-                name = check['name'] if check.get('category') != 'world_chests' else f'Chest {region_numbers[region]}'
+                name = shown_name(check['name']) if check.get('category') != 'world_chests' else f'Chest {region_numbers[region]}'
                 reward = state.get('reward', '') if completed else ''
                 kind = TRACKER_KINDS.get(check.get('category', ''), check.get('category', ''))
                 if query and query not in (region + ' ' + name + ' ' + kind + ' ' + reward).casefold():

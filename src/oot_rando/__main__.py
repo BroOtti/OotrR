@@ -14,6 +14,8 @@ Without a command, the graphical application starts. Commands:
   the window: sends the checks and the goal of the running game;
 * ``ap-give SEED_FOLDER [N]`` — test of the Archipelago reception: lists the items other
   worlds can send, or signals item N to the running game (Hookshot);
+* ``maps-extract GAME.nup FOLDER TEXTURE...`` — decode Map Tracker area maps to PNG (run by the
+  tracker in its own process, so the window stays responsive);
 * ``reload-test GAME.nup SEED_FOLDER a|b|off`` — in-game test: is a mod file rewritten
   while the game runs read again (Kokiri Forest message board)?
 """
@@ -52,6 +54,9 @@ def _run(argv=None):
     if command == 'verify':
         from oot_rando.randomizer.verify import main as verify
         return verify(argv)
+    if command == 'maps-extract':
+        from oot_rando.tracker.map_images import extract_main
+        return extract_main(argv)
     if command == 'memory':
         from oot_rando.tracker.live_memory import main as memory
         return memory()

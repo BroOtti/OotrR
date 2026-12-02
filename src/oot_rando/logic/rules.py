@@ -13,7 +13,7 @@ from oot_rando.logic import rando_options
 from oot_rando.logic.world import (REMAKE_EXIT_RULES, REMAKE_LOCATION_REGIONS,  # noqa: F401
                                    REMAKE_LOCATION_RULES, World)
 
-TRIALS = ('Forest', 'Fire', 'Water', 'Shadow', 'Spirit', 'Light')
+from oot_rando.catalog.dungeons import GANON_TRIALS as TRIALS
 STONES = ('Kokiri Emerald', 'Goron Ruby', 'Zora Sapphire')
 MEDALLIONS = ('Forest Medallion', 'Fire Medallion', 'Water Medallion', 'Shadow Medallion',
               'Spirit Medallion', 'Light Medallion')
@@ -35,7 +35,7 @@ AP_VANILLA_SETTINGS = {
     'deadly_bonks': 'normal', 'dungeon_shortcuts': [], 'entrance_shuffle': False,
     'shuffle_dungeon_entrances': False, 'shuffle_interior_entrances': False,
     'shuffle_overworld_entrances': False, 'warp_songs': False, 'plant_beans': False,
-    'free_scarecrow': False, 'big_poe_count': 10, 'chicken_count': 7,
+    'free_scarecrow': False, 'big_poe_count': 10, 'big_poe_first_count': 5, 'chicken_count': 7,
     'complete_mask_quest': False, 'disable_trade_revert': False, 'fix_broken_drops': False,
     'hints': 'none', 'keysanity': False, 'shuffle_scrubs': 'off', 'shuffle_pots': 'off',
     'shuffle_child_trade': 'vanilla', 'blue_fire_arrows': False, 'had_night_start': False,
@@ -87,6 +87,16 @@ def shop_rule(item):
     return ' and '.join(parts) or None
 
 
+TRIAL_LOBBY = 'Ganons Castle Lobby'
+
+
+def medallion_trial(region, target):
+    """Trial entered by the exit ``region -> target`` (``Forest``...), else None."""
+    if region != TRIAL_LOBBY:
+        return None
+    return next((t for t in TRIALS if target == f'Ganons Castle {t} Trial'), None)
+
+
 def escape_name(name):
     return re.sub(r"['()\[\]-]", '', name.replace(' ', '_'))
 
@@ -94,6 +104,11 @@ def escape_name(name):
 # A virtual location member ``<prefix><AP location>`` counts only when that age can do
 # the location (``is_child`` / ``is_adult`` true in a region reached at that age).
 AGE_MEMBER_PREFIXES = {'child': 'Child|', 'adult': 'Adult|'}
+
+
+# A virtual location member ``Region|<region>``: counts once that region is reached (by the
+# member's age, if it has one). For sources one only has to get to: the remake's trees.
+REGION_MEMBER = 'Region|'
 
 
 def age_member(age, location):
@@ -184,8 +199,13 @@ class Logic:
         self.data = data
         self.settings = dict(AP_VANILLA_SETTINGS)
         self.settings.update(settings or {})
-        trials = self.settings['trials']
-        self.settings['skipped_trials'] = {name: index >= trials for index, name in enumerate(TRIALS)}
+        required = self.settings.get('required_trials')
+        if required is None:
+            trials = self.settings['trials']
+            required = TRIALS[:trials]
+        elif not set(required) <= set(TRIALS):
+            raise ValueError('Unknown trial: ' + ', '.join(sorted(set(required) - set(TRIALS))))
+        self.settings['skipped_trials'] = {name: name not in required for name in TRIALS}
         self.helpers = {}
         self._cache = {}
         self._compiled = {}
@@ -255,6 +275,10 @@ class Logic:
                     stones = {'all': 'has_all_stones', 'vanilla': 'Goron_Ruby and Zora_Sapphire',
                               'song': 'True'}[self.settings['door_of_time_requirement']]
                     rule = f'open_door_of_time or (can_play(Song_of_Time) and ({stones}))'
+                trial = medallion_trial(name, target)
+                if trial and self.settings.get('medallion_locked_trials'):
+                    # Medallion locked trials: the trial door opens with its medallion only.
+                    rule = f'({rule}) and {trial}_Medallion'
                 requirement = extra_exit_requirements.get((name, target))
                 compiled['exits'].append((target, self.compile(rule, requirement)))
             own = {l: r for l, r in region.get('locations', {}).items()
@@ -587,6 +611,9 @@ class Logic:
         if location.startswith('Souls|'):
             return all(state.counts.get(item, 0) >= 1 for item in location.split('|')[1:])
         only, location = split_age_member(location)
+        if location.startswith(REGION_MEMBER):         # being in a region is enough (trees)
+            region = location[len(REGION_MEMBER):]
+            return any(region in state.reached[age] for age in ((only,) if only else ('child', 'adult')))
         for region_name, rule in self.location_rules.get(location, ()):
             for age in (only,) if only else ('child', 'adult'):
                 if region_name in state.reached[age] and rule(state, state.counts, age):

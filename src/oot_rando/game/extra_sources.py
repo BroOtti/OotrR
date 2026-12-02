@@ -29,6 +29,7 @@ Every source becomes an *entry* with the same fields as a chest group of
 Only static evidence backs these adapters; each family needs an in-game pilot.
 """
 import math
+import re
 from collections import defaultdict
 
 from oot_rando.game.item_forms import WORLD_CANONICAL
@@ -48,6 +49,169 @@ ENV_DROPS = FREESTANDING_JUNK
 # Drop__DropActor per instance). Pots/crates with a random drop table stay vanilla.
 EMPTY_SOURCES = ('rocks', 'pots', 'crates', 'trees')
 EMPTY_VANILLA = 'Rupee (1)'
+# The logic region a tree of each area stands in: rolling into it is all it asks. (The remake's
+# Lake Hylia and Lon Lon Ranch trees are in the Hyrule Field maps, reached whenever the field is.)
+TREE_REGIONS = {'KokiriForest': 'Kokiri Forest', 'HyruleField': 'Hyrule Field', 'LakeHylia': 'Lake Hylia',
+                'Market': 'Market', 'HyruleCastle': 'Hyrule Castle Grounds',
+                'KakarikoVillage': 'Kakariko Village'}
+# Overworld pots and crates reaching the area does not give (30/11): they keep the whole-area
+# rule until they have a room of their own. Song of Storms grottos, Medigoron's room (bombs or
+# strength), the castle's courtyard path past the guards, a fortress rooftop, and the
+# crumbling castle (only after Ganondorf).
+BEYOND_THE_AREA = frozenset((
+    'HyruleCastle#pots#17403667611047276834', 'HyruleCastle#pots#14678650210325974267',     # near the ladder
+    'HyruleCastle#crates#5862372604076992768', 'HyruleCastle#crates#5507607260679107783',   # store room
+    'HyruleCastle#pots#6050451915923533728', 'HyruleCastle#pots#4993011432510724566',       # storms grotto
+    'GoronCity#pots#13689358890044195995', 'GoronCity#pots#5019133693822726830',            # Medigoron
+    'GerudoFortress#crates#2817669269036620933',                                           # above Link's jail
+    'GerudoFortress#pots#12401477347800941236',                                            # storms grotto
+    'GanonCastle#pots#13784984248963672668', 'GanonCastle#pots#15046736084248795685',       # crumbling castle
+    'GanonCastle#pots#7057323129962538362', 'GanonCastle#pots#1337254747199514230'))
+# Of those, the ones the N64 logic has a pot or crate for (30/11): the remake's pot takes that
+# location's rule. (One AP pot may stand for the remake's child and adult copies.)
+N64_POTS = {
+    'GoronCity#pots#13689358890044195995': ('GC Medigoron Pot',),        # bombs, hammer or strength
+    'GoronCity#pots#5019133693822726830': ('GC Medigoron Pot',),
+    'HyruleCastle#pots#6050451915923533728': ('HC Storms Grotto Pot 1',),  # Song of Storms, then bombs or hammer
+    'HyruleCastle#pots#4993011432510724566': ('HC Storms Grotto Pot 2',),
+    'GerudoFortress#crates#2817669269036620933': ('GF Above Jail Crate',),  # adult, the hideout's balcony
+}
+# …or a region with no pot of its own: being there is enough.
+N64_POT_REGIONS = {'GerudoFortress#pots#12401477347800941236': 'GF Storms Grotto'}   # adult, Song of Storms
+# Pots no logic can promise, filler only: those that exist only while the castle collapses
+# (after Ganondorf), and the store room crates on child Link's sneaking route to Zelda: a guard
+# shuts the castle gate behind the Ocarina of Time scene (Ryan, 01/12), so a second visit is not
+# certain. (The pots near the ladder stay reachable: HC Garden rule.)
+AFTER_GANONDORF = frozenset(('GanonCastle#pots#13784984248963672668', 'GanonCastle#pots#15046736084248795685',
+                             'GanonCastle#pots#7057323129962538362', 'GanonCastle#pots#1337254747199514230',
+                             'HyruleCastle#crates#5862372604076992768', 'HyruleCastle#crates#5507607260679107783'))
+
+# The rest, by the remake's name of the pot (the team sheet's): the N64 pot, chest or region of
+# the same room, whose rule the remake's pot takes (30/11). Where unsure of the room, the
+# deeper one. First match wins; "Souls|" names a remake event (remake.json).
+N64_POT_NAMES = (
+    # overworld rooms and grottos
+    (r'^GV Storms Grotto Pot', 'Region|GV Storms Grotto'),
+    (r'^ZR Storms Grotto Pot', 'Region|ZR Storms Grotto'),
+    (r'^HF Near GV Rock Grotto Pot', 'Region|HF Tektite Grotto'),
+    (r'^HF Northwest Storms Grotto Crate', 'Souls|HF Northwest Storms Grotto'),
+    (r'^HF South East Pond Grotto Crate', 'Region|HF Southeast Grotto'),
+    (r'^LLR Grotto Pot', 'Region|LLR Grotto'),
+    (r'^ZF Hidden Cave Pot', 'ZF Hidden Cave Pot 1'),
+    (r'^DMC Outside GC Pot', 'DMC Near GC Pot 1'),
+    (r'^Wasteland Crate', 'Wasteland Crate After Quicksand 1'),
+    (r'^HC (Near Ladder Pot|Store Room Crate)', 'Region|HC Garden'),
+    (r'^Fortress Jail 1 Pot', 'Hideout 1 Torch Jail Pot 1'),
+    (r'^Fortress Jail 2 Pot 1', 'Hideout 2 Torch Jail Pot 1'),
+    (r'^Fortress Jail 2 Pot 2', 'Hideout 2 Torch Jail Pot 2'),
+    (r'^Fortress Jail 3 Crate', 'Hideout 3 Torch Jail Crate'),
+    (r'^Fortress Jail 3 Pot', 'Region|Hideout 3 Torches Jail'),
+    (r'^Fortress Jail 4 Pot', 'Hideout 4 Torch Jail Pot 1'),
+    (r'^Fortress Kitchen Pot', 'Hideout Kitchen Pot 1'),
+    (r'^Fortress Northeastern Hall Crate 1', 'Hideout Near Kitchen Crate 2'),
+    (r'^Fortress Northeastern Hall Crate 2', 'Hideout Near Kitchen Crate 3'),
+    (r'^Fortress War Room Crate 1', 'Hideout Break Room Crate 1'),
+    (r'^Fortress War Room Crate 2', 'Hideout Break Room Crate 2'),
+    (r'^Fortress War Room Pot', 'Hideout Break Room Pot 1'),
+    # Dodongo's Cavern
+    (r'^DC First Eye Switch Room Pot 1', 'Dodongos Cavern Single Eye Switch Room Pot 1'),
+    (r'^DC First Eye Switch Room Pot 2', 'Dodongos Cavern Single Eye Switch Room Pot 2'),
+    (r'^DC Near Bomb Bag Pot', 'Region|Dodongos Cavern Far Bridge'),
+    (r'^DC Near Boss Door Pot 1', 'Dodongos Cavern Last Block Pot 1'),
+    (r'^DC Near Boss Door Pot 2', 'Dodongos Cavern Last Block Pot 2'),
+    (r'^DC (Near|Outside) Lower Lizalfos Pot', 'Dodongos Cavern Lower Lizalfos Pot 1'),
+    (r'^DC Staircase Pot', 'Dodongos Cavern Staircase Pot 1'),
+    (r'^DC Torch Room Pot', 'Dodongos Cavern Torch Room Pot 1'),
+    (r'^DC Upper Lizalfos Room Pot', 'Region|Dodongos Cavern Upper Lizalfos'),
+    # Jabu-Jabu's Belly
+    (r'^Jabu After Big Octo Pot', 'Jabu Jabus Belly Above Big Octo Pot 1'),
+    (r'^Jabu B1 Southeast Room Pot', 'Jabu Jabus Belly Basement 2 Octoroks Pot 1'),
+    (r'^Jabu Boss Room Pot', 'Jabu Jabus Belly Barinade Pot 1'),
+    (r'^Jabu Water Switch Room Pot', 'Jabu Jabus Belly Basement Switch Room Pot 1'),
+    # Forest Temple
+    (r'^FoT Block Puzzle Room Pot', 'Region|Forest Temple Block Push Room'),
+    (r'^FoT Blue Poe Pot', 'Forest Temple Blue Poe Room Pot 1'),
+    (r'^FoT Lobby Pot', 'Region|Forest Temple Lobby'),
+    (r'^FoT Well Pot', 'Forest Temple Well Chest'),
+    # Fire Temple
+    (r'^FiT Big Lava Room Pot', 'Fire Temple Big Lava Room Pot 1'),
+    (r'^FiT Fire Maze Left Pot', 'Fire Temple Flame Maze Left Side Pot 1'),
+    (r'^FiT Fire Maze Right Pot', 'Fire Temple Flame Maze Right Side Pot 1'),
+    (r'^FiT (East Central Room|Fire Pillar Room) Pot', 'Region|Fire Temple Upper'),
+    # Water Temple
+    (r'^WT 2F Lobby Cracked Wall Pot', 'Region|Water Temple Cracked Wall'),
+    (r'^WT Compass Chest Pot', 'Water Temple Near Compass Pot 1'),
+    (r'^WT River Pot', 'Water Temple River Pot 1'),
+    # Shadow Temple
+    (r'^Shadow (Map Chest|Whispering Walls) Pot', 'Region|Shadow Temple Beginning'),
+    (r'^Shadow (After )?Torches Room Pot', 'Region|Shadow Temple First Beamos'),
+    (r'^Shadow Falling Spikes Pot 1', 'Shadow Temple Falling Spikes Upper Pot 1'),
+    (r'^Shadow Falling Spikes Pot', 'Shadow Temple Falling Spikes Lower Pot 1'),
+    (r'^Shadow B3 Large Room Pot', 'Region|Shadow Temple Huge Pit'),
+    (r'^Shadow Invisible Blades Pot', 'Shadow Temple Invisible Blades Visible Chest'),
+    (r'^Shadow Wind Tunnel Pot', 'Region|Shadow Temple Wind Tunnel'),
+    (r'^Shadow After Wind Room Pot', 'Shadow Temple After Wind Pot 1'),
+    (r'^Shadow Ferry Room (Dock|1st Scarecrow) Pot', 'Region|Shadow Temple Boat'),
+    (r'^Shadow Ferry Room Falling Pillar Pot', 'Region|Shadow Temple Beyond Boat'),
+    (r'^Shadow Ferry Room 2nd Scarecrow Pot', 'Region|Shadow Temple Beyond Boat Scarecrow'),
+    # Spirit Temple
+    (r'^SpT Lobby (Left|Right) Pot 1', 'Spirit Temple Lobby Pot 1'),
+    (r'^SpT Lobby (Left|Right) Pot 2', 'Spirit Temple Lobby Pot 2'),
+    (r'^SpT Armos Switch Room Pot', 'Region|Child Spirit Temple Climb'),
+    (r'^SpT Before Child Climb Pot', 'Spirit Temple Before Child Climb Small Wooden Crate 1'),
+    (r'^SpT Big Statue Room Pot 1', 'Spirit Temple Central Chamber Flying Pot 1'),
+    (r'^SpT Big Statue Room Pot 2', 'Spirit Temple Central Chamber Flying Pot 2'),
+    (r'^SpT Child Anubis Pot', 'Spirit Temple Child Anubis Pot'),
+    (r'^SpT Moving Wall Pot 1', 'Spirit Temple Adult Climb Flying Pot 1'),
+    (r'^SpT Moving Wall Pot 2', 'Spirit Temple Adult Climb Flying Pot 2'),
+    # Bottom of the Well
+    (r'^Well Near Entrance Pot 1', 'Bottom of the Well Near Entrance Pot 1'),
+    (r'^Well Near Entrance Pot 2', 'Bottom of the Well Near Entrance Pot 2'),
+    (r'^Well (Basement|Basement Ladder Climb|Above Water Moat) Pot', 'Bottom of the Well Basement Pot 1'),
+    (r'^Well (Under ?[Ww]ater)', 'Bottom of the Well Underwater Pot'),
+    (r'^Well Center Left Room Pot', 'Bottom of the Well Left Side Pot 1'),
+    (r'^Well Center Skulltula Pot', 'Region|Bottom of the Well Behind Locked Doors'),
+    (r'^Well Likelike Room Pot', 'Bottom of the Well Like Like Chest'),
+    (r'^Well Hall After Deadhand Pot', 'Bottom of the Well Lens of Truth Chest'),
+    (r'^Well Coffin Room', 'Bottom of the Well Freestanding Key'),
+    (r'^Well Hidden Scrub Pot', 'Region|Bottom of the Well Behind Fake Walls'),
+    # Ice Cavern
+    (r'^IC First Room Pot', 'Region|Ice Cavern Beginning'),
+    (r'^IC Second Hallway Pot', 'Ice Cavern Hall Pot 1'),
+    (r'^IC East Room Pot', 'Region|Ice Cavern Map Room'),
+    (r'^IC Back Room Pot', 'Ice Cavern Near End Pot 1'),
+    # Inside Ganon's Castle
+    (r"^Ganon's Castle Light Boulder Room Pot", 'Ganons Castle Light Trial Boulder Pot'),
+    (r"^Ganon's Castle Light Fake Wall Pot", 'Ganons Castle Light Trial Pot 1'),
+    (r"^Ganon's Castle Shadow Pot", 'Ganons Castle Shadow Trial Pot 1'),
+    (r"^Ganon's Castle Water Pot", 'Ganons Castle Water Trial Pot 1'),
+)
+
+
+def n64_pot_member(entry, logic):
+    """The N64 logic member of a pot or crate by its remake name (N64_POT_NAMES), or None."""
+    if entry['source'] not in ('pots', 'crates'):
+        return None
+    from oot_rando.game.check_names import entry_label
+    label = entry_label(entry) or ''
+    for pattern, member in N64_POT_NAMES:
+        if re.search(pattern, label):
+            if member.startswith('Region|'):
+                return member if member[len('Region|'):] in logic.regions else None
+            if member.startswith('Souls|'):
+                return member
+            return member if member in logic.location_region else None
+    return None
+
+
+# The logic region entered first in each overworld area: its pots and crates count once it is
+# reached. (Lake Hylia and Lon Lon Ranch are in the Hyrule Field maps, open from the field.)
+AREA_REGIONS = dict(TREE_REGIONS, **{
+    'LostWood': 'Lost Woods', 'SacredForestMeadow': 'SFM Entryway', 'Graveyard': 'Graveyard',
+    'DeathMountainTrail': 'Death Mountain', 'DeathMountainCrater': 'DMC Lower Nearby', 'GoronCity': 'Goron City',
+    'ZoraRiver': 'Zora River', 'ZoraDomain': 'Zoras Domain', 'ZoraFountain': 'Zoras Fountain',
+    'GerudoValley': 'Gerudo Valley', 'GerudoFortress': 'Gerudo Fortress', 'HountedWasteland': 'Haunted Wasteland',
+    'DesertColossus': 'Desert Colossus', 'GanonCastle': 'Ganons Castle Grounds'})
 SKIP_FOLDERS = ('DreamWorld', 'SageRoom')
 
 # Shelf actor → AP shop item. Items referenced by the AP logic keep their name;
@@ -130,7 +294,11 @@ NPC_GIFTS = (
     (('ZD King Zora Thawed',), (), 'SageOfWater', (('Event242', 'Obj_Armor_Zora'),)),
     (('GC Darunias Joy',), (), 'Dm_Goron_0030', (('Event127', 'Item_Gauntlet_Goron'),)),
     (('Kak Anju as Child',), (), 'Minigame_CatchCucco', (('Event181', 'Item_Bottle'),)),
-    (('Market 10 Big Poes',), (), 'Npc_Hylia_048_BottleShop', (('Event329', 'Item_Bottle'),)),
+    # The Poe collector's two rewards (flow read 01/12, patching/big_poes.py): the bottle at the
+    # 5th Big Poe (a remake reward: its rule is the remake event of the same name), the gold
+    # rupee at the 10th (the AP location; big_poe_count).
+    ((), ('Souls|Market Big Poes 1st Reward',), 'Npc_Hylia_048_BottleShop', (('Event329', 'Item_Bottle'),)),
+    (('Market 10 Big Poes',), (), 'Npc_Hylia_048_BottleShop', (('Event330', 'Obj_Rupee_Gold'),)),
     (('LLR Talons Chickens',), (), 'Minigame_FindOutCucco', (('Event23', 'Item_Bottle_Milk'),)),
     (('Kak 10 Gold Skulltula Reward',), (), 'GatheringTokenGold', (('Event398', 'Item_Wallet_Medium'),)),
     (('Kak 20 Gold Skulltula Reward',), (), 'GatheringTokenGold', (('Event75', 'Item_AgonyStone'),)),
@@ -431,7 +599,8 @@ def scan_event_sources(members, read_event, gifts):
         return flows[path]
 
     for source, ap, guards, sites in gifts:
-        gid = ('npc#' if source == 'npc' else source + '#') + ap[0]
+        own = ap[0] if ap else guards[0].split('|', 1)[-1]     # a remake reward: named by its event
+        gid = ('npc#' if source == 'npc' else source + '#') + own
         first = sites[0][2]
         entry = _entry(source, 'event', gid, 'Npc', first, actor_item(first, ''))
         entry.update(kind='exact' if len(ap) == 1 else 'group', ap=list(ap), guards=list(guards),
@@ -476,6 +645,23 @@ def _near(position, sphere):
     return (x - cx) ** 2 + (y - cy) ** 2 + (z - cz) ** 2 <= radius ** 2
 
 
+# Rooms of the remake's maps that the AP world has as regions of their own, by position
+# (x, y, z, radius): every pot of the room is a pot of that region. The Market guard house
+# (the adult's Poe hut) stands around (12, 103, 58) in Market_Child and Market_Adult (30/11).
+ROOM_REGIONS = (('Market', ('pots',), ((12.0, 103.0, 58.0), 8.0), 'Market Guard House'),)
+
+
+def room_region(entry):
+    """The AP region of a room whose objects ``entry`` belongs to (ROOM_REGIONS), or None."""
+    positions = [v.get('position') for v in entry['variants']]
+    if not positions or any(not isinstance(p, (list, tuple)) or len(p) != 3 for p in positions):
+        return None
+    for folder, sources, sphere, region in ROOM_REGIONS:
+        if entry['folder'] == folder and entry['source'] in sources and all(_near(p, sphere) for p in positions):
+            return region
+    return None
+
+
 def kokiri_spot(entry):
     """AP anchors proving access to a Kokiri Forest object, or None (unknown spot)."""
     if entry['folder'] != 'KokiriForest' or entry['source'] not in KF_SPOT_SOURCES:
@@ -496,10 +682,125 @@ def kokiri_spot(entry):
 # Physically identified sources must keep their own mechanism instead of the
 # conjunction of every AP check of their type in the area. The cemetery wall
 # drop is adult-only; the soil Skulltula is a separate child check.
+# Remake-only rupees and hearts lying in the open: in logic once their logic region is reached
+# (Ryan, 01/12: the Zora River rupees lie along the river, past the boulders). Label pattern ->
+# region.
+FREESTANDING_REGIONS = (
+    (r'^ZR Rupee \d+$', 'Zora River'),
+)
+
+# Checks the whole-area rule left "logic unknown" (Ryan, 01/12: clear them all), by label.
+# The original randomizer's own locations where it has them (its freestanding rupees and
+# hearts): label pattern -> AP locations (the check is one of them; \1 is the label's number).
+LABEL_LOCATIONS = (
+    (r'^Dampe Race Rupee (\d)$', (r'Graveyard Dampe Race Rupee \1',)),
+    (r'^KF Sarias Heart \d$', tuple(f'KF Sarias House Recovery Heart {i}' for i in range(1, 5))),
+    (r'^KF Bean Platform Rupee \d$', tuple(f'KF Bean Platform Green Rupee {i}' for i in range(1, 7))
+     + ('KF Bean Platform Red Rupee',)),
+    (r'^KF Shop Rupee$', ('KF Shop Blue Rupee',)),
+    (r'^KF Rupee Behind Crawlspace \d$', ('KF Boulder Maze Blue Rupee 1', 'KF Boulder Maze Blue Rupee 2')),
+    (r'^KF Fado Bridge Rupee$', ('KF End of Bridge Blue Rupee',)),
+    (r'^DMC Lower Scarecrow Rupee \d$', tuple(f'DMC Adult Green Rupee {i}' for i in range(1, 7))
+     + ('DMC Adult Red Rupee',)),
+    # The remake calls it the storms grotto; its six rupees are the cow grotto's of the N64.
+    (r'^DMT Storms Grotto Rupee \d$', tuple(f'DMT Cow Grotto Green Rupee {i}' for i in range(1, 7))),
+    (r'^ZF Underwater Rupee \d+$', tuple(f'ZF Bottom Green Rupee {i}' for i in range(1, 19))),
+    (r'^LH Lab Rupee \d$', tuple(f'LH Lab Dive Red Rupee {i}' for i in range(1, 4))),
+    (r'^LH Lab Roof PoH$', ('LH Freestanding PoH',)),
+    (r'^LLR Tower Crawlspace PoH$', ('LLR Freestanding PoH',)),
+)
+
+# The others: label pattern -> (logic region reached, remake event also needed or None). The
+# events (remake.json) hold the item each needs: bombs or the hammer for big rocks, the hammer
+# for megaton rocks, the scarecrow, diving… Regions marked "guess" were chosen from the map.
+LABEL_RULES = (
+    (r'^KF Central Pond Rupee \d$', 'Kokiri Forest', None),
+    (r"^KF Mido's Rock Circle", 'Kokiri Forest', None),
+    (r'^KF Small Rock ', 'Kokiri Forest', None),
+    (r'^KF Near (Know It All|Know it All|Twins) .*Pot \d$', 'Kokiri Forest', None),
+    (r'^KF Underwater Rupee by Shop$', 'Kokiri Forest', 'KF Underwater Rupee Reach'),
+    # The N64's roof hearts and lake rupees are a child's: the remake's copies are on the adult map.
+    (r'^KF Sarias Roof Heart \d$', 'Kokiri Forest', None),
+    (r'^LH Outside Water Temple Rupee \d$', 'Lake Hylia', 'LH Underwater Rupees Reach'),
+    (r'^HF East Pond Rupee \d$', 'Hyrule Field', None),
+    (r'^HF East Pond Grotto Rupee \d$', 'HF Southeast Grotto', None),          # guess
+    (r'^HF Bush Near ', 'Hyrule Field', None),
+    (r'^HF Big Rock Near GV \d$', 'Hyrule Field', 'HF Big Rocks Breakable'),
+    (r'^LH Outside ZD Rupee \d$', 'Lake Hylia', None),
+    (r'^LH Scarecrow by Warp Pad Rupee$', 'Lake Hylia', 'LH Scarecrow Rupee Reach'),
+    (r'^DMC Lower Rupee \d$', 'DMC Lower Local', None),
+    (r'^DMC Big Rock ', 'DMC Upper Local', 'DMC Big Rocks Breakable'),
+    (r'^DMC Megaton Rock ', 'DMC Lower Nearby', 'DMC Megaton Rocks Breakable'),
+    (r'^DMT Path to DMC Big Rock \d$', 'Death Mountain Summit', 'DMT Summit Big Rocks Breakable'),
+    (r'^DMT .*Megaton Rock', 'Death Mountain', 'DMT Megaton Rocks Breakable'),
+    (r'^GC (Boulder Maze|Outside Maze) Big Rock \d$', 'Goron City', 'GC Big Rocks Breakable'),
+    (r'^GC Boulder Maze Megaton Rock \d$', 'Goron City', 'GC Megaton Rocks Breakable'),
+    (r'^GV Big Rock Before Big Bridge$', 'Gerudo Valley', 'GV Big Rock Breakable'),
+    (r'^GV Megaton Rock \d$', 'GV Fortress Side', 'GV Megaton Rocks Breakable'),
+    (r'^LW Big Rock Near SFM Entrance$', 'LW Beyond Mido', 'LW Big Rock Breakable'),
+    (r'^ZR Big Rock Entrance \d$', 'ZR Front', 'ZR Big Rocks Breakable'),
+    (r'^ZD Grotto Rupee \d$', 'ZD Storms Grotto', None),
+    (r'^ZF Scarecrow Chest$', 'Zoras Fountain', 'ZF Scarecrow Chest Reach'),
+    (r'^KaK Skullhouse Grotto Hive \d$', 'Kak Open Grotto', None),               # guess
+    (r'^Colossus Silver Boulder Chest$', 'Desert Colossus', 'Colossus Silver Boulder Chest Reach'),
+    (r'^Fortress Grotto Chest$', 'GF Storms Grotto', None),
+    (r'^SFM Bomb Grotto Chest$', 'SFM Wolfos Grotto', None),                     # guess
+    (r'^Well Basement Big Rock \d$', 'Bottom of the Well Main Area', 'Well Big Rocks Breakable'),
+    (r'^DT Top Floor Recovery Heart \d$', 'Deku Tree Lobby', None),
+    (r'^Jabu B1 Southeast Room Chest$', 'Jabu Jabus Belly Main', None),
+    (r'^IC Block Puzzle SoT Chest$', 'Ice Cavern Spinning Blades', 'IC Block Puzzle SoT Chest Reach'),
+    (r'^FiT Fire Wall Chase Heart \d$', 'Fire Temple Upper', None),
+    (r'^FiT .*Megaton Rock', 'Fire Temple Upper', 'FiT Megaton Rocks Breakable'),
+    (r'^WT 2F East Room Chest$', 'Water Temple Dive', None),                     # guess
+    (r'^WT East 1st Floor Chest$', 'Water Temple Dive', None),                   # guess
+    (r'^WT 2F North Chest$', 'Water Temple River', None),                        # guess
+    (r'^WT Dragon Chest$', 'Water Temple Dragon Statue', None),                  # guess
+    (r'^WT Lower Central Pillar Chest$', 'Water Temple Lowered Water Levels', None),   # guess
+)
+
+
 KNOWN_SOURCE_LOCATIONS = {
     'Graveyard#gs#229475726653285413': 'Graveyard GS Wall',
     'Graveyard#gs#16798263777516949500': 'Graveyard GS Bean Patch',
+    # DMC_heart_piece_2: matched with the Volcano heart as a group, it was filler only (the
+    # Volcano one needs a child bean, out of the logic) though the Wall one is reachable (30/11).
+    'DeathMountainCrater#free#10331043360028932045': 'DMC Wall Freestanding PoH',
+    # DMC_heart_piece_1, on the volcano: matched by nothing, it was filler only and AP's own
+    # location stayed listed beside it (team, 01/12). Child plants the bean, adult rides it.
+    'DeathMountainCrater#free#744856631664786545': 'DMC Volcano Freestanding PoH',
+    # Graveyard_heart_piece_1, on the crate ledge: the N64 location's own rule (01/12: it was
+    # matched to the whole Graveyard and showed "logic unknown").
+    'Graveyard#free#2157466067026784951': 'Graveyard Freestanding PoH',
 }
+
+
+def apply_label_rules(entries, logic, used=(), unmatched=False):
+    """Checks the whole-area rule leaves "logic unknown", by label (LABEL_LOCATIONS, LABEL_RULES):
+    map-based sources here, chests too (full_randomizer.prepare). ``area`` entries change, and with
+    ``unmatched`` the filler-only ones no AP location matched (remake chests in strict matching)."""
+    from oot_rando.game.check_names import entry_label
+    taken = set(used) | {l for e in entries.values() if e['kind'] in ('exact', 'group') for l in e['ap']}
+    for entry in entries.values():
+        if not (entry['kind'] == 'area' or (unmatched and entry['kind'] == 'junk'
+                                            and entry.get('reason') == 'no_reliable_ap_match')):
+            continue
+        label = re.sub(r'\s*\((?:child|adult)\)$', '', entry_label(entry) or '')
+        for pattern, locations in LABEL_LOCATIONS:
+            found = re.match(pattern, label)
+            if found:
+                locations = [found.expand(l) if '\\' in l else l for l in locations]
+                if all(l in logic.location_region for l in locations) and not taken & set(locations):
+                    entry.update(kind='exact' if len(locations) == 1 else 'group', ap=locations, reason=None)
+                    if len(locations) == 1:
+                        taken.add(locations[0])
+                break
+        else:
+            for pattern, region, event in LABEL_RULES:
+                if re.match(pattern, label):
+                    entry.update(kind='group', ap=[], reason=None,
+                                 guards=list(entry.get('guards', ())) + ['Region|' + region]
+                                 + (['Souls|' + event] if event else []))
+                    break
 
 
 def match_sources(entries, data, logic, used=()):
@@ -565,6 +866,55 @@ def match_sources(entries, data, logic, used=()):
         else:
             for entry in members:
                 entry.update(kind='area', ap=[])  # resolved by the planner: every check of the area
+    for entry in entries.values():
+        region = room_region(entry)
+        if region and entry['kind'] == 'area' and not entry.get('spot'):
+            # A pot of a room the AP world has as a region of its own: its pots ask nothing
+            # but being there (AP: "Market Guard House Child Pot n": is_child).
+            entry.update(kind='group', ap=[], guards=list(entry.get('guards', ())) + ['Region|' + region])
+    for entry in entries.values():                     # the N64 rules of pots reaching the area does not give
+        if entry['kind'] != 'area' or entry.get('spot'):
+            continue
+        if entry['id'] in AFTER_GANONDORF:
+            entry.update(kind='junk', ap=[])           # filler only: no logic reaches the escape
+        elif entry['id'] in N64_POTS and all(l in logic.location_region for l in N64_POTS[entry['id']]):
+            entry.update(kind='group', ap=list(N64_POTS[entry['id']]))
+        elif entry['id'] in N64_POT_REGIONS:
+            entry.update(kind='group', ap=[], guards=list(entry.get('guards', ())) + ['Region|' + N64_POT_REGIONS[entry['id']]])
+        else:
+            member = n64_pot_member(entry, logic)
+            if member:
+                entry.update(kind='group', ap=[], guards=list(entry.get('guards', ())) + [member])
+    for entry in entries.values():
+        region = AREA_REGIONS.get(entry['folder'])
+        if (entry['source'] in ('pots', 'crates') and entry['kind'] == 'area' and not entry.get('spot') and region
+                and entry['id'] not in BEYOND_THE_AREA):
+            # Ryan, 30/11: a pot or crate of an overworld area is in logic once the area is
+            # reached (lifting or rolling into it is all it asks), not once every check of the
+            # area is. Dungeons keep the whole-dungeon rule: their pots sit behind its puzzles.
+            entry.update(kind='group', ap=[], guards=list(entry.get('guards', ())) + ['Region|' + region])
+    from oot_rando.game.check_names import entry_label
+    apply_label_rules(entries, logic, used)
+    for entry in entries.values():
+        label = entry_label(entry) or ''
+        for pattern, region in FREESTANDING_REGIONS:
+            if (entry['source'] == 'freestanding' and entry['kind'] == 'area' and not entry.get('spot')
+                    and re.match(pattern, label)):
+                entry.update(kind='group', ap=[], guards=list(entry.get('guards', ())) + ['Region|' + region])
+                break
+    for entry in entries.values():
+        region = AREA_REGIONS.get(entry['folder'])
+        if (entry['source'] == 'rocks' and entry['kind'] == 'area' and not entry.get('spot') and region
+                and 'Small Rock' in (entry_label(entry) or '')):
+            # A small rock is lifted by anyone, child or adult, with nothing: reaching its area is
+            # enough (Ryan, 01/12). Big rocks and boulders keep the area rule (strength, bombs…).
+            entry.update(kind='group', ap=[], guards=list(entry.get('guards', ())) + ['Region|' + region])
+    for entry in entries.values():
+        region = TREE_REGIONS.get(entry['folder'])
+        if entry['source'] == 'trees' and entry['kind'] == 'area' and not entry.get('spot') and region:
+            # A tree only asks to be rolled into: reaching its area is enough (Ryan, 30/11),
+            # not every check of the area.
+            entry.update(kind='group', ap=[], guards=list(entry.get('guards', ())) + ['Region|' + region])
     for entry in entries.values():
         if entry['kind'] == 'junk' and not entry['reason']:
             entry['reason'] = 'no_reliable_ap_match'
