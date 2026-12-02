@@ -251,13 +251,15 @@ class Integration(unittest.TestCase):
         self.assertEqual(counts['npc'], len(NPC_GIFTS))
         self.assertGreaterEqual(counts['shop'], 50)
         self.assertGreaterEqual(counts['freestanding'], 24)
+        remake_npc_overrides = {'npc#Kak 40 Gold Skulltula Reward': 'Bombchus (20)'}
         for entry in self.extra.values():
             if entry['id'] == 'npc#Market 10 Big Poes':
                 # The N64 gives the bottle at 10 Big Poes; the remake gives it at 5 (its own
                 # check, Market Big Poes 1st Reward) and a gold rupee at 10.
                 self.assertEqual(entry['vanilla'], 'Remake: Obj_Rupee_Gold')
             elif entry['source'] == 'npc' and entry['ap']:
-                self.assertEqual(self.data.vanilla_item(entry['ap'][0]), entry['vanilla'], entry['id'])
+                expected = remake_npc_overrides.get(entry['id'], self.data.vanilla_item(entry['ap'][0]))
+                self.assertEqual(expected, entry['vanilla'], entry['id'])
             elif entry['source'] == 'npc':        # a remake reward (Big Poes' 1st): its event is its rule
                 self.assertTrue(any(g.startswith('Souls|') for g in entry['guards']), entry['id'])
 

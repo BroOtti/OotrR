@@ -474,5 +474,66 @@ class WithGame(unittest.TestCase):
         self.assertIn(['GetPouchContent'], rows.values())     # the rows already listing ActionGuide
 
 
+    def test_unshuffled_bombchu_bowling_and_market_shooting_gallery_use_tokens(self):
+        # Winning Bombchu Bowling or Child Market Shooting Gallery via rental items before
+        # owning tier 1 must award tier 1 (Small Bomb Bag / Slingshot) via progressive tokens
+        # rather than Medium (tier 2).
+        from oot_rando.game.extra_sources import scan_npc_sources
+        from oot_rando.game.remake_world import static_tier_gid
+        from oot_rando.randomizer.full_randomizer import native_sources, progressive_plan
+
+        entries = scan_npc_sources(self.m, lambda path: parse_flow(self.read(path)))
+        bowl_gid = static_tier_gid('Market Bombchu Bowling First Prize')
+        shoot_gid = static_tier_gid('Market Shooting Gallery Reward')
+        self.assertIn(bowl_gid, entries)
+        self.assertIn(shoot_gid, entries)
+
+        natives = native_sources({}, {}, entries)
+        self.assertIn(bowl_gid, natives)
+        self.assertIn(shoot_gid, natives)
+        self.assertNotIn(bowl_gid, native_sources({}, {bowl_gid: entries[bowl_gid]}, entries))
+
+        placed = {'chest_bb_1': 'Bomb Bag', 'chest_bb_2': 'Bomb Bag', 'chest_ss_1': 'Slingshot'}
+        plan = progressive_plan(placed, natives)
+        by_id = {n['id']: n for n in plan['natives']}
+        bowl_rec = by_id[bowl_gid]
+        shoot_rec = by_id[shoot_gid]
+        self.assertEqual({p['event'] for p in bowl_rec['patches']}, {'Event304', 'Event306'})
+        self.assertEqual({p['event'] for p in shoot_rec['patches']}, {'Event241', 'Event378'})
+
+        game = self.game()
+        self.find(game, bowl_rec['token'])
+        self.assertEqual(game.windows[-1], 'Item_BombBag_Small')
+        self.assertEqual(game.level('Bomb Bag'), 0)
+        self.assertEqual(
+            (game.pouch['Item_BombBag_Small'], game.pouch['Item_BombBag_Medium'], game.pouch['Item_BombBag_Large']),
+            (1, 0, 0),
+        )
+
+        self.find(game, plan['tokens']['chest_bb_1'])
+        self.assertEqual(game.windows[-1], 'Item_BombBag_Medium')
+        self.assertEqual(game.level('Bomb Bag'), 1)
+        self.assertEqual(
+            (game.pouch['Item_BombBag_Small'], game.pouch['Item_BombBag_Medium'], game.pouch['Item_BombBag_Large']),
+            (1, 1, 0),
+        )
+
+        self.find(game, plan['tokens']['chest_bb_2'])
+        self.assertEqual(game.windows[-1], 'Item_BombBag_Large')
+        self.assertEqual(game.level('Bomb Bag'), 2)
+        self.assertEqual(
+            (game.pouch['Item_BombBag_Small'], game.pouch['Item_BombBag_Medium'], game.pouch['Item_BombBag_Large']),
+            (1, 1, 1),
+        )
+
+        self.find(game, shoot_rec['token'])
+        self.assertEqual(game.windows[-1], 'Item_Range_SlingShot')
+        self.assertEqual(game.level('Slingshot'), 0)
+        self.assertEqual(
+            (game.pouch['Weapon_Range_SlingShot'], game.pouch['Item_BulletBag_Medium'], game.pouch['Item_BulletBag_Large']),
+            (1, 0, 0),
+        )
+
+
 if __name__ == '__main__':
     unittest.main()

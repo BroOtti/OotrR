@@ -51,7 +51,6 @@ def survey_model(data):
     rlt = struct.unpack_from('<I', data, 0x18)[0]
     if data[rlt:rlt + 4] != b'_RLT':
         raise ValueError('relocation table not found')
-    buffers = struct.unpack_from('<QI', data, rlt + 16 + 24)[1]
     result = {'version': f'{major}.{minor}.{micro}', 'size': len(data), 'shapes': [], 'materials': []}
     at = data.find(b'FSHP')
     while 0 <= at < rlt:

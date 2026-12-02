@@ -175,13 +175,11 @@ def page_art(screen, menu, frames, brightness=2.2):
     if crop is None:                              # the Other page: the plain leather of the menu
         if menu is None:
             return None
-        scale = menu.width / TEXTURE_WIDTH
         band = menu.crop((round(0.30 * menu.width), 0, round(0.36 * menu.width), round(menu.height * 0.06)))
         page = band.resize(size, Image.BILINEAR)
     else:
         if menu is None:
             return None
-        scale = menu.width / TEXTURE_WIDTH
         part = menu.crop((round(crop[0] * menu.width), 0, round(crop[1] * menu.width), menu.height))
         page = part.resize(size, Image.LANCZOS) if part.size != tuple(size) else part
     base = Image.new('RGBA', page.size, (0, 0, 0, 255))

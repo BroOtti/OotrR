@@ -228,14 +228,14 @@ class CustomMaps:
                 raise PackError('This pack has no usable maps.')
             self.folder.mkdir(parents=True, exist_ok=True)
             from PIL import Image
-            for image in {f for image, _, floors in wanted.values() for f in [image] + [l['image'] for l in floors]}:
+            for image in {f for main, _, floors in wanted.values() for f in [main] + [l['image'] for l in floors]}:
                 target = self.folder / image
                 with archive.open(names[image]) as source_file, open(target, 'wb') as out:
                     shutil.copyfileobj(source_file, out)
                 try:
                     with Image.open(target) as opened:
                         opened.verify()
-                except Exception as error:      # noqa: BLE001
+                except Exception:      # noqa: BLE001
                     target.unlink(missing_ok=True)
                     wanted = {m: (v[0], v[1], [l for l in v[2] if l['image'] != image])
                               for m, v in wanted.items() if v[0] != image}

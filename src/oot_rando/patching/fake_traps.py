@@ -467,5 +467,8 @@ def placed_traps(placements):
     """Planner names of the traps placed in a plan's placements (chests and pickups)."""
     from oot_rando.catalog.traps import is_trap_actor
     from oot_rando.game.item_forms import canonical_of, is_derived
-    actors = (canonical_of(p['after']) if is_derived(p['after']) else p['after'] for p in placements)
+    actors = (
+        canonical_of(raw) if is_derived(raw) else raw
+        for raw in (p.get('reward_actor', p['after']) for p in placements)
+    )
     return sorted({actor_trap(actor) for actor in actors if is_trap_actor(actor)})

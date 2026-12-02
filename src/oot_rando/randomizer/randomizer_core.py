@@ -76,7 +76,7 @@ from oot_rando.patching.soul_adapter import RSDB_FILES
 from oot_rando.patching.soul_adapter import build_soul_files
 from oot_rando.patching.soul_adapter import presence_changes
 
-GENERATOR_VERSION = '0.12.23'  # Areas of scenes marked played at the start are marked visited (map)
+GENERATOR_VERSION = '0.12.26'  # Big Poes 1st reward threshold, map tracker and logic fixes (PR #118)
 ADAPTER_VERSION = 'ap-glitchless-v5'   # v5: progressive tokens (every copy gives the next level)
 ADULT_MAP = MAP.replace('_Child_', '_Adult_')
 # The amiibo menu: given by Kaepora's first field arrival, now never played
@@ -695,7 +695,8 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                 extra_raw.get(story_fixes.SHEIK_TEMPLE_MODULE) or read(story_fixes.SHEIK_TEMPLE_MODULE))
             # Scenes no longer required: the Water Temple gate (Serenade), the Door of Time
             # (Zelda's escape) and the rainbow bridge (Zelda's revelation).
-            extra_raw[GAMEDATA], story['scene_conditions'] = story_fixes.scene_expressions(extra_raw[GAMEDATA])
+            extra_raw[GAMEDATA], story['scene_conditions'] = story_fixes.scene_expressions(
+                extra_raw[GAMEDATA], rando_options.stored_value(settings.full, 'bridge'))
             extra_raw[GAMEDATA], story['gerudo_card_conditions'] = gerudo_fortress.membership_expressions(extra_raw[GAMEDATA])
             # The altar rejects the song before the opening flow can run unless
             # its native invalid-condition is updated too.
@@ -769,6 +770,9 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                 extra_raw[opening], story['adult_start'] = adult_start.patch_opening(extra_raw[opening])
             start_values = dict(start_dungeon_values(settings.full), **story_fixes.story_start_values())
             start_values.update(area_presentations.start_values())
+            # Ganon's Castle trials not required start completed (patching/ganon_trials.py).
+            from oot_rando.patching import ganon_trials
+            start_values.update(ganon_trials.start_values(full['required_trials']))
             if castle_skip:
                 start_values.update(child_castle_skip.START_VALUES)
             # Scenes marked played never open their area name frame: mark the area visited.
@@ -902,6 +906,27 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
             main_update = plain_raw.get(progressive.MAIN_UPDATE) or read(progressive.MAIN_UPDATE)
             plain_raw[progressive.MAIN_UPDATE] = progressive.patch_main_update(main_update, full['progressive']['actors'])
             skips['progressive_watch'] = {'tokens': list(full['progressive']['actors']), 'row': watch_row}
+        from oot_rando.patching import ganon_trials
+        if full is not None and list(full['required_trials']) != list(ganon_trials.TRIALS):
+            skips['ganon_trials'] = {'required': list(full['required_trials'])}
+        if full is not None and settings.full.get('medallion_locked_trials'):
+            # Medallion locked trials: each trial door runs its own row, which opens the
+            # door only with the trial's medallion (patching/ganon_trials.py). After the
+            # sub-flow completion, like the chest rows below.
+            report('Trial doors locked by their medallion…')
+            current_raw = lambda path: extra_raw[path] if path in extra_raw else decompress(read(path), d)
+            door_map = raw_maps[ganon_trials.MAP] if ganon_trials.MAP in raw_maps else decompress(read(ganon_trials.MAP), d)
+            settings_raw = current_raw(EVENT_SETTINGS)
+            door_rows = {row['__RowId']: row for row in Byml(settings_raw).root}
+            door_records = ganon_trials.door_records(Byml(door_map).root, door_rows)
+            raw_maps[ganon_trials.MAP] = patch_strings(door_map, ganon_trials.map_edits(door_records))
+            for path, flow_records in sorted(ganon_trials.by_flow(door_records).items()):
+                extra_raw[path] = ganon_trials.add_entries(current_raw(path), flow_records)
+            from oot_rando.patching import chest_flags as row_copies
+            extra_raw[EVENT_SETTINGS] = row_copies.add_rows(settings_raw, door_records)
+            extra_raw[row_copies.ANALYZED], door_analyzed = row_copies.add_analyzed_rows(
+                current_raw(row_copies.ANALYZED), door_records)
+            skips['ganon_trials'] = dict(skips.get('ganon_trials', {}), doors=door_records, analyzed_rows=door_analyzed)
         if full is not None:
             # Chests save no flag of their own: each chest, shuffled or left in place, runs
             # its own copy of its opening event, which sets a saved Bool first (tracking,

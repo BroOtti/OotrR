@@ -187,6 +187,15 @@ OPTION_TIPS = {
     'shuffle_enemy_spawns': 'Enemies only appear once you have found their soul. Bosses only: one soul per boss. '
                             'One soul per region: all enemies of a region at once. One soul per enemy type: '
                             'every kind of enemy has its own soul. A new game is required.',
+    'ganon_trials': 'Skip: every trial starts completed, the tower barrier is gone and you can climb to Ganon\'s '
+                    'Boss Key chest at once. Set number: choose how many trials to complete below (6 is the '
+                    'vanilla game); which ones is drawn at random. Random number: the generator draws how many '
+                    '(0 to 6), you find out at the castle. A trial is completed by reaching its end and shooting '
+                    'the dark magic with the Light Arrows. To be confirmed in game.',
+    'trials': 'Only used with "Set number": how many trials must be completed (0 to 6).',
+    'medallion_locked_trials': 'Each trial door stays shut until you hold its medallion (Forest Medallion for '
+                               'the Forest Trial...). You need to enter a trial to open its chests and to '
+                               'complete it. To be confirmed in game.',
     'big_poe_first_count': 'The Poe collector gives his 1st reward after this many Big Poes (vanilla: 5). '
                            'To be confirmed in game.',
     'big_poe_count': 'The Poe collector gives his 2nd reward after this many Big Poes (vanilla: 10). '
@@ -205,6 +214,7 @@ SETTING_GROUPS = (
     ('Open world', 'Zones and quests open from the start.',
      ['game:open_forest', 'starting_age', 'open_kakariko', 'open_door_of_time', 'door_of_time_requirement', 'spiritual_stones', 'zora_fountain', 'gerudo_fortress',
       'open_gerudo_valley_bridge', 'skip_child_zelda']),
+    ('Goal', 'What opens the way to Ganon.', ['bridge', 'ganon_trials', 'trials', 'medallion_locked_trials']),
     ('Logic and accessibility', '',
      ['accessibility', 'logic_no_night_tokens_without_suns_song', 'game:skulltulas_always_present']),
     ('Item pool', 'What is shuffled and what you start with.',
