@@ -202,6 +202,9 @@ OPTION_TIPS = {
                      'To be confirmed in game.',
     'chicken_count': 'The cucco lady in Kakariko gives her reward once this many of her cuccos are back in the '
                      'pen (vanilla: 7). Her lines name the new number. To be confirmed in game.',
+    'free_scarecrow': "No need to learn Scarecrow's Song: take the ocarina out where a scarecrow can appear "
+                      'and he comes. Once he stands there, the ocarina plays as usual. In logic, scarecrow '
+                      'spots need only the ocarina. To be confirmed in game.',
     'skip_child_zelda': 'Start as if Malon, Talon, Zelda and Impa had been met: Zelda\'s Letter and Lullaby '
                         'are shuffled elsewhere. The child castle grounds become optional: their shuffled checks hold '
                         'green rupees, except the Great Fairy. Later events keep their conditions (Kokiri '
@@ -216,7 +219,8 @@ SETTING_GROUPS = (
       'open_gerudo_valley_bridge', 'skip_child_zelda']),
     ('Goal', 'What opens the way to Ganon.', ['bridge', 'ganon_trials', 'trials', 'medallion_locked_trials']),
     ('Logic and accessibility', '',
-     ['accessibility', 'logic_no_night_tokens_without_suns_song', 'game:skulltulas_always_present']),
+     ['accessibility', 'logic_no_night_tokens_without_suns_song', 'game:skulltulas_always_present',
+      'free_scarecrow']),
     ('Item pool', 'What is shuffled and what you start with.',
      ['item_pool_value', 'start_inventory_from_pool', 'shuffle_kokiri_sword',
       'shuffle_master_sword', 'shuffle_gerudo_card', 'shuffle_remake_items', 'blue_fire_arrows',

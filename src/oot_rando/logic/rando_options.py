@@ -377,7 +377,11 @@ OPTIONS = [
     Option('fast_chests', 'Quality of life', 'Fast chest opening', ((False, OK), (True, OK)), False,
            'Same patch as "Chests without cutscene" in the setup: the lid opens and Link holds the item up.',
            kind='bool'),
-    Option('free_scarecrow', 'Quality of life', 'Free scarecrow', ((False, OK), (True, NO_EVENT)), False, kind='bool'),
+    Option('free_scarecrow', 'Quality of life', 'Free Scarecrows', ((False, OK), (True, OK)), False,
+           'No need to learn Scarecrow\'s Song: taking the ocarina out where a scarecrow can appear '
+           'calls him there (once he stands there, the ocarina plays as usual). Logic: every scarecrow '
+           'spot needs the ocarina only. Not validated in game.',
+           kind='bool', experimental=(True,)),
     Option('big_poe_first_count', 'Quality of life', 'Big Poes to bring back: 1st reward', None, 5,
            'The Poe collector gives his 1st reward after this many Big Poes (vanilla: 5). To be confirmed in game.',
            kind='int', minimum=1, maximum=9, supported_ints=tuple(range(1, 10)) + ('random',),
