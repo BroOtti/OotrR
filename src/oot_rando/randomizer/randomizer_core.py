@@ -76,7 +76,7 @@ from oot_rando.patching.soul_adapter import RSDB_FILES
 from oot_rando.patching.soul_adapter import build_soul_files
 from oot_rando.patching.soul_adapter import presence_changes
 
-GENERATOR_VERSION = '0.12.26'  # Big Poes 1st reward threshold, map tracker and logic fixes (PR #118)
+GENERATOR_VERSION = '0.12.27'  # Logic aligned with the team tracker logic sheet
 ADAPTER_VERSION = 'ap-glitchless-v5'   # v5: progressive tokens (every copy gives the next level)
 ADULT_MAP = MAP.replace('_Child_', '_Adult_')
 # The amiibo menu: given by Kaepora's first field arrival, now never played
@@ -812,6 +812,12 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                 for path in cuccos.message_paths(members):
                     extra_raw[path], _ = cuccos.patch_messages(
                         extra_raw.get(path) or decompress(read(path), d), cucco_count)
+            # Free scarecrow: the ocarina taken out in his area calls Pierre (patching/free_scarecrow.py).
+            if settings.full.get('free_scarecrow'):
+                from oot_rando.patching import free_scarecrow
+                path = free_scarecrow.FLOW_PATH
+                extra_raw[path], story['free_scarecrow'] = free_scarecrow.patch_flow(
+                    extra_raw[path] if path in extra_raw else decompress(read(path), d))
         skips = {'title_badge': title_badge}
         if settings.full is not None:
             skips['ocarina_guide'] = ocarina_guide

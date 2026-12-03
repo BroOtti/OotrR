@@ -515,6 +515,10 @@ def verify(nup_path, seed_dir):
     if set(manifest.get('skips', {}).get('master_sword_flows', {})) != set(master_flows):
         raise ValueError('Master Sword flow reports differ from the settings.')
     window_context = [None, None]
+    from oot_rando.patching import free_scarecrow
+    if (((manifest.get('settings') or {}).get('full') or {}).get('free_scarecrow')
+            and free_scarecrow.FLOW_PATH not in manifest['files']):
+        raise ValueError('Free scarecrow flow missing.')
     for path in sorted(manifest['files']):
         if path.startswith('Event/EventFlow/'):
             original = decompress(nup.read(members[path]), d)
@@ -711,6 +715,17 @@ def verify(nup_path, seed_dir):
                 check_song_ops({path: song_flows[path]}, event_edits)
                 original = patch_song_flow(original, song_flows[path])
                 report['song_flows'] = report.get('song_flows', 0) + 1
+            if path == free_scarecrow.FLOW_PATH:
+                # Free scarecrow: the player's ocarina calls Pierre in his areas.
+                wanted = bool(((manifest.get('settings') or {}).get('full') or {}).get('free_scarecrow'))
+                story = skips.get('story_fixes') or {}
+                if wanted != ('free_scarecrow' in story):
+                    raise ValueError('Free scarecrow differs from the settings.')
+                if wanted:
+                    original, details = free_scarecrow.patch_flow(original)
+                    if json.loads(json.dumps(details)) != story['free_scarecrow']:
+                        raise ValueError('Free scarecrow differs from the spoiler.')
+                    report['story_fixes'] = report.get('story_fixes', 0) + 1
             if path in trial_flows:
                 original = ganon_trials.add_entries(original, trial_flows[path])
             if path in chest_flows:

@@ -151,7 +151,9 @@ N64_POT_NAMES = (
     (r'^Shadow Invisible Blades Pot', 'Shadow Temple Invisible Blades Visible Chest'),
     (r'^Shadow Wind Tunnel Pot', 'Region|Shadow Temple Wind Tunnel'),
     (r'^Shadow After Wind Room Pot', 'Shadow Temple After Wind Pot 1'),
-    (r'^Shadow Ferry Room (Dock|1st Scarecrow) Pot', 'Region|Shadow Temple Boat'),
+    # Team check sheet (02/12): the 1st scarecrow's pot needs the Longshot and Pierre's song.
+    (r'^Shadow Ferry Room 1st Scarecrow Pot', 'Shadow Temple Before Boat Recovery Heart 1'),
+    (r'^Shadow Ferry Room Dock Pot', 'Region|Shadow Temple Boat'),
     (r'^Shadow Ferry Room Falling Pillar Pot', 'Region|Shadow Temple Beyond Boat'),
     (r'^Shadow Ferry Room 2nd Scarecrow Pot', 'Region|Shadow Temple Beyond Boat Scarecrow'),
     # Spirit Temple
@@ -168,6 +170,8 @@ N64_POT_NAMES = (
     (r'^Well Near Entrance Pot 1', 'Bottom of the Well Near Entrance Pot 1'),
     (r'^Well Near Entrance Pot 2', 'Bottom of the Well Near Entrance Pot 2'),
     (r'^Well (Basement|Basement Ladder Climb|Above Water Moat) Pot', 'Bottom of the Well Basement Pot 1'),
+    # Team check sheet (02/12): the moat and front pool pots need Zelda's Lullaby (water drained).
+    (r'^Well (Under ?[Ww]ater (Moat|Front Pool)) Pot', 'Souls|Well Water Drained'),
     (r'^Well (Under ?[Ww]ater)', 'Bottom of the Well Underwater Pot'),
     (r'^Well Center Left Room Pot', 'Bottom of the Well Left Side Pot 1'),
     (r'^Well Center Skulltula Pot', 'Region|Bottom of the Well Behind Locked Doors'),
@@ -176,9 +180,11 @@ N64_POT_NAMES = (
     (r'^Well Coffin Room', 'Bottom of the Well Freestanding Key'),
     (r'^Well Hidden Scrub Pot', 'Region|Bottom of the Well Behind Fake Walls'),
     # Ice Cavern
-    (r'^IC First Room Pot', 'Region|Ice Cavern Beginning'),
+    # Team check sheet (02/12): the first room and east room pots need blue fire, like the
+    # frozen rupee and pot of those rooms.
+    (r'^IC First Room Pot', 'Ice Cavern Frozen Blue Rupee'),
     (r'^IC Second Hallway Pot', 'Ice Cavern Hall Pot 1'),
-    (r'^IC East Room Pot', 'Region|Ice Cavern Map Room'),
+    (r'^IC East Room Pot', 'Ice Cavern Frozen Pot'),
     (r'^IC Back Room Pot', 'Ice Cavern Near End Pot 1'),
     # Inside Ganon's Castle
     (r"^Ganon's Castle Light Boulder Room Pot", 'Ganons Castle Light Trial Boulder Pot'),
@@ -746,7 +752,10 @@ LABEL_RULES = (
     (r'^Fortress Grotto Chest$', 'GF Storms Grotto', None),
     (r'^SFM Bomb Grotto Chest$', 'SFM Wolfos Grotto', None),                     # guess
     (r'^Well Basement Big Rock \d$', 'Bottom of the Well Main Area', 'Well Big Rocks Breakable'),
-    (r'^DT Top Floor Recovery Heart \d$', 'Deku Tree Lobby', None),
+    (r'^DT Top Floor Recovery Heart \d$', 'Deku Tree Lobby', 'DT Top Floor Reach'),
+    # Team check sheet (02/12): the tent rocks are past the bridge; the plateau ones on the bean.
+    (r'^GV Small Rock by Tent', 'GV Fortress Side', None),
+    (r'^Colossus Small Rock Plateau', 'Desert Colossus', 'Colossus Plateau Reach'),
     (r'^Jabu B1 Southeast Room Chest$', 'Jabu Jabus Belly Main', None),
     (r'^IC Block Puzzle SoT Chest$', 'Ice Cavern Spinning Blades', 'IC Block Puzzle SoT Chest Reach'),
     (r'^FiT Fire Wall Chase Heart \d$', 'Fire Temple Upper', None),
@@ -756,6 +765,15 @@ LABEL_RULES = (
     (r'^WT 2F North Chest$', 'Water Temple River', None),                        # guess
     (r'^WT Dragon Chest$', 'Water Temple Dragon Statue', None),                  # guess
     (r'^WT Lower Central Pillar Chest$', 'Water Temple Lowered Water Levels', None),   # guess
+)
+
+
+# Checks matched to a whole group (every Skulltula of a dungeon) whose label names a gimmick the
+# group's rules ignore: label pattern -> remake event (remake.json) also needed. Scarecrow audit
+# (03/12): these two Skulltulas asked for no Scarecrow Song.
+GROUP_LABEL_EVENTS = (
+    (r'^DC GS Scarecrow$', 'DC GS Scarecrow Reach'),
+    (r'^SpT GS Big Statue Scarecrow$', 'SpT GS Big Statue Scarecrow Reach'),
 )
 
 
@@ -771,6 +789,22 @@ KNOWN_SOURCE_LOCATIONS = {
     # Graveyard_heart_piece_1, on the crate ledge: the N64 location's own rule (01/12: it was
     # matched to the whole Graveyard and showed "logic unknown").
     'Graveyard#free#2157466067026784951': 'Graveyard Freestanding PoH',
+    # Team check sheet (Tracker logic, 02/12): Skulltulas named after their N64 location. Matched
+    # as a group, each needed every Skulltula of its area (the Deku Tree's four needed fire,
+    # explosives and the Boomerang); the sheet gives each its own rule (remake.json).
+    'InsideTheDekuTree#gs#13609975487234437568': 'Deku Tree GS Compass Room',
+    'InsideTheDekuTree#gs#18075358844331090388': 'Deku Tree GS Basement Vines',
+    'InsideTheDekuTree#gs#16101480770659370603': 'Deku Tree GS Basement Gate',
+    'InsideTheDekuTree#gs#17501688996789643983': 'Deku Tree GS Basement Back Room',
+    'ForestTemple#gs#11081821111317815057': 'Forest Temple GS First Room',
+    'ForestTemple#gs#17612196129225973969': 'Forest Temple GS Lobby',
+    'ForestTemple#gs#10970805784153267902': 'Forest Temple GS Level Island Courtyard',      # Garden West
+    'ForestTemple#gs#2014780391754316762': 'Forest Temple GS Raised Island Courtyard',      # Garden Scarecrow East
+    'ForestTemple#gs#3072474196008424241': 'Forest Temple GS Basement',
+    'ZoraRiver#gs#9450239379321634455': 'ZR GS Above Bridge',                  # Longshot
+    'ZoraRiver#gs#10917372215719266172': 'ZR GS Near Raised Grottos',
+    'DesertColossus#gs#11160993739666517210': 'Colossus GS Hill',              # adult, near the fairy
+    'DesertColossus#gs#234735562946824289': 'Colossus GS Bean Patch',
 }
 
 
@@ -781,6 +815,12 @@ def apply_label_rules(entries, logic, used=(), unmatched=False):
     from oot_rando.game.check_names import entry_label
     taken = set(used) | {l for e in entries.values() if e['kind'] in ('exact', 'group') for l in e['ap']}
     for entry in entries.values():
+        if entry['kind'] == 'group':
+            label = re.sub(r'\s*\((?:child|adult)\)$', '', entry_label(entry) or '')
+            for pattern, event in GROUP_LABEL_EVENTS:
+                if re.match(pattern, label) and 'Souls|' + event not in entry.get('guards', ()):
+                    entry['guards'] = list(entry.get('guards', ())) + ['Souls|' + event]
+            continue
         if not (entry['kind'] == 'area' or (unmatched and entry['kind'] == 'junk'
                                             and entry.get('reason') == 'no_reliable_ap_match')):
             continue
