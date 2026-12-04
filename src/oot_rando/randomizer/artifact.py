@@ -76,6 +76,11 @@ def read_artifact(directory):
                                              sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     else:
         identity = settings_identity(settings, *version)
+        from oot_rando.randomizer.randomizer_core import GENERATOR_VERSION
+        if manifest.get('seed_id') != identity and version[0] != GENERATOR_VERSION:
+            identity = hashlib.sha256(json.dumps({'generator': version[0], 'adapter': version[1],
+                                                  'settings': manifest['settings']}, ensure_ascii=False,
+                                                 sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     if manifest.get('seed_id') != identity:
         raise ValueError('Seed identity does not match its settings.')
     files = manifest.get('files')
