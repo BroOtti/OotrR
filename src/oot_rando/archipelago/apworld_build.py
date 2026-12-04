@@ -37,7 +37,7 @@ VENDORED = ('__init__.py', 'paths.py',
 # Becomes ``oot_remake/__init__.py``. Not a ``.py`` here: it imports Archipelago.
 TEMPLATE = 'archipelago/ap_world.py.in'
 OPTIONS = 'archipelago/Options.py.in'
-DOCS = ('archipelago/docs/setup_en.md', 'archipelago/docs/en_Ocarina of Time Remake.md')
+DOCS = ('archipelago/docs/setup_en.md', 'archipelago/docs/en_OoT Remake.md')
 
 
 def scan_game(nup_path, progress=None):

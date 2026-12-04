@@ -14,7 +14,7 @@ would in the vanilla game.
 ## What items and locations get shuffled?
 
 All main inventory items, collectables, and ammunition can be shuffled, and all locations in the game which could
-contain any of those items may have their contents changed. Gold Skultulla locations may also be included as necessary
+contain any of those items may have their contents changed. Gold Skulltula locations may also be included as necessary
 checks at the user's discretion.
 
 ## Which items can be in another player's world?

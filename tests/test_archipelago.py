@@ -356,7 +356,7 @@ class WithGame(unittest.TestCase):
             self.assertIn('oot_remake/__init__.py', names)
             self.assertIn('oot_remake/vendor/oot_rando/logic/world/items.json', names)
             self.assertIn('oot_remake/docs/setup_en.md', names)
-            self.assertIn('oot_remake/docs/en_Ocarina of Time Remake.md', names)
+            self.assertIn('oot_remake/docs/en_OoT Remake.md', names)
             self.assertFalse(any(name.startswith('oot_remake/docs/archipelago/') for name in names))
             self.assertNotIn('oot_remake/vendor/oot_rando/formats/inspect_resources.py', names)
             self.assertEqual(manifest['game'], bridge.GAME)
