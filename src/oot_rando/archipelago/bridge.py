@@ -7,7 +7,8 @@ names of every location and item. With it, Archipelago runs the same
 preparation as the built-in randomizer (:func:`full_randomizer.prepare`):
 same locations, same item pool, same rules. Only the fill changes hands.
 
-Generation writes one **patch** per remake player (``.aprmk``, JSON). The
+Generation writes one **patch** per remake player (``.aprmk``: an Archipelago
+player container whose ``patch.json`` holds the patch; older worlds wrote bare JSON). The
 application reads it back, checks that its own game gives the same catalog,
 and builds the mod with the placements chosen by Archipelago
 (:func:`full_randomizer.plan_assigned`).
@@ -40,10 +41,14 @@ CATALOG_VERSION = 3   # 3: native AI combat dependencies for soul progression
 PATCH_FORMAT = 'oot-remake-archipelago'
 PATCH_VERSION = 1
 PATCH_SUFFIX = '.aprmk'
+# The .aprmk is an Archipelago player container (zip with archipelago.json): the
+# WebHost only keeps, and offers for download, files of a registered container type.
+PATCH_MEMBER = 'patch.json'
+MAX_PATCH_BYTES = 256 * 1024 * 1024
 # Item standing in for another player's item: given by any location form.
 FOREIGN_STANDIN = 'Rupee (1)'
 # Remake options that are not exposed to Archipelago (fixed, or replaced by an AP common option).
-AP_SKIPPED = {'accessibility', 'fake_item_traps'}
+AP_SKIPPED = {'accessibility', 'fake_item_traps', 'fill_hardness'}
 FILLER = ('Rupee', 'Rupees (', 'Deku Nuts (', 'Deku Stick', 'Arrows (', 'Bombs (', 'Deku Seeds (', 'Bombchus (',
           'Map (', 'Compass (', 'Remake: ', 'Recovery Heart', 'Ice Trap')
 
@@ -246,6 +251,9 @@ class PlayerWorld:
         self.seed_key = seed_key
         self.values = dict(values)
         self.options, self.open_forest = full_options(values)
+        # Random Big Poe counts drawn once here: the patch carries the counts themselves.
+        from oot_rando.logic.rando_options import with_big_poe_counts
+        self.options = with_big_poe_counts(self.options, seed_key)
         self.c = prepare(data, self.options, copy.deepcopy(catalog['groups']), copy.deepcopy(catalog['enemies']),
                          seed_key, self.open_forest, extra=copy.deepcopy(catalog['extra']))
         missing = sorted(g for g in self.c.shuffled if g not in catalog['locations'])
@@ -397,10 +405,24 @@ class PlayerWorld:
 
 # ------------------------------------------------------------------ patch, application side
 def load_patch(path):
+    """Read an ``.aprmk``: an Archipelago player container (zip holding ``archipelago.json``
+    and :data:`PATCH_MEMBER`), or the plain JSON written by worlds before 0.8.7."""
     from pathlib import Path
+    import zipfile
     try:
-        patch = json.loads(Path(path).read_text(encoding='utf-8'))
-    except (OSError, ValueError) as error:
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as archive:
+                info = archive.getinfo(PATCH_MEMBER)
+                if info.file_size > MAX_PATCH_BYTES:
+                    raise ValueError(f'{PATCH_MEMBER} is too large.')
+                with archive.open(info) as member:
+                    raw = member.read(MAX_PATCH_BYTES + 1)
+                if len(raw) > MAX_PATCH_BYTES:
+                    raise ValueError(f'{PATCH_MEMBER} is too large.')
+            patch = json.loads(raw.decode('utf-8'))
+        else:
+            patch = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
         raise ValueError(f'Unreadable Archipelago patch: {error}') from error
     check_patch(patch)
     return patch

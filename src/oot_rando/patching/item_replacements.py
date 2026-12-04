@@ -66,7 +66,9 @@ ECONOMY_PRESETS = {
     'bombs': EconomyPreset(
         'Bombs',
         'Replace all rupees with bombs.',
-        {'Rupee*': 'Bombs (5)'})
+        {'Rupee*': 'Bombs (5)'}),
+    # Rules come from ``custom_rupee_replacements`` (the GUI panel), not from this table.
+    'custom': EconomyPreset('Custom', 'Choose the replacements of each rupee yourself.', {}),
 }
 ECONOMY_DESCRIPTION = 'Choose how rupee rewards are changed by the selected preset.'
 
@@ -101,7 +103,7 @@ def economy_replacements(economy_preset='vanilla', custom_rupee_replacements=Non
     """Replacement rules selected by the seed's Economy preset."""
     if economy_preset == 'custom':
         if not custom_rupee_replacements:
-            return {}
+            return ECONOMY_PRESETS['custom'].replacements
         return {src: (tuple(targets) if isinstance(targets, (list, tuple)) else targets) for src, targets in custom_rupee_replacements.items() if src in CUSTOM_RUPEE_SOURCES and targets}
     try:
         return ECONOMY_PRESETS[economy_preset].replacements
@@ -302,7 +304,8 @@ def _source_actor_names(replacements):
     return names
 
 
-def apply_resource_replacements(members, raw_maps, extra_raw, dictionaries, read, replacements, seed=None):
+def apply_resource_replacements(members, raw_maps, extra_raw, dictionaries, read, replacements, seed=None,
+                                raw_cache=None):
     """Apply configured replacements to all game maps and event-flow resources."""
     if not replacements:
         return {'map_fields': 0, 'event_parameters': 0}
@@ -322,6 +325,8 @@ def apply_resource_replacements(members, raw_maps, extra_raw, dictionaries, read
         if not is_map and not is_event:
             continue
         current = raw_maps.get(path) if is_map else extra_raw.get(path)
+        if current is None:
+            current = (raw_cache or {}).get(path)
         if current is None:
             current = decompress(read(path), dictionaries)
         if is_map:
@@ -547,14 +552,16 @@ def _patch_global_drop_substitutions(raw, replacements):
 
 
 def apply_to_generation(nup, members, raw_maps, extra_raw, plain_raw, new_files, dictionaries, read, report,
-                        economy_preset=DEFAULT_ECONOMY_PRESET, custom_rupee_replacements=None):
+                        economy_preset=DEFAULT_ECONOMY_PRESET, custom_rupee_replacements=None, raw_cache=None,
+                        seed=None):
     """Apply configured replacements and build required actor resources."""
     replacements = economy_replacements(economy_preset, custom_rupee_replacements=custom_rupee_replacements)
     if not replacements:
         return None
     report('Applying manual item replacements…')
     stats = apply_resource_replacements(
-        members, raw_maps, extra_raw, dictionaries, lambda path: nup.read(members[path]), replacements)
+        members, raw_maps, extra_raw, dictionaries, lambda path: nup.read(members[path]), replacements,
+        seed=seed, raw_cache=raw_cache)
     environment_actors = stats.pop('environment_actors')
     drop_stats, drop_derived = _patch_environment_drops(
         members, environment_actors, extra_raw, new_files, dictionaries, read, replacements,

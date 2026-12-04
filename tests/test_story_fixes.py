@@ -738,6 +738,12 @@ class GameFlows(unittest.TestCase):
                           [0, murmur3(s.BRIDGE_MEDALS[1])], [3], [0, murmur3(s.BRIDGE_PLAYED)], [5], [3], [4]])
         with self.assertRaises(ValueError):    # never applied twice
             s.scene_expressions(raw)
+        for bridge, flags in s.BRIDGE_REWARDS.items():    # stricter bridge: every reward, no revelation
+            strict, _ = s.scene_expressions(source, bridge)
+            self.assertTrue(s.scene_expressions_applied(strict, bridge))
+            self.assertFalse(s.scene_expressions_applied(strict))
+            self.assertNotIn(murmur3(s.BRIDGE_VANILLA), [v[1] for v in s._scene_programs(bridge)[s.BRIDGE_READY]
+                                                          if v[0] == 10])
 
     def test_water_gate_opens_for_adult(self):
         from test_world_openings import unflagged_links

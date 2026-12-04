@@ -35,6 +35,7 @@ import io
 from oot_rando.game.item_forms import form_actor
 from oot_rando.game.remake_world import PROGRESSIVE
 from oot_rando.game.remake_world import item_actor
+from oot_rando.patching.song_adapter import is_song_actor
 
 PREFIX = 'RandoAP_'
 RECV, GOT = 'RandoAP.Recv.', 'RandoAP.Got.'
@@ -83,6 +84,11 @@ def records(remote):
 # (Dm_Kokiri_0155 Event68/Event77): added to the pouch, then the get display
 # GetPouchContent/DisplayGetByActorName, without the pose.
 DISPLAY_ONLY = ('Item_Ocarina_Fairy', 'Item_Ocarina_Time')
+
+
+def is_display_only(actor):
+    """Songs and ocarinas arrive as text only: nothing is held in Link's hands."""
+    return actor in DISPLAY_ONLY or is_song_actor(actor)
 # Songs (``Item_Melody_*``, model of a rupee) are handed over the same way: their text only.
 DISPLAY_FLOW, DISPLAY_ENTRY = 'GetPouchContent', 'DisplayGetByActorName'
 
@@ -158,8 +164,7 @@ def add_entries(raw, items, dispatch=False):
 
     def give_events(name, actor):
         """(first event, last event, sub-flow events) handing ``actor`` over."""
-        from oot_rando.patching.song_adapter import is_song_actor
-        if actor in DISPLAY_ONLY or is_song_actor(actor):   # songs: text only, nothing in Link's hands
+        if is_display_only(actor):
             add = editor.action(name, 'PouchSystemActor', 'EventTriggerAddOrRemovePouchContent', {
                 'Num': 1, 'IsEquipDIrect': False, 'IsSetMessageTargetActorName': True, 'Actor': actor,
                 'IsGetEvent': False})
@@ -197,8 +202,7 @@ def add_entries(raw, items, dispatch=False):
             link(first, show)
             last, sub_flows = show, []
         else:
-            first = editor.subflow(name, '', GET_ENTRY, {'ActorName': record['actor'], 'IsNpcEventStarter': False})
-            last, sub_flows = first, [first]
+            first, last, sub_flows = give_events(name, record['actor'])
         link(last, got_event(record))
         add_entry(name, first, sub_flows)
     if dispatch and items:
@@ -229,7 +233,9 @@ def add_entries(raw, items, dispatch=False):
             chain.append(event.name)
             event = event.data.nxt.v if getattr(event.data, 'nxt', None) is not None else None
         name = record['event']
-        wanted = [name, name + '_Show', name + '_Got'] if record['style'] == 'pickup' else [name, name + '_Got']
+        display_only = is_display_only(record['actor'])
+        wanted = ([name, name + '_Show', name + '_Got']
+                  if record['style'] == 'pickup' or display_only else [name, name + '_Got'])
         if chain != wanted:
             raise ValueError('Reception entry wrongly chained: ' + name)
     return result

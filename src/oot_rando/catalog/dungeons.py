@@ -18,3 +18,5 @@ FOLDER_AP_DUNGEON = {
     'IceCavern': 'Ice Cavern', 'GerudoTrainingGround': 'Gerudo Training Ground',
     'InsideGanonCastle': 'Ganons Castle',
 }
+# Ganon's Castle trials, in the AP order (``skipped_trials``, ``<Trial> Trial Clear`` events).
+GANON_TRIALS = ('Forest', 'Fire', 'Water', 'Shadow', 'Spirit', 'Light')

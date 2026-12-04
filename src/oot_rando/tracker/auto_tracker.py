@@ -100,6 +100,12 @@ def find_save_slots(hookshot_root=None, title=None, mods=None):
     return sorted(found.values())
 
 
+# Logic items bought in shops, and the inventory items of the save that prove Link has them.
+STAND_INS = ((('Buy Deku Nut (5)', 'Buy Deku Nut (10)'), ('Deku Nuts (5)', 'Deku Nuts (10)', 'Deku Nut Capacity')),
+             (('Buy Deku Stick (1)',), ('Deku Stick (1)', 'Deku Stick Capacity')),
+             (('Buy Deku Shield',), ('Deku Shield',)))
+
+
 def newest_save(hookshot_root=None, title=None, mods=None):
     """The progress.sav written most recently across every save and slot."""
     best, best_time = None, None
@@ -184,6 +190,70 @@ def soul_zones(metadata, counts):
             for zone, entries in sorted(zones.items(), key=lambda z: (order.index(z[0]) if z[0] in order else -1, z[0]))]
 
 
+ADULT_GEAR = ('Master', 'Biggoron', 'Giant', 'Mirror')     # only adult Link holds these
+CHILD_GEAR = ('Kokiri', 'Deku')                            # only young Link holds these
+
+
+def played_age(snapshot):
+    """Link's age in a save or in the live game: the game's ``Sequence_IsChildhood`` flag, else
+    the sword and shield he holds (PlayerStatus.EquipWeapon / EquipShield) or, failing those,
+    the ones kept for the other age (AnotherEraEquip…).
+    'child', 'adult' or None (the save does not tell)."""
+    from oot_rando.catalog.hashing import murmur3
+    childhood = ((snapshot or {}).get('bool') or {}).get(murmur3('Sequence_IsChildhood'))
+    if childhood is not None:                 # the game's own flag: live from memory, or saved
+        return 'child' if childhood else 'adult'
+    strings = (snapshot or {}).get('strings') or {}
+
+    def age_of(*names):
+        for name in names:
+            value = strings.get(murmur3(name)) or ''
+            if any(word in value for word in ADULT_GEAR):
+                return 'adult'
+            if any(word in value for word in CHILD_GEAR):
+                return 'child'
+        return None
+    held = age_of('PlayerStatus.EquipWeapon', 'PlayerStatus.EquipShield')
+    if held:
+        return held
+    other = age_of('PlayerStatus.AnotherEraEquipWeapon', 'PlayerStatus.AnotherEraEquipShield')
+    return {'adult': 'child', 'child': 'adult'}.get(other)
+
+
+def played_map(snapshot):
+    """The map Link is on in a save (``Sequence_CurrentBanc``: "KokiriForest_Child",
+    "InsideTheDekuTree"…), its folder and file suffixes taken off; None if the save does not say."""
+    import re
+    from oot_rando.catalog.hashing import murmur3
+    value = ((snapshot or {}).get('strings') or {}).get(murmur3('Sequence_CurrentBanc')) or ''
+    name = re.sub(r'(?:_(?:Static|Dynamic))?(?:\..*)?$', '', value.replace('\\', '/').rsplit('/', 1)[-1])
+    return name or None
+
+
+def _apply_dungeon_keys(counts, known, metadata, snapshot, observed_checks=None):
+    from oot_rando.patching.key_adapter import FOLDER_DUNGEON, RING_DUNGEONS, dungeon_keys
+    apos = chr(39)
+    ring_totals = {FOLDER_DUNGEON[f].replace(apos, ''): n for f, n in RING_DUNGEONS.items()}
+    for dungeon, small, boss in dungeon_keys((metadata or {}).get('keys'), snapshot):
+        norm = dungeon.replace(apos, '')
+        if small is not None:
+            sk = f'Small Key ({norm})'
+            known.add(sk)
+            counts[sk] = max(int(counts.get(sk, 0)), int(small[0]))
+        if boss is not None:
+            bk = f'Boss Key ({norm})'
+            known.add(bk)
+            if boss:
+                counts[bk] = max(int(counts.get(bk, 0)), 1)
+    for item_name, amt in (observed_checks or {}).items():
+        if item_name.startswith('Small Key Ring (') and item_name.endswith(')'):
+            norm = item_name[len('Small Key Ring ('):-1].replace(apos, '')
+            counts[item_name] = max(int(counts.get(item_name, 0)), int(amt))
+            sk = f'Small Key ({norm})'
+            known.add(sk)
+            counts[sk] = max(int(counts.get(sk, 0)), ring_totals.get(norm, int(amt)))
+
+
 class TrackerSession:
     """A session observes one selected save; rollbacks replace its automatic state."""
     def __init__(self, directory, slot, save_path='', live=None, manual_directory=None):
@@ -203,10 +273,13 @@ class TrackerSession:
         self._lock = threading.RLock()
         self._automatic, self._access = set(), {}
         self._soul_reasons = {}
+        self.twins = {}                  # remake check id -> its logic row's id (tracker/check_twins)
+        self.game_age = None             # 'child' or 'adult' in the latest save read, None until known
+        self.game_map = None             # the map Link is on in the latest save read (Sequence_CurrentBanc)
         self._inventory = (Counter(), set())
         self._keys = dungeon_keys((self.metadata or {}).get('keys'), None)   # 0 found until a save is read
         self._fingerprint = None
-        self._logic, self._logic_error = None, ''
+        self._logic, self._logic_error, self._fixed, self._earned = None, '', {}, frozenset()
         self._observed, self._goal = False, False
         self._link = 'none'   # see ``link``
         self._source_path = ''
@@ -237,6 +310,15 @@ class TrackerSession:
         with self._lock:
             self.manual.set_completed(ident, value)
 
+    def set_note(self, ident, item):
+        """Note the item seen at a check (map tracker); empty text clears it."""
+        with self._lock:
+            self.manual.set_note(ident, item)
+
+    def notes(self):
+        with self._lock:
+            return dict(self.manual.notes)
+
     def check_state(self, ident):
         with self._lock:
             automatic = ident in self._automatic
@@ -247,10 +329,23 @@ class TrackerSession:
             # No saved flag to read (an NPC gift, a shop refill, a source left in place
             # that keeps no flag): only a manual tick completes the row.
             untracked = self.metadata is not None and not row.get('collection')
-            return {'completed': completed, 'access': self._access.get(ident, 'unknown'),
+            access = self._access.get(ident, 'unknown')
+            if ident in self.twins:                  # the logic row of the same place decides
+                access = self._access.get(self.twins[ident], access)
+            return {'completed': completed, 'access': access,
                     'reward': reward, 'source': 'save' if automatic else (
                         'manual' if completed else ''), 'observed': automatic,
                     'untracked': untracked, 'missing_souls': tuple(self._soul_reasons.get(ident, ()))}
+
+    def add_collections(self, refs):
+        """Save flags found after the seed was made ({check id: {'type', 'hash'}}), for checks
+        that had none (Gold Skulltulas named in the Map Tracker's pin editor)."""
+        with self._lock:
+            rows = (self.metadata or {}).get('checks', {})
+            for ident, ref in refs.items():
+                if ident in rows and not rows[ident].get('collection'):
+                    rows[ident]['collection'] = ref
+            self._fingerprint = None             # read the save again with them
 
     def _get_logic(self):
         if self._logic is not None or self._logic_error:
@@ -268,9 +363,78 @@ class TrackerSession:
             exits = {(a, b): set(items) for a, b, items in graph['exits']}
             self._logic = Logic(data, graph['settings'], exits, graph['locations'])
             self._logic.virtual = graph['virtual']
+            self._fixed = self.fixed_items(data, self._logic)
+            self._earned = self.earned_items(data, self._fixed)
         except (OSError, ValueError, KeyError, ImportError) as error:
             self._logic_error = str(error)
         return self._logic
+
+    def logic_ages(self):
+        """{check id: {'child', 'adult'}}: the ages the logic lets get each check, with every item
+        (one sweep, kept for the seed). The map uses it for checks on maps both ages share (a
+        dungeon): the age switch then shows a check only for the ages that can get it. Remake
+        events count by their own rule; souls never decide an age. {} without logic."""
+        cached = getattr(self, '_logic_ages', None)
+        if cached is not None:
+            return cached
+        result = {}
+        logic = self._get_logic()
+        if logic is not None:
+            try:
+                result = self._compute_logic_ages(logic)
+            except Exception:                       # noqa: BLE001 - no ages: the map shows both
+                result = {}
+        self._logic_ages = result
+        return result
+
+    def _compute_logic_ages(self, logic):
+        from oot_rando.logic.rules import age_member
+        graph = (self.metadata or {}).get('logic') or {}
+        souls = ({item for _, _, items in graph.get('exits', ()) for item in items}
+                 | {item for items in (graph.get('locations') or {}).values() for item in items}
+                 | {item for members in logic.virtual.values() for m in members if m.startswith('Souls|')
+                    for item in m.split('|')[1:]})
+        everything = {item: 9 for item in set(logic.data.item_table) | set(logic.referenced) | souls}
+        everything['Gold Skulltula Token'] = 100
+        placements = {location: None for location in logic.location_names()}
+        placements.update({location: None for location in logic.virtual})
+        placements.update(self._fixed or {})
+        state, _, _ = logic.sweep(placements, logic.new_state(everything))
+        events = {}
+        for region_name, region in logic.regions.items():
+            for event, rule in region['events']:
+                for age in ('child', 'adult'):
+                    if region_name in state.reached[age] and rule(state, state.counts, age):
+                        events.setdefault(event, set()).add(age)
+
+        def member_ok(member, age):
+            if member.startswith('Souls|'):
+                return True
+            only, location = split_age_member(member)
+            return (not only or only == age) and logic.accessible(state, age_member(age, location))
+        result = {}
+        for gid, row in (self.metadata or {}).get('checks', {}).items():
+            location = self.logic_location(gid, row)
+            if not location:
+                continue
+            members = logic.virtual.get(location)
+            if members is None:
+                ages = {age for age in ('child', 'adult') if logic.accessible(state, age_member(age, location))}
+            else:
+                others = [m for m in members if not m.startswith('Souls|')]
+                if not others:                       # a remake event: its own rule's ages
+                    named = [m.split('|', 1)[1] for m in members if not m.startswith('Souls|Soul (')]
+                    if not named:
+                        continue
+                    ages = set.intersection(*(events.get(name, set()) for name in named))
+                elif row.get('logic') in ('area', 'group'):
+                    aged = [m for m in others if split_age_member(m)[0]] or others
+                    ages = {age for age in ('child', 'adult') if any(member_ok(m, age) for m in aged)}
+                else:
+                    ages = {age for age in ('child', 'adult') if all(member_ok(m, age) for m in others)}
+            if ages:
+                result[gid] = ages
+        return result
 
     def inventory(self):
         """Observed inventory: ({item: level}, items readable in the save, items the seed tracks)."""
@@ -298,7 +462,92 @@ class TrackerSession:
                 known.add(item)
                 if snapshot['bool'][key]:
                     counts[item] = max(counts[item], rule.get('count', 1))
+            elif snapshot['bool'] and item.startswith('Soul ('):
+                known.add(item)         # a save read without the soul's flag: not found yet (01/12)
         return counts, known
+
+    # Locations whose item never moves with these settings, given to the logic as the N64
+    # randomizer does: the shops' own wares, enemy drops (Deku Sticks, Nuts…) and the story
+    # events (the Master Sword pedestal's "Time Travel", Ruto's letter delivered to King Zora,
+    # Pierre's Scarecrow Song, the Bombchu Bowling bombchus). Left empty, the logic can never
+    # prove a shield bought, a stick from a Deku Baba, adult Link or the way past King Zora, and
+    # every check behind them shows "logic unknown".
+    FIXED_TYPES = ('Shop', 'Drop', 'Event')
+    FIXED_LOCATIONS = ('Master Sword Pedestal',)
+
+    @classmethod
+    def fixed_items(cls, data, logic):
+        """{location: vanilla item} for those locations, leaving out every one that a check of
+        this seed stands for (a shuffled shop shelf, say): only items the seed did not move."""
+        shuffled = {name for names in (logic.virtual or {}).values() for name in names}
+        fixed = {}
+        for location in logic.location_names():
+            if location in shuffled:
+                continue
+            if data.location_type(location) in cls.FIXED_TYPES or location in cls.FIXED_LOCATIONS:
+                item = data.vanilla_item(location)
+                if item:
+                    fixed[location] = item
+        return fixed
+
+    @staticmethod
+    def saved_counts(snapshot, metadata, referenced, counts, known):
+        """Keys and tokens as the save counts them, as exact amounts: the logic then knows that
+        a check needing one more key or token is blocked (red), not "logic unknown" (yellow).
+        Small keys = found in the dungeon (DungeonInfo.<dungeon>.SmallKeyTotalNum, or all with
+        a key ring or keys removed), boss key = IsGetBossKey, tokens = their pouch count. Only
+        what the save really holds is counted; the rest stays unknown."""
+        ints = (snapshot or {}).get('int', {})
+        rows = metadata.get('keys') or []
+        for row, (dungeon, small, boss) in zip(rows, dungeon_keys(rows, snapshot)):
+            name = dungeon.replace("'", '')
+            if small and row.get('small') and int(row['small']['found']) in ints:
+                item = f'Small Key ({name})'
+                if item in referenced:
+                    counts[item] = max(counts[item], small[0])
+                    known.add(item)
+            if boss is not None and row.get('boss') and (row['boss'].get('all') or int(row['boss']['hash']) in (snapshot or {}).get('bool', {})):
+                item = f'Boss Key ({name})'
+                if item in referenced:
+                    counts[item] = max(counts[item], 1 if boss else 0)
+                    known.add(item)
+        for rule in metadata.get('counters') or ():
+            key = int(rule['hash'])
+            if key in ints:
+                counts[rule['item']] = max(counts[rule['item']], int(ints[key] or 0))
+                known.add(rule['item'])
+            elif ints:          # a save read, without the number: the game writes it at the first one
+                counts[rule['item']] = max(counts[rule['item']], 0)
+                known.add(rule['item'])
+
+    @staticmethod
+    def stand_ins(counts, known, referenced):
+        """Deku Nuts, Deku Sticks and the Deku Shield as the logic names them: bought in a shop
+        ("Buy Deku Nut (5)"…). With the shops' shelves shuffled the logic can never prove a
+        purchase, so a check that only these open showed "logic unknown". The save's own flags
+        say whether Link ever got them: got one, the logic has it; the flags read and none got,
+        it has none (the check is blocked, red) unless the logic earns it another way."""
+        for buys, held in STAND_INS:
+            if not any(b in referenced for b in buys):
+                continue
+            if any(counts.get(item) for item in held):
+                for buy in buys:
+                    counts[buy] = max(counts[buy], 1)
+                    known.add(buy)
+            elif any(item in known for item in held):
+                known.update(buys)
+
+    @staticmethod
+    def earned_items(data, fixed):
+        """What the logic earns by itself as it goes: the story events of its regions ("Showed
+        Mido Sword & Shield", "Deku Tree Clear", "Drain Well"…) and the fixed items above. They
+        are never assumed as unknowns: the logic proves them from what the player has, so a
+        check behind one that is not earned yet shows blocked, not "logic unknown"."""
+        events = {name for region in data.regions for name in region.get('events', {})}
+        # The remake's own events too (remake.json: "GC Lower Ledge Chests", "DMC Lower Grotto
+        # Chest"…): a chest behind one that is not earned yet is blocked (red), not unknown.
+        events |= {name for names in (getattr(data, 'remake', {}) or {}).get('events', {}).values() for name in names}
+        return frozenset(events | set(fixed.values()))
 
     def _availability(self, snapshot, metadata):
         self._soul_reasons = {}
@@ -314,15 +563,19 @@ class TrackerSession:
             if ref and self._collected(ref, snapshot, metadata) is True and row.get('item'):
                 observed_counts[row['item']] += 1
         for item, amount in observed_counts.items():
-            if item.startswith(('Small Key (', 'Boss Key (')) or item in (
+            if item.startswith(('Small Key (', 'Small Key Ring (', 'Boss Key (')) or item in (
                     'Gold Skulltula Token', 'Heart Container', 'Piece of Heart'):
                 counts[item] = max(counts[item], amount)
+        self.saved_counts(snapshot, metadata, logic.referenced, counts, known)
+        self.stand_ins(counts, known, logic.referenced)
+        _apply_dungeon_keys(counts, known, metadata, snapshot, observed_counts)
         placements = {location: None for location in logic.location_names()}
         placements.update({location: None for location in logic.virtual})
+        placements.update(self._fixed)
         state, available, _ = logic.sweep(placements, logic.new_state(dict(counts)))
         # Missing counters/flags are uncertainty, not proof that a check is blocked.
         optimistic = dict(counts)
-        for item in logic.referenced - known:
+        for item in logic.referenced - known - self._earned:
             optimistic[item] = max(99, optimistic.get(item, 0))
         best, possible, _ = logic.sweep(placements, logic.new_state(optimistic))
         result = {}
@@ -466,6 +719,8 @@ class TrackerSession:
                 self._goal = self._goal or goal
                 self._inventory = inventory
                 self._keys = keys
+                self.game_age = played_age(snapshot) or self.game_age
+                self.game_map = played_map(snapshot) or self.game_map
                 self._fingerprint, self._observed, self._source_path = token, True, path
                 self._link = 'linked'
                 self._summary = {'status': status, 'updated_at': stamp, 'automatic': len(automatic),

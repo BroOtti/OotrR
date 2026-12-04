@@ -8,7 +8,7 @@ import hashlib
 from dataclasses import dataclass
 from typing import Callable
 
-from oot_rando.logic.rules import Logic, age_member, vanilla_placements
+from oot_rando.logic.rules import TRIALS, Logic, age_member, vanilla_placements
 from oot_rando.logic import rando_options
 from oot_rando.logic.rando_options import ap_settings  # noqa: F401  (moved to logic, re-exported)
 from oot_rando.game.remake_world import (PROGRESSIVE, BASE_REQUIRED, STATIC_TIER_SOURCES, static_tier_gid, item_actor,
@@ -39,6 +39,9 @@ MAX_ATTEMPTS = int(__import__("os").environ.get("OOT_MAX_ATTEMPTS", "300"))
 # A crate deep under water (``underwater.mark_deep``): adult Link walks to it with
 # the Iron Boots and breaks it with the Hookshot (AP's "LH GS Lab Crate" rule).
 DEEP_GUARD = 'Souls|Iron Boots|Progressive Hookshot'
+# A region every Link of that age reaches once he exists: an age member for sources whose
+# other members never name the age (only "Souls|" ones). Adult Link starts at the Temple of Time.
+AGE_GATES = {'child': 'Region|Root', 'adult': 'Region|Temple of Time'}
 SHOP_FILLER = 'Rupees (5)'
 POOL_FILLER = 'Rupees (5)'
 EMPTY_BOTTLES = ('Bottle', 'Bottle with Milk')
@@ -263,6 +266,59 @@ class DetRandom:
             values[index], values[other] = values[other], values[index]
         return values
 
+    def weighted(self, values, weights):
+        """One value, each with a chance proportional to its (positive, integer) weight."""
+        pick = self.below(sum(weights))
+        for value, weight in zip(values, weights):
+            if pick < weight:
+                return value
+            pick -= weight
+        raise ValueError('Tirage pondere vide.')
+
+
+# ``fill_hardness``: (exponent of the depth weight, gating level a major item must exceed).
+# Integers only: the weights stay exact whatever the platform. Measured on 20 seeds of the
+# small presets: (2, 1) placed the major items no deeper than medium, (3, 2) about 10 %
+# deeper; stronger settings gained little on small worlds and lost depth on large ones.
+FILL_HARDNESS = {'medium': (1, 0), 'hard': (3, 2)}
+
+
+def gating_profile(progression, logic_locations, sweep):
+    """How much the world depends on each progression item.
+
+    Returns ``(impact, requires, goal)``: ``impact[item]`` is the number of logic locations
+    that become unreachable when every copy of the item is missing, ``requires[gid]`` the
+    number of distinct progression items the location cannot be reached without (0: free
+    from the start, higher: deeper in the game), ``goal`` the items the game cannot be
+    finished without (Light Arrows, the bridge medallions…), whatever their impact.
+    """
+    everything = Counter(progression)
+    _, full, _ = sweep({}, +everything)
+    reachable = [g for g in logic_locations if vname(g) in full]
+    impact, requires, goal = {}, Counter(), set()
+    for item in sorted(set(progression)):
+        state, got, _ = sweep({}, +Counter({i: n for i, n in everything.items() if i != item}))
+        lost = [g for g in reachable if vname(g) not in got]
+        impact[item] = len(lost)
+        requires.update(lost)
+        if not state.has('Triforce'):
+            goal.add(item)
+    return impact, requires, goal
+
+
+def major_items(impact, goal):
+    """``(major, rank)``: the items placed first and kept deep, and their placing weight.
+
+    Major: the upper half of the items by impact, plus every item the goal needs. A goal
+    item ranks at least as high as the threshold, so a low location count (Light Arrows
+    only open Ganon's tower) does not send it to the end of the order.
+    """
+    positive = sorted(v for v in impact.values() if v > 0)
+    threshold = positive[len(positive) // 2] if positive else 1
+    major = {item for item, value in impact.items() if value > 0 and value >= threshold} | set(goal)
+    rank = {item: max(value, threshold) if item in goal else value for item, value in impact.items()}
+    return major, rank
+
 
 def vname(group_id):
     return 'Remake|' + group_id
@@ -315,13 +371,21 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
     """
     report = progress or (lambda message: None)
     options = rando_options.validate(options, supported_only=True)
+    # Random Big Poe counts: drawn from the seed, the logic sees the counts.
+    options = rando_options.with_big_poe_counts(options, seed_key)
     settings = ap_settings(options, open_forest)
+    trials = required_trials(options, seed_key)
+    if trials != TRIALS:
+        settings['required_trials'] = list(trials)   # absent for the six trials: same logic settings as before
     probe = Logic(data, settings)
     matches, unmatched_ap = match_locations(groups, data, probe, options['chest_matching'])
     for entry in matches.values():
         entry.setdefault('source', 'chest')
         entry.setdefault('form', 'chest')
         entry.setdefault('guards', [])
+    # Remake chests the matching left on the whole-area rule: their own rule, by label (01/12).
+    from oot_rando.game.extra_sources import apply_label_rules
+    apply_label_rules(matches, probe, unmatched=True)
     sources = enabled_sources(options)
     if extra:
         import copy as _copy
@@ -498,6 +562,7 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
 
     # Area fallbacks only keep members the logic can reach with every item.
     everything = Counter({item: 9 for item in relevant})
+    everything['Gold Skulltula Token'] = 100      # 9 never reached the 10-50 token rewards (01/12)
     everything_state, reachable_all, _ = logic.sweep({l: None for l in logic.location_names()},
                                                      logic.new_state(everything))
     for gid, entry in matches.items():
@@ -515,7 +580,8 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
             # A conjunction holding a check the AP rules never reach (bean
             # planting through ``here()``…) can never be in logic: filler only.
             members = list(entry['ap']) + list(entry.get('guards', []))
-            if not all(l in reachable_all for l in members):
+            if not all(l in reachable_all or (l.startswith(('Region|', 'Souls|')) and logic.accessible(everything_state, l))
+                       for l in members):
                 # The AP members stay empty: the physical object is this remake
                 # entry (filler once shuffled). Giving them back their vanilla
                 # item credited phantom tokens/hearts (11/11: 2 Lost Woods
@@ -537,6 +603,11 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
                    for m in logic.virtual[name]]
         if members != logic.virtual[name]:
             logic.virtual[name] = members
+            continue
+        if all(m.startswith('Souls|') for m in members):
+            # Remake events and item guards only (Hammer Grotto chest, deep crates…): "Souls|"
+            # members count items, never the age, so the age itself is a member too.
+            logic.virtual[name] = members + [age_member(age, AGE_GATES[age])]
             continue
         # Nothing of it is ever done at that age: no proof the age reaches it, filler only.
         if entry['kind'] == 'area':
@@ -737,7 +808,14 @@ def plan(data, options, groups, enemies, seed_key, open_forest=True, progress=No
                 'unreachable': sorted(g for g in logic_locations if vname(g) not in collected),
                 'progressive': progressive_plan(forced, c.natives),
                 # Read by verify: the chests left in place get their opening flag too.
-                'matches': c.matches}
+                'matches': c.matches,
+                'required_trials': list(logic.settings.get('required_trials', TRIALS))}
+
+    hardness = options.get('fill_hardness', 'easy')
+    impact = requires = major = None
+    if hardness in FILL_HARDNESS:
+        impact, requires, goal = gating_profile(progression, logic_locations, sweep)
+        major, impact = major_items(impact, goal)
 
     last_error = 'no attempt'
     for attempt in range(MAX_ATTEMPTS):
@@ -747,10 +825,8 @@ def plan(data, options, groups, enemies, seed_key, open_forest=True, progress=No
         rest_counter = Counter(rest)
         rest_counter[CASTLE_JUNK] -= len(c.castle_junk)
         # Dungeon-bound items outside the logic (maps, compasses) first, in
-        # chests the logic cannot use whenever possible; then the fake item traps
-        # (chests and ground checks, item_forms.can_take).
-        for item in (rng.shuffle([i for i in rest if i in restricted_dungeon])
-                     + rng.shuffle([i for i in rest if is_trap_item(i)])):
+        # chests the logic cannot use whenever possible.
+        for item in rng.shuffle([i for i in rest if i in restricted_dungeon]):
             free = [g for g in shuffled if g not in placed and allowed(item, g)]
             junk_free = [g for g in free if vname(g) not in logic.virtual]
             if not free:
@@ -762,6 +838,13 @@ def plan(data, options, groups, enemies, seed_key, open_forest=True, progress=No
             continue
         ordered = (rng.shuffle([i for i in progression if i in restricted_dungeon])
                    + rng.shuffle([i for i in progression if i not in restricted_dungeon]))
+        if impact is not None:
+            # The items the world depends on most go first: placed first, they see the
+            # widest choice and end up the deepest. The noise keeps the order random.
+            noisy = [impact.get(item, 0) * (500 + rng.below(1000)) for item in ordered]
+            fixed = sum(1 for item in ordered if item in restricted_dungeon)
+            body = sorted(range(fixed, len(ordered)), key=lambda index: -noisy[index])
+            ordered = ordered[:fixed] + [ordered[index] for index in body]
         remaining = Counter(ordered)
         for item in ordered:
             remaining[item] -= 1
@@ -778,7 +861,26 @@ def plan(data, options, groups, enemies, seed_key, open_forest=True, progress=No
                 deep = [g for g in options_here if vname(g) not in early]
                 if deep:
                     options_here = deep
-            placed[rng.choice(options_here)] = item
+            if impact is None:
+                placed[rng.choice(options_here)] = item
+            else:
+                exponent, free_level = FILL_HARDNESS[hardness]
+                if item in major:
+                    # Major items stay out of the shallow locations whenever the logic allows it.
+                    options_here = [g for g in options_here if requires[g] > free_level] or options_here
+                placed[rng.weighted(options_here, [(1 + requires[g]) ** exponent for g in options_here])] = item
+        if failed:
+            continue
+        # Fake item traps (chests and ground checks, item_forms.can_take): placed
+        # after progression across all remaining allowed spots so they are not
+        # concentrated in non-logic chests while still avoiding NPC gifts and shops.
+        for item in rng.shuffle([i for i in rest if is_trap_item(i)]):
+            free = [g for g in shuffled if g not in placed and allowed(item, g)]
+            if not free:
+                failed, last_error = True, f"no free trap spot for {item}"
+                break
+            placed[rng.choice(free)] = item
+            rest_counter[item] -= 1
         if failed:
             continue
         free = rng.shuffle([g for g in shuffled if g not in placed])
@@ -850,6 +952,23 @@ def key_ring_folders(options, seed_key):
         chosen = [f for f in folders if rng.below(2)]
         return chosen or [rng.choice(folders)]
     return []
+
+
+def required_trials(options, seed_key):
+    """Ganon's Castle trials to complete (``ganon_trials``, ``trials``), in :data:`TRIALS` order.
+
+    Skip: none. Set number: ``trials`` of them, drawn from the seed key. Random number: how many
+    (0 to 6) is drawn too. Same draw in the Archipelago generation and in the application.
+    """
+    mode = options.get('ganon_trials', 'set')
+    if mode == 'skip':
+        return ()
+    rng = DetRandom(hashlib.sha256((seed_key + '\0trials-v1').encode()).digest())
+    count = rng.below(len(TRIALS) + 1) if mode == 'random' else options['trials']
+    if count >= len(TRIALS):
+        return TRIALS
+    chosen = set(rng.shuffle(TRIALS)[:count])
+    return tuple(t for t in TRIALS if t in chosen)
 
 
 def covered_by_start_values(item, options):
@@ -1067,6 +1186,8 @@ def _result(data, logic, options, matches, shuffled, placed, natives, sphere_of,
                              souls=len(souls['items']), soul_enemies=len(souls['edits']),
                              soul_doors=len(souls.get('door_edits', []))),
             'options': options,
+            # Ganon's Castle trials left to complete (patching.ganon_trials).
+            'required_trials': list(logic.settings.get('required_trials', TRIALS)),
             'tracking_logic': {
                 'settings': logic.settings,
                 'exits': [[a, b, sorted(items)] for (a, b), items in logic.extra_exit_requirements.items()],

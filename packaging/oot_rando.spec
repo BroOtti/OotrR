@@ -12,6 +12,12 @@ PKG = SRC / 'oot_rando'
 datas = [
     (str(PKG / 'logic' / 'world'), 'oot_rando/logic/world'),
     (str(PKG / 'game' / 'label_overrides.json'), 'oot_rando/game'),
+    # Map Tracker pin corrections (tracker/map_pins.py).
+    (str(PKG / 'tracker' / 'map_pins.json'), 'oot_rando/tracker'),
+    # Checks listed twice, linked by hand (tracker/check_twins.py).
+    (str(PKG / 'tracker' / 'check_twins.json'), 'oot_rando/tracker'),
+    # Our own sketches of areas the game has no map of (tracker/custom_maps.py).
+    (str(PKG / 'tracker' / 'placeholder_maps.json'), 'oot_rando/tracker'),
     # Title screen badge image (patching/title_badge.py).
     (str(PKG / 'patching' / 'title_badge.rgba.zlib'), 'oot_rando/patching'),
     (str(PKG / 'patching' / 'source_textures'), 'oot_rando/patching/source_textures'),
@@ -23,8 +29,8 @@ datas = [
 ]
 # Sources copied into the Archipelago .apworld (``python -m oot_rando apworld``).
 sys.path.insert(0, str(SRC))
-from oot_rando.archipelago.apworld_build import TEMPLATE, VENDORED  # noqa: E402
-for _name in VENDORED + (TEMPLATE,):
+from oot_rando.archipelago.apworld_build import TEMPLATE, OPTIONS, VENDORED, DOCS  # noqa: E402
+for _name in VENDORED + DOCS + (TEMPLATE,OPTIONS,):
     _parent = Path(_name).parent.as_posix()
     datas.append((str(PKG / _name), 'oot_rando' + ('' if _parent == '.' else '/' + _parent)))
 datas += collect_data_files('ainb')

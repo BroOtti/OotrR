@@ -534,7 +534,7 @@ def rule(parent):
 
 
 # ------------------------------------------------------------------ sidebar
-NAV_ICONS = {'home': '', 'parties': '\ue8f1', 'newseed': '', 'setup': '', 'game': '', 'settings': '', 'tracker': '', 'multiworld': '',
+NAV_ICONS = {'home': '', 'parties': '\ue8f1', 'newseed': '', 'setup': '', 'game': '', 'settings': '', 'tracker': '', 'map': '\ue707', 'multiworld': '',
              'spoiler': '', 'help': ''}
 
 
@@ -625,11 +625,12 @@ class Sidebar(tk.Frame):
             self.adventure_detail.pack_forget()
         self.adventure_action = action
 
-    def add(self, key, text):
+    def add(self, key, text, sub=False):
+        """A menu entry; ``sub`` entries sit indented under the one before (Map Tracker under Tracker)."""
         c = COLORS
         row = tk.Frame(self, background=c['sidebar'], cursor='hand2', takefocus=1, highlightthickness=2,
                        highlightbackground=c['sidebar'], highlightcolor=c['gold'])
-        row.pack(fill='x', padx=12, pady=1)
+        row.pack(fill='x', padx=(30, 12) if sub else 12, pady=1)
         bar = tk.Frame(row, background=c['sidebar'], width=3)
         bar.pack(side='left', fill='y', pady=7)
         if self.fonts.has_icons:

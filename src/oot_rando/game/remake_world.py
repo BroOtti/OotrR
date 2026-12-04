@@ -131,7 +131,8 @@ ACTOR_ITEMS = {
     'Item_GlassTruth': 'Lens of Truth', 'Item_Arrow_Ice': 'Ice Arrows', 'Item_Arrow_Fire': 'Fire Arrows', 'Item_Sword_Kokiri': 'Kokiri Sword',
     'Item_BombBag_Small': 'Bomb Bag', 'Obj_Heart_Piece': 'Piece of Heart',
     'Item_BombBundle_Small': 'Bombs (5)', 'Item_BombchuBundle_Small': 'Bombchus (5)',
-    'Item_BombchuBundle_Large': 'Bombchus (10)', 'Item_Token_Gold': 'Gold Skulltula Token',
+    'Item_BombchuBundle_Medium': 'Bombchus (10)', 'Item_BombchuBundle_Large': 'Bombchus (20)',
+    'Item_Token_Gold': 'Gold Skulltula Token',
     'Item_Wallet_Medium': 'Progressive Wallet', 'Item_Wallet_Large': 'Progressive Wallet',
     'Item_Scale_Silver': 'Progressive Scale', 'Item_Scale_Gold': 'Progressive Scale',
     'Item_BombBag_Medium': 'Bomb Bag', 'Item_BombBag_Large': 'Bomb Bag',
@@ -185,6 +186,11 @@ STATIC_TIER_SOURCES = {
     # copy, the double fairy made the single one useless (user report, 0.8.0).
     'HC Great Fairy Reward': ('Magic Meter', 0),
     'DMC Great Fairy Reward': ('Magic Meter', 1),
+    # Bombchu Bowling and Child Market Shooting Gallery rent Bombchus / a Slingshot and only
+    # check the Medium bag in the pouch: won before tier 1, they awarded Medium outright and
+    # skipped tier 1 (user report, 0.8.5).
+    'Market Bombchu Bowling First Prize': ('Bomb Bag', 1),
+    'Market Shooting Gallery Reward': ('Slingshot', 1),
 }
 
 
@@ -466,6 +472,11 @@ BROKEN_SOURCES = frozenset({
     14131098108744088630,   # ZF_pot_6 (child; behind silver boulders)
     6542764537258522428, 15851182856759542692, 1454416379990914625, 4199675919137048754,   # FiT room10 crates 1-4
     16293430382336788523, 621843243819307036,   # Jabu room17 crates 1-2
+    # Spirit Temple lobby: each of its 4 pots has a second pot stacked on it, linked to a
+    # SupplyItemResetSystemActor. Only the plain pot appears; broken, its spot stays empty
+    # (Ryan, vanilla game, 01/12). The refill copies would hold items nobody can get.
+    103563951645462556, 14639467075158265290,   # SpT_room0_pot_1, 2 (left)
+    5871571106450718234, 16244368682301461195,  # SpT_room0_pot_5, 7 (right)
 })
 
 
@@ -591,7 +602,36 @@ CHEST_RULE_EVENTS = {
     'GoronCity#1176975953041865014': 'GC Maze Rocks',            # GC_chest_5 (-47, 114, -2)
     'GoronCity#3870071239709713434': 'GC Silver Rock Chest',     # GC_chest_6 (-43, 114, -8)
     'HyruleField#17445672702269453589': 'LLR Ruins Hookshot Chest',  # LLR_chest_1 (-152, 162, 265)
+    'DeathMountainCrater#9128916506605227251': 'DMC Lower Grotto Chest',  # DMC_chest_1, Hammer Grotto
+    'BottomOfTheWell#874970148260328653': 'Well Beamos Pitfall Room Chest',   # no AP chest there
+    # Team check sheet (Tracker logic, 02/12): chests the item or area matching tied to the rules
+    # of other places. Gerudo Valley's five chests all took the hammer rocks' "GV Chest".
+    'GerudoValley#17750686910716887133': 'GV Storms Grotto Chests',   # GV_chest_1, storms grotto
+    'GerudoValley#18413589940135955604': 'GV Storms Grotto Chests',   # GV_chest_2, hidden (Lens guard)
+    'GerudoValley#15856256242099990922': 'GV Ledge Chest',            # GV_chest_4, both ages
+    'GerudoValley#6463521162691873710': 'GV Silver Boulder Chest',    # GV_chest_5, gauntlets + boots
+    'KakarikoVillage#11929552275106311978': 'Kak Windmill Top Chest',  # Kak_chest_2, Longshot
+    'HyruleField#5755485285664292988': 'HF Redead Grotto',            # HF_chest_4, Song of Storms
+    'HyruleField#6900843020594897860': 'LH Grotto Chest',             # LH_chest_2, fire source
+    # Dampe's race 2nd-4th chests had the rules of three graves (Sun's Song, fire).
+    'Graveyard#5534919361313859554': 'Graveyard Dampe Race Chests',
+    'Graveyard#4322670163630771947': 'Graveyard Dampe Race Chests',
+    'Graveyard#234006393181394602': 'Graveyard Dampe Race Chests',
 }
+# Chests the item matching left filler-only though AP has them by name (team sheet, 01/12: clear
+# every "logic unknown" check). Their own AP location, when no other chest took it.
+KNOWN_CHEST_LOCATIONS = {
+    'DodongoCavern#11582649900854566065': 'Dodongos Cavern Bomb Flower Platform Chest',
+    'DodongoCavern#7524527082521156886': 'Dodongos Cavern End of Bridge Chest',
+    'SpiritTemple#5309180490719879013': 'Spirit Temple Child Bridge Chest',
+    'GerudoTrainingGround#10743352138513225188': 'Gerudo Training Ground Maze Path Third Chest',
+    'GerudoTrainingGround#11683433230229591151': 'Gerudo Training Ground Maze Right Side Chest',
+    'Graveyard#16912540161937823130': 'Graveyard Shield Grave Chest',
+}
+# Chests the remake adds where AP has no chest at all (no AP location to match): each is a
+# location of its own, its rule the remake event of the same name (CHEST_RULE_EVENTS).
+REMAKE_ONLY_CHESTS = ('DeathMountainCrater#9128916506605227251',   # DMC Hammer Grotto (blue rupee)
+                      'BottomOfTheWell#874970148260328653')       # Well Beamos Pitfall Room Chest
 
 # One chest placed in two maps. The Kokiri Forest map holds a copy of the Lost Woods
 # ledge around the bridge, chest included: KokiriForest#4349272251343787229 at
@@ -643,7 +683,7 @@ BOMBS_GUARD = 'Souls|Bomb Bag'
 NEAR_GUARDS = (
     (re.compile(r'^(Obj_SongOfTime(Block|Sign)|CheckAttentionActor_TimeBlock)'), 10.0, 'Souls|Ocarina|Song of Time'),
     (re.compile(r'^Obj_(.*_)?HookShotTarget'), 10.0, 'Souls|Progressive Hookshot'),
-    (re.compile(r'^Obj_ScarecrowMarker'), 10.0, 'Souls|Progressive Hookshot|Ocarina'),
+    (re.compile(r'^Obj_ScarecrowMarker'), 10.0, 'Souls|Progressive Hookshot|Ocarina|Scarecrow Song'),
     (re.compile(r'^Obj_.*GlassTruth'), 8.0, LENS_GUARD),
     (re.compile(r'^Obj_CandleStick_TimeExtinguish'), 10.0, 'Souls|Dins Fire|Magic Meter'),
     (re.compile(r'^(Obj_.*Crack(Wall|Floor)|WallCrack_)'), 6.0, BOMBS_GUARD),
@@ -739,6 +779,17 @@ def match_locations(groups, data, logic, mode='strict'):
             for entry in entries:
                 entry.update(kind='group', ap=options, reason=None)
             used.update(options)
+    # 2a. Chests whose AP location is known by name but the item matching misses (01/12).
+    for group_id, location in KNOWN_CHEST_LOCATIONS.items():
+        entry = pending.get(group_id)
+        if entry and entry['kind'] == 'junk' and location in ap_chests and location not in used:
+            entry.update(kind='exact', ap=[location], reason=None)
+            used.add(location)
+    # 2b. Chests of the remake alone: a location of their own (REMAKE_ONLY_CHESTS).
+    for group_id in REMAKE_ONLY_CHESTS:
+        entry = pending.get(group_id)
+        if entry and entry['kind'] == 'junk':
+            entry.update(kind='group', ap=[], reason=None)
     # 3. Optional heuristic: remaining chests ↔ remaining chests of the area.
     if mode == 'scene':
         by_folder = defaultdict(list)

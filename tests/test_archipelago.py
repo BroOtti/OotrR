@@ -90,6 +90,22 @@ class Units(unittest.TestCase):
         with self.assertRaises(ValueError):
             bridge.check_patch(broken)
 
+    def test_load_patch_container_and_legacy_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            container = Path(tmp) / ('slot' + bridge.PATCH_SUFFIX)
+            with zipfile.ZipFile(container, 'w') as archive:
+                archive.writestr('archipelago.json', json.dumps({'game': bridge.GAME, 'player': 1}))
+                archive.writestr(bridge.PATCH_MEMBER, json.dumps(sample_patch()))
+            self.assertEqual(bridge.load_patch(container)['slot_name'], 'Moi')
+            legacy = Path(tmp) / ('legacy' + bridge.PATCH_SUFFIX)
+            legacy.write_text(json.dumps(sample_patch()), encoding='utf-8')
+            self.assertEqual(bridge.load_patch(legacy)['slot_name'], 'Moi')
+            empty = Path(tmp) / ('empty' + bridge.PATCH_SUFFIX)
+            with zipfile.ZipFile(empty, 'w') as archive:
+                archive.writestr('archipelago.json', '{}')
+            with self.assertRaises(ValueError):
+                bridge.load_patch(empty)
+
     def test_patch_shape_is_checked_in_full(self):
         good = {'item': 'Sword', 'location': 'Somewhere', 'player': 'Ami'}
         bridge.check_patch(sample_patch(remote=[good], precollected=['Bow'], location_ids={'A#1': 5}, player=2))
@@ -339,6 +355,9 @@ class WithGame(unittest.TestCase):
                 manifest = json.loads(archive.read('oot_remake/archipelago.json'))
             self.assertIn('oot_remake/__init__.py', names)
             self.assertIn('oot_remake/vendor/oot_rando/logic/world/items.json', names)
+            self.assertIn('oot_remake/docs/setup_en.md', names)
+            self.assertIn('oot_remake/docs/en_OoT Remake.md', names)
+            self.assertFalse(any(name.startswith('oot_remake/docs/archipelago/') for name in names))
             self.assertNotIn('oot_remake/vendor/oot_rando/formats/inspect_resources.py', names)
             self.assertEqual(manifest['game'], bridge.GAME)
             script = (
@@ -370,13 +389,33 @@ class WithGame(unittest.TestCase):
                 'class Location:\n    def __init__(self, *a): pass\n'
                 'class Region:\n    def __init__(self, *a): pass\n'
                 'class ItemClassification:\n    progression = useful = filler = 0\n'
-                'class LocationProgressType:\n    EXCLUDED = 0\n'),
+                'class LocationProgressType:\n    EXCLUDED = 0\n'
+                'class Tutorial:\n    def __init__(self, *a, **k): pass\n'),
             'Options.py': (
                 'class Toggle: pass\nclass DefaultOnToggle(Toggle): pass\nclass Choice: pass\n'
                 'class OptionError(Exception): pass\nclass StartInventoryPool: pass\n'
                 'class PerGameCommonOptions: pass\nclass OptionSet: pass\n'),
             'worlds/__init__.py': '',
-            'worlds/AutoWorld.py': 'class World: pass\n',
+            'worlds/AutoWorld.py': 'class World: pass\nclass WebWorld: pass\n',
+            # Archipelago's container classes, reduced to what the world uses.
+            'worlds/Files.py': (
+                'import abc, json, zipfile\n'
+                'class AutoPatchRegister(abc.ABCMeta):\n'
+                '    file_endings = {}\n'
+                '    def __new__(mcs, name, bases, dct):\n'
+                '        cls = super().__new__(mcs, name, bases, dct)\n'
+                "        if 'game' in dct:\n"
+                "            assert callable(getattr(cls, 'patch', None))\n"
+                "            AutoPatchRegister.file_endings[dct['patch_file_ending']] = cls\n"
+                '        return cls\n'
+                'class APPlayerContainer:\n'
+                '    def __init__(self, path=None, player=None, player_name="", server=""):\n'
+                '        self.path, self.player, self.player_name, self.server = path, player, player_name, server\n'
+                '    def write(self):\n'
+                "        with zipfile.ZipFile(self.path, 'w') as zf:\n"
+                '            self.write_contents(zf)\n'
+                '    def write_contents(self, zf):\n'
+                "        zf.writestr('archipelago.json', json.dumps({'game': self.game, 'player': self.player}))\n"),
         }
         with tempfile.TemporaryDirectory() as folder:
             path = write_apworld(self.catalog, Path(folder) / 'oot_remake.apworld')
@@ -393,6 +432,13 @@ class WithGame(unittest.TestCase):
                 f"sys.path[:0] = [{str(Path(folder) / 'ap')!r}, {str(path)!r}] + sys.argv[1:]\n"
                 'import oot_remake, oot_rando\n'
                 f"assert oot_rando.__file__.replace(chr(92), '/').startswith({vendor!r}), oot_rando.__file__\n"
+                'from worlds.Files import AutoPatchRegister\n'
+                'from oot_rando.archipelago import bridge\n'
+                'assert AutoPatchRegister.file_endings[bridge.PATCH_SUFFIX] is oot_remake.RemakePatch\n'
+                "target = 'slot' + bridge.PATCH_SUFFIX\n"
+                "oot_remake.RemakePatch(target, 1, 'Moi', data={'x': 1}).write()\n"
+                'import zipfile, json\n'
+                "assert json.loads(zipfile.ZipFile(target).read(bridge.PATCH_MEMBER)) == {'x': 1}\n"
                 'print(len(oot_remake.OoTRemakeWorld.location_name_to_id))\n')
             done = subprocess.run([sys.executable, '-I', '-c', script], capture_output=True, text=True,
                                   timeout=300, cwd=folder)
