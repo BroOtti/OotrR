@@ -17,6 +17,8 @@ from oot_rando import native_dialogs as filedialog
 
 from oot_rando.archipelago.bridge import to_ap_yaml
 from oot_rando.randomizer.randomizer_core import Settings, CHECKS, GENERATOR_VERSION, settings_from_patch
+from oot_rando.patching.item_replacements import (DEFAULT_ECONOMY_PRESET, ECONOMY_DESCRIPTION, ECONOMY_PRESETS,
+                                                   economy_preset_tooltip)
 from oot_rando.randomizer.artifact import read_artifact, regeneration_settings
 from oot_rando.randomizer.mods_folder import validate_mod_directory
 from oot_rando.randomizer.qol_install import install_qol
@@ -27,6 +29,7 @@ from oot_rando.tracker import live_memory
 from oot_rando.randomizer import spoiler_report
 from oot_rando.randomizer import settings_string
 from oot_rando.tracker import turbo_a
+from oot_rando.gui.rupee_custom_panel import RupeeCustomPanel
 from oot_rando.patching.randomize_kokiri import POOL, TITLE
 from oot_rando.game.randomizer_categories import CATEGORIES
 from oot_rando.game.world_maps import SAFE_CATEGORIES
@@ -68,6 +71,7 @@ TRACKER_KINDS = {
 }
 
 OPTION_COPY = {
+    'economy_preset': ('Rupee Mania', ECONOMY_DESCRIPTION),
     'accessibility': ('Accessibility goal', 'Choose whether every location must be reachable or finishing the game is enough.'),
     'shuffle_chests': ('Shuffle chest contents', 'Important items can be in any selected chest.'),
     'chest_matching': ('Locations used for progression', 'Identified chests: exact matches. By zone: more chests, with the most cautious access conditions of the zone.'),
@@ -103,9 +107,15 @@ OPTION_COPY = {
     'logic_no_night_tokens_without_suns_song': ("Night skulltulas need Sun's Song",
                                                  'Waiting for the night is not expected by the logic.'),
 }
+ECONOMY_OPTION = rando_options.Option(
+    'economy_preset', 'Items', OPTION_COPY['economy_preset'][0],
+    tuple((key, preset.label, None) for key, preset in ECONOMY_PRESETS.items()),
+    DEFAULT_ECONOMY_PRESET, help=OPTION_COPY['economy_preset'][1])
+GAME_CHOICE_OPTIONS = {'economy_preset': ECONOMY_OPTION}
 # Longer explanations, shown in the tooltip of each setting (hover the label or the ⓘ).
 # Missing entries use the short text above (OPTION_COPY) or the option's own help.
 OPTION_TIPS = {
+    'economy': ECONOMY_DESCRIPTION,
     'accessibility': 'Every location reachable: the logic guarantees that you can open every check of the seed. '
                      'Only victory guaranteed: some useless locations may stay out of reach, which allows more '
                      'varied placements.',
@@ -226,7 +236,7 @@ SETTING_GROUPS = (
      ['accessibility', 'logic_no_night_tokens_without_suns_song', 'game:skulltulas_always_present',
       'free_scarecrow']),
     ('Item pool', 'What is shuffled and what you start with.',
-     ['item_pool_value', 'start_inventory_from_pool', 'shuffle_kokiri_sword',
+     ['item_pool_value', 'game:economy_preset', 'start_inventory_from_pool', 'shuffle_kokiri_sword',
       'shuffle_master_sword', 'shuffle_gerudo_card', 'shuffle_remake_items', 'blue_fire_arrows',
       'fake_item_traps', 'fill_hardness']),
     ('Shuffled locations', 'Where items can be found.',
@@ -243,6 +253,8 @@ SETTING_GROUPS = (
 # Kept in settings files (older seeds, AP YAML), but never shown.
 HIDDEN_OPTIONS = ('progressive_order', 'progressive_strict', 'fast_chests')
 GAME_OPTION_COPY = {'open_forest': 'Open the way from Kokiri Forest to Hyrule Field',
+                    'economy': 'Economy replacement preset',
+                    'economy_preset': 'Economy replacement preset',
                     'skulltulas_always_present': 'Night-only gold skulltulas present day and night'}
 UNTESTED_WORDS = ('confirm', 'validated', 'pilot', 'experimental')
 # Pages without their own scroll area keep the same right margin as the scrolled ones.
@@ -353,6 +365,10 @@ class Application(PartiesPage):
         self.tracker_details, self.tracker_signature = {}, None
         self.hotkey_thread_id = None
         self.seed = tk.StringVar(value=secrets.token_hex(8))
+        self.game_choice_vars = {k: tk.StringVar(value=v.default) for k, v in GAME_CHOICE_OPTIONS.items()}
+        self.game_choice_displays = {k: tk.StringVar(value=dict((val, lbl) for val, lbl, _ in v.values).get(v.default, v.default)) for k, v in GAME_CHOICE_OPTIONS.items()}
+        self.economy_preset = self.game_choice_vars['economy_preset']
+        self.economy_display = tk.StringVar(value=ECONOMY_PRESETS[DEFAULT_ECONOMY_PRESET].label)
         self.nup, self.mods = tk.StringVar(), tk.StringVar()
         self.options = {name: tk.BooleanVar(value=True) for name, _ in OPTIONS}
         self.options['randomize_chests'].set(False)
@@ -1310,13 +1326,27 @@ class Application(PartiesPage):
             rows.pack(fill='x')
             rows.columnconfigure(0, weight=1)
             self.setting_group = title
-            for index, name in enumerate(names):
+            row_index = 0
+            for name in names:
                 if name.startswith('game:'):
                     key = name[len('game:'):]
-                    text = GAME_OPTION_COPY[key]
-                    self.switch_row(rows, index, text, self.options[key], tip=text + '\n' + OPTION_TIPS[key])
+                    if key == 'economy_preset':
+                        self.option_row(rows, row_index, ECONOMY_OPTION, variable=self.economy_preset,
+                                        display=self.economy_display, tip=economy_preset_tooltip())
+                        row_index += 1
+                        self.rupee_custom_panel = RupeeCustomPanel(rows, ['Rupee (1)', 'Rupees (5)', 'Rupees (20)', 'Rupees (50)'])
+                        self.rupee_custom_panel.grid(row=row_index * 2, column=0, columnspan=2, sticky='ew', pady=2)
+                        if self.nup.get():
+                            self.rupee_custom_panel.load_rupee_icons(self.nup.get())
+                        self.nup.trace_add('write', lambda *args: self.rupee_custom_panel.load_rupee_icons(self.nup.get()))
+                        self.economy_preset.trace_add('write', lambda *args: self.update_rupee_custom_panel())
+                        self.update_rupee_custom_panel()
+                    else:
+                        text = GAME_OPTION_COPY[key]
+                        self.switch_row(rows, row_index, text, self.options[key], tip=text + '\n' + OPTION_TIPS[key])
                 else:
-                    self.option_row(rows, index, visible[name])
+                    self.option_row(rows, row_index, visible[name])
+                row_index += 1
         ttk.Frame(nav, style='Page.TFrame', height=1).pack(fill='x', pady=6)
         title = 'Quality of life'
         tab(title)
@@ -1345,7 +1375,9 @@ class Application(PartiesPage):
         self.setting_query.trace_add('write', lambda *args: self.show_setting_group())
         self.root.bind_all('<Key-slash>', self.focus_setting_search, add='+')
         for name in {o for opts in rando_options.CATEGORY_OPTIONS.values() for o, _, _ in opts}:
-            self.full_vars[name].trace_add('write', lambda *args: self.sync_categories())
+            var = self.full_vars.get(name) or self.options.get(name) or self.game_choice_vars.get(name)
+            if var:
+                var.trace_add('write', lambda *args: self.sync_categories())
         self.keep_big_poes_apart()
         self.show_setting_group(groups[0][0])
         self.apply_full(rando_options.preset('ap_defaults'), enable=True)
@@ -1363,6 +1395,13 @@ class Application(PartiesPage):
         self.show_setting_group(target)
         self.setting_nav[target][0].focus_set()
         return 'break'
+
+    def update_rupee_custom_panel(self):
+        if not hasattr(self, 'rupee_custom_panel'):
+            return
+        economy_row = getattr(self, 'setting_rows', {}).get('economy_preset', {})
+        visible = self.economy_preset.get() == 'custom' and 'removed' not in economy_row
+        self.rupee_custom_panel.set_visible(visible)
 
     def show_setting_group(self, title=None):
         """One group at a time; while searching, the matching settings of every group."""
@@ -1408,6 +1447,7 @@ class Application(PartiesPage):
             else:
                 changed = self.changed_count.get(group, 0)
                 count.configure(text=f'{changed} changed' if changed else '', style=prefix + 'Badge.TLabel')
+        self.update_rupee_custom_panel()
 
     def choose_preset(self, key):
         self.base_preset = key
@@ -2029,6 +2069,7 @@ class Application(PartiesPage):
             found = pc_port.resolve_stale_nup_path(nup, new_mods, longshot_root=info['root'])
             if found is not None:
                 self.nup.set(str(found))
+                if hasattr(self, 'rupee_custom_panel'): self.rupee_custom_panel.load_rupee_icons(self.nup.get())
         save = self.save_path.get().strip()
         if save and not Path(save).exists():
             found = pc_port.resolve_stale_port_subpath(save, source, new_mods)
@@ -2169,9 +2210,10 @@ class Application(PartiesPage):
 
 
     # ------------------------------------------------------- complete mode
-    def option_row(self, parent, index, option):
+    def option_row(self, parent, index, option, variable=None, display=None, tip=None):
         label, help_text = OPTION_COPY.get(option.name, (option.label, option.help))
-        tip = option_tip(option, label, help_text)
+        tip = tip if tip is not None else option_tip(option, label, help_text)
+        external_variable = variable is not None
         row = index * 2
         def describe():
             self.update_presets()
@@ -2224,8 +2266,10 @@ class Application(PartiesPage):
                     return 'Identified chests' if value == 'strict' else 'Access by zone'
                 return text
             labels = [choice_label(value, text) for value, text, reason in option.values]
-            variable = tk.StringVar(value=option.default)
-            display = tk.StringVar(value=labels[[v for v, label, reason in option.values].index(option.default)])
+            if variable is None:
+                variable = tk.StringVar(value=option.default)
+            if display is None:
+                display = tk.StringVar(value=labels[[v for v, label, reason in option.values].index(option.default)])
             variable.display, variable.labels = display, labels
             allowed = [choice_label(value, text) for value, text, reason in option.values if reason is None
                        and not (option.name == 'spiritual_stones' and value == 'door')]
@@ -2237,7 +2281,9 @@ class Application(PartiesPage):
                     variable.set(option.values[labels.index(display.get())][0])
                     describe()
                 widget.bind('<<ComboboxSelected>>', selected)
-        self.full_vars[option.name] = variable
+                widget.unbind_class("TCombobox", "<MouseWheel>")
+            if not external_variable:
+                self.full_vars[option.name] = variable
         if widget:
             if option.kind != 'bool':
                 text_label, icon = self.label_cell(parent, index, label, tip, wraplength=420)
@@ -2342,10 +2388,11 @@ class Application(PartiesPage):
     def apply_full(self, values, enable=None):
         values = rando_options.validate(values)
         for option in rando_options.OPTIONS:
-            variable = self.full_vars[option.name]
-            variable.set(values[option.name])
-            if option.kind == 'choice':
-                variable.display.set(variable.labels[[v for v, _, _ in option.values].index(values[option.name])])
+            if option.name in self.full_vars:
+                variable = self.full_vars[option.name]
+                variable.set(values[option.name])
+                if option.kind == 'choice':
+                    variable.display.set(variable.labels[[v for v, _, _ in option.values].index(values[option.name])])
         if enable is not None:
             self.full_enabled.set(enable)
             self.full_toggled()
@@ -2458,14 +2505,37 @@ class Application(PartiesPage):
         if full is not None:
             options['randomize_chests'] = False
             categories = dict.fromkeys(categories, False)  # carried by the complete-mode options
+        # Rupee Mania belongs to the complete mode (its controls are on those pages).
+        economy = self.economy_preset.get() if full is not None else DEFAULT_ECONOMY_PRESET
         return Settings(seed=self.seed.get(), pool=[n for n, v in self.pool.items() if v.get()],
                         excluded_checks=[n for n, v in self.excluded.items() if v.get()],
-                        categories=categories, full=full, **options).validate()
+                        categories=categories, full=full, economy_preset=economy,
+                        custom_rupee_replacements=(
+                            self.rupee_custom_panel.get_settings()
+                            if economy == 'custom' and hasattr(self, 'rupee_custom_panel') else {}),
+                        **options).validate()
 
     def apply_settings(self, settings):
+        if hasattr(self, 'rupee_custom_panel'):
+            self.rupee_custom_panel.apply_settings(settings.custom_rupee_replacements)
         self.seed.set(settings.seed)
+        self.economy_preset.set(settings.economy_preset)
+        if settings.economy_preset == 'custom':
+            self.economy_display.set('Custom')
+        else:
+            self.economy_display.set(ECONOMY_PRESETS[settings.economy_preset].label)
         for name, variable in self.options.items():
             variable.set(getattr(settings, name))
+        for name, variable in self.game_choice_vars.items():
+            if hasattr(settings, name):
+                variable.set(getattr(settings, name))
+        for name, variable in self.game_choice_displays.items():
+            if hasattr(settings, name):
+                val = getattr(settings, name)
+                label = next((l for v, l, _ in GAME_CHOICE_OPTIONS[name].values if v == val), val)
+                if name == 'economy_preset' and val == 'custom':
+                    label = 'Custom'
+                variable.set(label)
         # The old complete-mode alias and the general setting share one control.
         self.options['skip_chest_cutscenes'].set(
             settings.skip_chest_cutscenes or bool((settings.full or {}).get('fast_chests')))

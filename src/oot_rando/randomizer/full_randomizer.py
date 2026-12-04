@@ -784,11 +784,15 @@ def prepare(data, options, groups, enemies, seed_key, open_forest=True, progress
         is_key=is_key, is_mapcompass=is_mapcompass)
 
 
-def plan(data, options, groups, enemies, seed_key, open_forest=True, progress=None, forced=None, extra=None):
+def plan(data, options, groups, enemies, seed_key, open_forest=True, progress=None, forced=None, extra=None,
+         substitute=None):
     """Return the complete placement plan. Raises if no beatable seed is found.
 
     With ``forced`` (group id → item), no fill is done: the given placements are
     swept from scratch and the sphere of every chest is returned (``replay``).
+
+    ``substitute(item, accept=...)`` may exchange a filler item once placed (Rupee
+    Mania); the beatability check below sees the result.
     """
     c = prepare(data, options, groups, enemies, seed_key, open_forest, progress, forced, extra)
     options, logic, matches, shuffled, pool = c.options, c.logic, c.matches, c.shuffled, c.pool
@@ -889,6 +893,13 @@ def plan(data, options, groups, enemies, seed_key, open_forest=True, progress=No
         if len(free) != len(filler):
             raise FillError('Item and chest counts do not match.')
         placed.update(zip(free, filler))
+        if substitute is not None:
+            # After the fill: the random draws, so other seeds, are unaffected. The
+            # junk reserved for checks that never play stays.
+            for gid in sorted(g for g in placed if g not in c.castle_junk):
+                target = substitute(placed[gid], accept=lambda item: allowed(item, gid))
+                if target is not None:
+                    placed[gid] = target
         # --- independent verification -----------------------------------------
         child_missing = child_door_missing(c, placed)
         if child_missing:

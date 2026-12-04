@@ -366,7 +366,7 @@ def enemy_mechanics(root):
     return result
 
 
-def scan_maps(nup, dictionaries, members, progress=None):
+def scan_maps(nup, dictionaries, members, progress=None, raw_cache: dict[str, bytes] | None = None):
     """Return decoded maps, chest groups and enemy instances (read-only)."""
     from oot_rando.formats.inspect_resources import Byml, decompress  # zstd: not needed by the logic
     report = progress or (lambda message: None)
@@ -388,7 +388,12 @@ def scan_maps(nup, dictionaries, members, progress=None):
         if index % 20 == 0:
             report(f'Reading maps: {index + 1}/{len(names)}')
         compressed = nup.read(members[path])
-        raw = decompress(compressed, dictionaries)
+        if raw_cache is not None and path in raw_cache:
+            raw = raw_cache[path]
+        else:
+            raw = decompress(compressed, dictionaries)
+            if raw_cache is not None:
+                raw_cache[path] = raw
         root = Byml(raw).root
         maps[path] = {'raw': raw, 'root': root, 'compressed': compressed}
         folder = path.split('/')[1]
