@@ -390,6 +390,18 @@ OPTIONS = [
            'The Poe collector gives his 2nd reward after this many Big Poes (vanilla: 10). To be confirmed in game.',
            kind='int', minimum=2, maximum=10, supported_ints=tuple(range(2, 11)) + ('random',),
            experimental=tuple(range(2, 10)) + ('random',), random=True),
+    Option('fill_hardness', 'Items', 'Placement difficulty',
+           (('easy', 'Easy (standard placement)', OK),
+            ('medium', 'Medium (major items deeper)', OK),
+            ('hard', 'Hard (major items much deeper)', OK)), 'easy',
+           'How the progression items are placed. The logic is the same, so every seed stays beatable. '
+           'Medium and hard place the major items first (those many locations depend on, and every '
+           'item the goal needs, such as the Light Arrows) and favour locations that need many other '
+           'items: they come later and the early locations hold more filler. Medium keeps the major '
+           'items out of the locations that need nothing, hard out of those that need two items or '
+           'fewer, whenever the logic allows it. Hard is only slightly deeper than medium. '
+           'Not available for Archipelago (its own fill places the items).',
+           experimental=('medium', 'hard')),
     Option('chicken_count', 'Quality of life', 'Cuccos to bring back', None, 7,
            'The cucco lady in Kakariko gives her reward after this many cuccos. Not validated in game.',
            kind='int', minimum=0, maximum=7, supported_ints=tuple(range(1, 8)), experimental=tuple(range(1, 7))),
@@ -404,7 +416,8 @@ OUT_OF_SCOPE = ('Entrance shuffle, Master Quest, multiworld and gossip stone hin
 # without the option mean it, and seeds made before the option keep their identity.
 UNRECORDED = {'spiritual_stones': 'all', 'door_of_time_requirement': 'song', 'blue_fire_arrows': False,
               'fake_item_traps': 'none', 'big_poe_first_count': 5,
-              'ganon_trials': 'set', 'medallion_locked_trials': False}
+              'ganon_trials': 'set', 'medallion_locked_trials': False,
+              'fill_hardness': 'easy'}
 
 
 def recorded(values):
