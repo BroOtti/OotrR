@@ -45,7 +45,10 @@ class QolOptionsTests(unittest.TestCase):
         settings = self.app.get_settings()
         self.assertEqual(settings.economy_preset, 'vanilla')
 
-        self.app.apply_settings(Settings('reloaded', economy_preset='better_rupees'))
+        full = rando_options.preset('ap_defaults')
+        self.app.apply_full = Mock()
+        self.app.apply_settings(Settings('reloaded', randomize_chests=False, full=full,
+                                         economy_preset='better_rupees'))
         self.assertEqual(self.app.game_choice_vars['economy_preset'].get(), 'better_rupees')
         self.assertEqual(
             self.app.game_choice_displays['economy_preset'].get(),
@@ -54,11 +57,19 @@ class QolOptionsTests(unittest.TestCase):
 
     def test_custom_settings_are_loaded_and_only_emitted_in_custom_mode(self):
         values = {'Rupee (1)': ['Bombs (5)']}
+        full = rando_options.preset('ap_defaults')
+        self.app.apply_full = Mock()
         self.app.rupee_custom_panel = Mock()
         self.app.rupee_custom_panel.get_settings.return_value = values
         self.app.apply_settings(Settings('custom', randomize_chests=False, economy_preset='custom',
-                                         custom_rupee_replacements=values))
+                                         full=full, custom_rupee_replacements=values))
         self.app.rupee_custom_panel.apply_settings.assert_called_once_with(values)
+        # Without the complete mode, Rupee Mania is left out.
+        self.app.full_enabled.set(False)
+        self.app.options['open_forest'].set(True)
+        self.assertEqual(self.app.get_settings().economy_preset, 'vanilla')
+        self.app.full_enabled.set(True)
+        self.app.full_values = Mock(return_value=full)
         self.assertEqual(self.app.get_settings().custom_rupee_replacements, values)
         for preset in ('vanilla', 'gold_rush'):
             with self.subTest(preset=preset):

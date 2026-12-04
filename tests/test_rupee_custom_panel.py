@@ -1,10 +1,11 @@
-﻿import unittest
+import unittest
 from unittest.mock import MagicMock, patch
 import tkinter as tk
 from PIL import Image
 import _src_path  # noqa: F401
 from oot_rando.game.remake_world import actor_item, item_actor
 from oot_rando.gui.rupee_custom_panel import RUPEE_REPLACEMENT_ITEMS, RupeeCustomPanel
+from oot_rando.logic import rando_options
 from oot_rando.randomizer.randomizer_core import Settings
 
 
@@ -42,6 +43,8 @@ class TestRupeeCustomPanel(unittest.TestCase):
     def test_apply_settings_roundtrip_and_missing_field(self):
         values = {'Rupee (1)': ['Rupees (5)', 'Arrows (30)']}
         settings = Settings.from_dict({'seed': 'test', 'economy_preset': 'custom',
+                                       'full': rando_options.preset('ap_defaults'),
+                                       'randomize_chests': False,
                                        'custom_rupee_replacements': values})
         self.panel.apply_settings(settings.custom_rupee_replacements)
         self.assertEqual(self.panel.get_settings(), values)

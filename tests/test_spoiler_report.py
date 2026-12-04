@@ -5,7 +5,6 @@ import tempfile
 import unittest
 
 from oot_rando.randomizer import spoiler_report
-from oot_rando.patching.item_replacements import prepare_shop_rewards, update_spoiler
 
 
 class SpoilerReportTests(unittest.TestCase):
@@ -55,10 +54,8 @@ class SpoilerReportTests(unittest.TestCase):
     def test_preserved_rupee_is_not_an_invalid_playthrough_sphere(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            spoiler = {'seed_id': 'a' * 64, 'placements': [], 'playthrough': []}
-            update_spoiler(spoiler, None, {}, [], {
-                'configured': {'Rupee (1)': 'Rupees (200)'},
-                'greg_exception': ('Banc/KokiriForest/Map.bcett.byml.zs', '123')})
+            spoiler = {'seed_id': 'a' * 64, 'placements': [], 'playthrough': [],
+                       'greg_exception': [['Banc/KokiriForest/Map.bcett.byml.zs'], '123']}
             (path / 'spoiler.json').write_text(json.dumps(spoiler), encoding='utf-8')
             report = spoiler_report.load_report(path)
             self.assertEqual(report['playthrough'], [])
@@ -74,48 +71,6 @@ class SpoilerReportTests(unittest.TestCase):
             (path / 'spoiler.json').write_text(json.dumps(spoiler), encoding='utf-8')
             row = spoiler_report.load_report(path)['rows'][0]
             self.assertEqual((row['kind'], row['item']), ('Pot', 'Bombs (5)'))
-
-    def test_custom_shop_event_and_world_rewards_reach_text_output(self):
-        event_path = 'Event/EventFlow/Scrub.bfevfl.zs'
-        rules = {'Rupee (1)': ['Bombs (5)', 'Arrows (30)']}
-        full = {
-            'placements': [
-                {'id': 'shop#1', 'item': 'Rupee (1)', 'folder': 'Market',
-                 'form': 'shop', 'after': 'Shop_Rando_TBox_Rupee_Green'},
-                {'id': 'scrub#1', 'item': 'Rupee (1)', 'folder': 'Market',
-                 'after': 'TBox_Rupee_Green'},
-            ],
-            'matches': {'scrub#1': {'variants': [
-                {'resource': event_path, 'event': 'Event0', 'param': 'ItemName'}]}},
-            'spoiler': [
-                {'id': 'shop#1', 'item': 'Rupee (1)', 'ap_item': 'Rupee (1)',
-                 'actor': 'Shop_Rando_TBox_Rupee_Green', 'source': 'shop', 'location': 'Shop'},
-                {'id': 'scrub#1', 'item': 'Rupee (1)', 'ap_item': 'Rupee (1)',
-                 'actor': 'TBox_Rupee_Green', 'source': 'scrub', 'location': 'Scrub'},
-            ],
-        }
-        prepare_shop_rewards(full, 'custom', rules)
-        world = {'placements': [{'id': 'KokiriForest#pot', 'hash': '1', 'category': 'pots',
-                                 'after': 'Obj_Rupee_Green', 'resources': []}]}
-        spoiler = {'placements': [dict(row) for row in full['spoiler']] + [
-            dict(world['placements'][0])],
-            'playthrough': [{'sphere': 0, 'items': ['Scrub : Rupee (1)']}]}
-        stats = {'configured': rules,
-                 'assignments': [(('event', event_path, 'Event0', 'ItemName'), 'Arrows (30)')]}
-        update_spoiler(spoiler, full, world, [], stats)
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory)
-            (path / 'spoiler.json').write_text(json.dumps(spoiler), encoding='utf-8')
-            report = spoiler_report.load_report(path)
-            rows = {row['id']: row for row in report['rows']}
-            self.assertEqual((rows['shop#1']['kind'], rows['shop#1']['item']), ('Shop', 'Bombs (5)'))
-            self.assertEqual((rows['scrub#1']['kind'], rows['scrub#1']['item']),
-                             ('Business scrub', 'Arrows (30)'))
-            self.assertEqual((rows['KokiriForest#pot']['kind'], rows['KokiriForest#pot']['item']),
-                             ('Pot', 'Bombs (5)'))
-            self.assertEqual(report['playthrough'][0]['items'], [('Scrub', 'Arrows (30)')])
-            self.assertIn('Scrub: Arrows (30)', spoiler_report.render_text(report))
-
 
 if __name__ == '__main__':
     unittest.main()

@@ -4,7 +4,7 @@ import json
 from pathlib import Path, PurePosixPath
 
 from oot_rando.patching.randomize_kokiri import BUILD, RESTBL, TITLE
-from oot_rando.randomizer.randomizer_core import LEGACY_ECONOMY_PRESETS, Settings, settings_identity
+from oot_rando.randomizer.randomizer_core import Settings, settings_identity
 from oot_rando.versions import is_newer
 from oot_rando.versions import version_key
 
@@ -73,12 +73,6 @@ def read_artifact(directory):
         # identity while validating their settings.
         # Earlier full settings predate newer option defaults; inserting those
         # defaults must not change an existing artifact's identity.
-        identity = hashlib.sha256(json.dumps({'generator': version[0], 'adapter': version[1],
-                                              'settings': manifest['settings']}, ensure_ascii=False,
-                                             sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-    elif (manifest['settings'].get('economy_preset') in LEGACY_ECONOMY_PRESETS
-          or version[0] in ('0.12.24', '0.12.25')
-          and 'custom_rupee_replacements' in manifest['settings']):
         identity = hashlib.sha256(json.dumps({'generator': version[0], 'adapter': version[1],
                                               'settings': manifest['settings']}, ensure_ascii=False,
                                              sort_keys=True, separators=(',', ':')).encode()).hexdigest()

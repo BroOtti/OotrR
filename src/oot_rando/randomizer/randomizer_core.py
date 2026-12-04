@@ -125,7 +125,6 @@ OPTIONAL_SKIPS = SKIP_OPTIONS + ('skulltulas_always_present',)
 LEGACY_SKIPS = {'skip_intro': 'skip_locked_cutscenes'}
 # Removed without replacement: NPC dialogue skips crashed in game (turbo A instead).
 DROPPED_SKIPS = ('skip_saria_dialogue', 'skip_npc_dialogues')
-LEGACY_ECONOMY_PRESETS = {'better_ammo': 'more_ammo'}
 
 
 @dataclass
@@ -156,16 +155,10 @@ class Settings:
         # filled in, lists in canonical order): validate() and to_dict() only read them.
         if isinstance(self.full, dict):
             self.full = rando_options.validate(self.full)
-        if not isinstance(self.custom_rupee_replacements, dict):
-            raise ValueError('Custom rupee replacements must be a dictionary.')
-        normalized = {}
-        for key, values in self.custom_rupee_replacements.items():
-            if isinstance(values, str):
-                values = [values]
-            if not isinstance(values, list) or any(not isinstance(item, str) or not item for item in values):
-                raise ValueError('Custom rupee replacements must contain lists of non-empty item names.')
-            normalized[key] = ['Deku Stick (1)' if item == 'Deku Sticks (1)' else item for item in values]
-        self.custom_rupee_replacements = normalized
+        if isinstance(self.custom_rupee_replacements, dict):
+            self.custom_rupee_replacements = {
+                key: [values] if isinstance(values, str) else values
+                for key, values in self.custom_rupee_replacements.items()}
 
     def validate(self):
         """Raise ValueError unless the settings are consistent; returns ``self`` unchanged."""
@@ -174,8 +167,6 @@ class Settings:
         for name in ('randomize_chests', 'avoid_vanilla', 'open_forest') + OPTIONAL_SKIPS:
             if type(getattr(self, name)) is not bool:
                 raise ValueError(f'{name} must be a boolean.')
-        from oot_rando.patching.item_replacements import economy_replacements
-        economy_replacements(self.economy_preset)
         for name, allowed in [('pool', set(POOL)), ('excluded_checks', {str(h) for h in CHESTS})]:
             values = getattr(self, name)
             if not isinstance(values, list) or any(not isinstance(v, str) for v in values):
@@ -210,39 +201,34 @@ class Settings:
             for ident, original in CHESTS.items():
                 if str(ident) not in self.excluded_checks and not [v for v in self.pool if not self.avoid_vanilla or v != original]:
                     raise ValueError('The pool cannot fill every active chest.')
-        from oot_rando.game.remake_world import ACTOR_ITEMS, item_actor
-        from oot_rando.patching.item_replacements import CUSTOM_RUPEE_SOURCES
-        if not isinstance(self.custom_rupee_replacements, dict):
-            raise ValueError('Custom rupee replacements must be a dictionary.')
-        for source, targets in self.custom_rupee_replacements.items():
-            if len(set(targets)) != len(targets):
-                raise ValueError(f'Duplicate items found in custom rupee replacement for {source!r}.')
-            if source not in CUSTOM_RUPEE_SOURCES:
-                raise ValueError(f'Unknown custom rupee source: {source!r}.')
-            if not isinstance(targets, list) or any(not isinstance(item, str) or not item for item in targets):
-                raise ValueError(f'Unknown or invalid custom rupee replacement for {source!r}: {targets!r}.')
-            for item in targets:
-                if item.startswith('Remake: ') and item not in ACTOR_ITEMS.values():
-                    raise ValueError(f'Unknown custom rupee replacement: {item!r}.')
-                try:
-                    if item.startswith(('Small Key Ring (', 'Small Key (', 'Boss Key (', 'Map (', 'Compass (')):
-                        from oot_rando.catalog.keys import item_folder
-                        if not item.endswith(')'):
-                            raise ValueError('Malformed dungeon item.')
-                        item_folder(item)
-                    if item.startswith('Soul ('):
-                        from oot_rando.catalog.souls import BY_ID, REGION_LABELS
-                        key = item[6:-1] if item.endswith(')') else ''
-                        if key not in BY_ID and not (key.startswith('Region:') and key[7:] in REGION_LABELS):
-                            raise ValueError('Unknown soul.')
-                    item_actor(item, '')
-                except (KeyError, ValueError) as error:
-                    raise ValueError(f'Unknown custom rupee replacement: {item!r}.') from error
+        self._validate_economy()
         if not (self.full is not None or any(self.categories.values()) or self.open_forest
                 or any(getattr(self, name) for name in OPTIONAL_SKIPS)
                 or (self.randomize_chests and len(self.excluded_checks) < len(CHESTS))):
             raise ValueError('Enable at least one option or chest to randomize to generate a mod.')
         return self
+
+    def _validate_economy(self):
+        from oot_rando.patching import item_replacements as economy
+        if not isinstance(self.custom_rupee_replacements, dict):
+            raise ValueError('Custom rupee replacements must be a dictionary.')
+        for source, targets in self.custom_rupee_replacements.items():
+            if source not in economy.CUSTOM_RUPEE_SOURCES:
+                raise ValueError(f'Unknown custom rupee source: {source!r}.')
+            if (not isinstance(targets, list)
+                    or any(item not in economy.CUSTOM_RUPEE_TARGETS for item in targets)):
+                raise ValueError(f'Unknown or invalid custom rupee replacement for {source!r}: {targets!r}.')
+            if len(set(targets)) != len(targets):
+                raise ValueError(f'Duplicate items found in custom rupee replacement for {source!r}.')
+        if not isinstance(self.economy_preset, str):
+            raise ValueError('Unknown Economy preset.')
+        rules = economy.economy_replacements(self.economy_preset, self.custom_rupee_replacements)
+        if self.economy_preset == economy.DEFAULT_ECONOMY_PRESET:
+            return
+        if self.full is None or self.archipelago is not None:
+            raise ValueError('Rupee Mania needs the complete randomizer, without Archipelago.')
+        if not economy.keeps_rupee_income(rules):
+            raise ValueError('Keep a source of rupees: green, blue and red rupees cannot all be replaced.')
 
     def validate_supported(self):
         self.validate()
@@ -290,8 +276,6 @@ class Settings:
         if not isinstance(value, dict):
             raise ValueError('Unknown settings or invalid format.')
         value = dict(value)
-        if value.get('economy_preset') in LEGACY_ECONOMY_PRESETS:
-            value['economy_preset'] = LEGACY_ECONOMY_PRESETS[value['economy_preset']]
         for dropped in DROPPED_SKIPS:
             value.pop(dropped, None)
         for legacy, current in LEGACY_SKIPS.items():
@@ -492,9 +476,8 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
     from oot_rando.path_safety import validate_path_headroom
     settings.validate_supported()
     from oot_rando.patching import item_replacements
-    raw_cache: dict[str, bytes] | None = (
-        {} if item_replacements.economy_replacements(
-            settings.economy_preset, settings.custom_rupee_replacements) else None)
+    rules = item_replacements.economy_replacements(settings.economy_preset, settings.custom_rupee_replacements)
+    raw_cache: dict[str, bytes] | None = {} if rules else None
     output = Path(output)
     if output.exists():
         raise ValueError("The output folder already exists. Choose a new folder.")
@@ -1035,16 +1018,15 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
             for path, fix in blue_fire_arrows.resource_fixes():
                 extra_raw[path] = fix(extra_raw.get(path) or decompress(read(path), d))
             skips['blue_fire_arrows'] = True
-        replacement_stats = item_replacements.apply_to_generation(
-            nup, members, raw_maps, extra_raw, plain_raw, new_files, d, read, report,
-            economy_preset=settings.economy_preset, custom_rupee_replacements=settings.custom_rupee_replacements,
-            raw_cache=raw_cache, seed=settings.seed)
-        if raw_cache is not None:
+        replacement_stats = None
+        if rules:
+            replacement_stats = item_replacements.apply_to_generation(
+                nup, members, raw_maps, extra_raw, plain_raw, new_files, d, read, report,
+                economy_preset=settings.economy_preset,
+                custom_rupee_replacements=settings.custom_rupee_replacements, raw_cache=raw_cache,
+                seed=settings.seed, owned=full['economy_owned'])
             raw_cache.clear()
-        if replacement_stats is not None:
             skips['item_replacements'] = replacement_stats
-            if replacement_stats.get('greg_exception'):
-                skips['greg_exception'] = replacement_stats['greg_exception']
         from oot_rando.patching import magic_capacity
         skips['magic_capacity'] = magic_capacity.apply(
             extra_raw, new_files, lambda path: decompress(read(path), d))
@@ -1134,8 +1116,8 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                                   + ([dict(p, category='full_' + ('chests' if p['source'] == 'chest' else p['source']))
                                       for p in full['spoiler']] if full else []),
                    'playthrough': full['playthrough'] if full else []}
-        item_replacements.update_spoiler(
-            spoiler, full, world, chests, skips.get('item_replacements'))
+        if replacement_stats and replacement_stats['greg_exception']:
+            spoiler['greg_exception'] = list(replacement_stats['greg_exception'])
 
         def tracking_read(path):
             if path in extra_raw:
@@ -1161,19 +1143,19 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                 if row:
                     actor = placement.get('after', '')
                     row['reward'] = reward_label(actor_item(actor, placement.get('folder', '')), actor)
-        from oot_rando.patching import item_replacements
-        item_replacements.update_tracker(tracking, full, world, chests, skips.get('item_replacements'))
+        if replacement_stats:
+            item_replacements.relabel_tracker(tracking, full, replacement_stats)
         tracking_bytes = json.dumps(tracking, ensure_ascii=False, indent=2).encode('utf-8')
         manifest['tracking'] = {'schema_version': 1, 'sha256': sha256(tracking_bytes),
                                 'new_save_required': True, 'mode': 'save'}
         report('Writing the mod and its manifests atomically…')
-        documents = {'manifest.json': json_document(manifest), 'checks.json': json_document(checks),
-                     'spoiler.json': json_document(spoiler), 'tracking.json': tracking_bytes}
         def write_spoiler_text(staging):
             # Human-readable spoiler next to spoiler.json (not part of the manifest).
             from oot_rando.randomizer.spoiler_report import SPOILER_TEXT, load_report, write_text
             write_text(load_report(staging), staging / SPOILER_TEXT)
-        publish_mod(output, files, documents, write_spoiler_text)
+        publish_mod(output, files, {'manifest.json': json_document(manifest), 'checks.json': json_document(checks),
+                                    'spoiler.json': json_document(spoiler), 'tracking.json': tracking_bytes},
+                    write_spoiler_text)
         report('Generation done.')
         return manifest
     finally:
@@ -1205,11 +1187,14 @@ def _build_full(nup, dictionaries_, members, settings, raw_maps, sources, read, 
                                'remote': patch['remote'], 'spheres': bridge.patch_spheres(patch)}
     else:
         report('Glitchless placement and independent check…')
+        from oot_rando.patching import item_replacements
+        rules = item_replacements.economy_replacements(settings.economy_preset, settings.custom_rupee_replacements)
+        cycle = item_replacements.ReplacementCycle(rules) if rules else None
         plan = full_randomizer.plan(data, settings.full, groups, enemies, settings_identity(settings),
-                                    settings.open_forest, report, extra=extra)
-    from oot_rando.patching import item_replacements
-    item_replacements.prepare_shop_rewards(
-        plan, settings.economy_preset, settings.custom_rupee_replacements)
+                                    settings.open_forest, report, extra=extra,
+                                    substitute=cycle.next_target if cycle else None)
+        if rules:
+            plan['economy_owned'] = item_replacements.owned_sources(plan, maps)
     from oot_rando.game import map_places
     plan['skulltula_spots'] = map_places.skulltula_spots(extra, data, skip=set(plan['matches']))
     plan['event_places'] = map_places.event_places(plan['matches'], maps)     # NPC gifts: where the NPC stands

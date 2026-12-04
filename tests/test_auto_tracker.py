@@ -4,21 +4,19 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from oot_rando.tracker.auto_tracker import TrackerSession
-from oot_rando.tracker.game_overlay import overlay_model
-from oot_rando.patching.item_replacements import update_tracker
 from oot_rando.randomizer.randomizer_core import Settings, settings_identity, GENERATOR_VERSION, ADAPTER_VERSION
 from oot_rando.patching.randomize_kokiri import TITLE, BUILD
 
 
 class AutoTrackerTests(unittest.TestCase):
-    def make_session(self, base, settings=None):
+    def make_session(self, base):
         root = base / 'seed'
         (root / 'romfs').mkdir(parents=True)
         (root / 'romfs' / 'resource').write_bytes(b'unchanged')
-        settings = settings or Settings('auto-test')
+        settings = Settings('auto-test')
         ident = settings_identity(settings)
         checks = [{'id': 'chest', 'name': 'Chest', 'region': 'Kokiri'},
                   {'id': 'future', 'name': 'Other chest', 'region': 'Kokiri'}]
@@ -64,33 +62,6 @@ class AutoTrackerTests(unittest.TestCase):
                 status = session.refresh()
             self.assertFalse(session.completed)
             self.assertIn('not linked', status['status'])
-
-    def test_custom_reward_tracks_live_collection_without_changing_seed_link(self):
-        settings = Settings('custom', economy_preset='custom',
-                            custom_rupee_replacements={'Rupee (1)': ['Bombs (5)']})
-        with tempfile.TemporaryDirectory() as directory:
-            session = self.make_session(Path(directory), settings)
-            session.metadata['checks']['chest'].update(item='Rupee (1)', reward='Green Rupee')
-            world = {'placements': [{'id': 'chest', 'hash': '10', 'after': 'Obj_Rupee_Green'}]}
-            update_tracker(session.metadata, None, world, [], {
-                'configured': settings.custom_rupee_replacements})
-            saved = self.snapshot(flags=())
-            session.live = Mock()
-            session.live.snapshot.return_value = self.snapshot(flags=(10,), fingerprint='live')
-            with patch('oot_rando.tracker.auto_tracker.load_snapshot', return_value=saved):
-                session.refresh()
-            self.assertEqual(session.link, 'linked')
-            self.assertEqual(session.check_state('chest')['reward'], 'Bombs (5)')
-            inventory, readable, tracked = session.inventory()
-            model = overlay_model(inventory, readable, tracked, session.checks,
-                                  {c['id']: session.check_state(c['id']) for c in session.checks})
-            self.assertEqual((model['done'], model['total']), (1, 2))
-            self.assertNotIn('Bombs (5)', tracked)
-            with patch('oot_rando.tracker.auto_tracker.load_snapshot',
-                       return_value=self.snapshot(marker=False, fingerprint='other')):
-                session.refresh()
-            self.assertEqual(session.link, 'other')
-            self.assertFalse(session.completed)
 
     def test_transient_error_keeps_last_good_state_and_recovers_even_without_new_save(self):
         with tempfile.TemporaryDirectory() as directory:

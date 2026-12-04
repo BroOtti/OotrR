@@ -15,7 +15,6 @@ This module sets the matching booleans of an existing save, in place:
 """
 from datetime import datetime
 import hashlib
-import json
 import os
 from pathlib import Path
 import shutil
@@ -258,7 +257,8 @@ def migration_markers(manifest, previous=None):
     def add(name):
         if name not in markers:
             markers.append(name)
-    if isinstance(previous, dict) and previous.get('settings') == manifest.get('settings'):
+    same = isinstance(previous, dict) and previous.get('settings') == manifest.get('settings')
+    if same:
         add(seed_marker_name(previous))
     if not manifest.get('save_seed_id') and isinstance(manifest.get('settings'), dict):
         from oot_rando.randomizer.randomizer_core import SEED_MARKER_PREFIX, Settings, settings_identity
@@ -268,26 +268,8 @@ def migration_markers(manifest, previous=None):
         except (KeyError, TypeError, ValueError):
             settings = None
         if settings is not None:
-            if isinstance(previous, dict):
-                try:
-                    same = Settings.from_dict(previous['settings']).to_dict() == settings.to_dict()
-                except (KeyError, TypeError, ValueError):
-                    same = False
-                if same:
-                    add(seed_marker_name(previous))
             for generator, adapter in ACCEPTED_GENERATORS:
                 add(SEED_MARKER_PREFIX + settings_identity(settings, generator, adapter))
-                if generator in ('0.12.24', '0.12.25'):
-                    legacy = settings.to_dict()
-                    custom = legacy.get('custom_rupee_replacements', {})
-                    legacy_custom = {key: ['Deku Sticks (1)' if item == 'Deku Stick (1)' else item
-                                           for item in values] for key, values in custom.items()}
-                    if legacy_custom != custom:
-                        legacy['custom_rupee_replacements'] = legacy_custom
-                        payload = {'generator': generator, 'adapter': adapter, 'settings': legacy}
-                        identity = hashlib.sha256(json.dumps(
-                            payload, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-                        add(SEED_MARKER_PREFIX + identity)
     return markers
 
 

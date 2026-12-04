@@ -2505,12 +2505,14 @@ class Application(PartiesPage):
         if full is not None:
             options['randomize_chests'] = False
             categories = dict.fromkeys(categories, False)  # carried by the complete-mode options
+        # Rupee Mania belongs to the complete mode (its controls are on those pages).
+        economy = self.economy_preset.get() if full is not None else DEFAULT_ECONOMY_PRESET
         return Settings(seed=self.seed.get(), pool=[n for n, v in self.pool.items() if v.get()],
                         excluded_checks=[n for n, v in self.excluded.items() if v.get()],
-                        categories=categories, full=full, economy_preset=self.economy_preset.get(),
+                        categories=categories, full=full, economy_preset=economy,
                         custom_rupee_replacements=(
                             self.rupee_custom_panel.get_settings()
-                            if self.economy_preset.get() == 'custom' and hasattr(self, 'rupee_custom_panel') else {}),
+                            if economy == 'custom' and hasattr(self, 'rupee_custom_panel') else {}),
                         **options).validate()
 
     def apply_settings(self, settings):

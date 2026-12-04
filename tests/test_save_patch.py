@@ -1,8 +1,6 @@
 """Save migration: start values applied in place to a synthetic progress.sav."""
 import _src_path  # noqa: F401  (src on sys.path)
 from datetime import datetime
-import hashlib
-import json
 import struct
 import tempfile
 import unittest
@@ -44,19 +42,6 @@ def our_save(**overrides):
 
 
 class PlanTests(unittest.TestCase):
-    def test_migration_recognizes_legacy_custom_stick_name(self):
-        from oot_rando.randomizer.randomizer_core import Settings, ADAPTER_VERSION
-        current = Settings('legacy', economy_preset='custom',
-                           custom_rupee_replacements={'Rupee (1)': ['Deku Stick (1)']}).to_dict()
-        old = dict(current, custom_rupee_replacements={'Rupee (1)': ['Deku Sticks (1)']})
-        identity = hashlib.sha256(json.dumps(
-            {'generator': '0.12.25', 'adapter': ADAPTER_VERSION, 'settings': old},
-            ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-        manifest = {'seed_id': 'b' * 64, 'settings': current}
-        previous = {'seed_id': identity, 'settings': old}
-        self.assertIn('RandoSeed.' + identity, migration_markers(manifest, previous))
-        self.assertIn('RandoSeed.' + identity, migration_markers(manifest))
-
     def test_only_targeted_keys_change(self):
         data = our_save()
         patched, changes, missing = plan_patch(data, MANIFEST['start_values'], [MARKER])

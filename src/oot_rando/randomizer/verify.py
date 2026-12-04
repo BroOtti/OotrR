@@ -147,6 +147,33 @@ def output_invariants(nup, members, seed_dir, d):
     return {'grown_resources': grown, 'new_resources': new, 'new_flag_references': flags}
 
 
+def _economy_edits(manifest):
+    """The vanilla rewards Rupee Mania replaced, each allowed by the seed's own rules.
+
+    Returns ``(maps, events)``: path -> recorded rows."""
+    from oot_rando.patching import item_replacements as economy
+    settings = manifest.get('settings') or {}
+    rules = economy.economy_replacements(settings.get('economy_preset', economy.DEFAULT_ECONOMY_PRESET),
+                                         settings.get('custom_rupee_replacements'))
+    recorded = (manifest.get('skips', {}).get('item_replacements') or {}).get('edits') or {}
+    maps, events = recorded.get('maps', {}), recorded.get('events', {})
+    for table, before, after in ((maps, 2, 3), (events, 2, 3)):
+        for path, rows in table.items():
+            folder = path.split('/')[1] if table is maps else ''
+            if path not in manifest['files'] or any(
+                    not economy.is_replacement(row[before], row[after], folder, rules) for row in rows):
+                raise ValueError('Rupee replacement outside the rules: ' + path)
+    return maps, events
+
+
+def _undo_replaced_events(after, rows, path):
+    """Rupee Mania: put the game's values back, then compare everything as usual."""
+    for name, param, original_value, value in rows:
+        if after[name][param] != value:
+            raise ValueError('Rupee replacement missing: ' + path)
+        after[name][param] = original_value
+
+
 def verify(nup_path, seed_dir):
     seed_dir = Path(seed_dir)
     manifest, checks = read_artifact(seed_dir)
@@ -163,6 +190,7 @@ def verify(nup_path, seed_dir):
     members = effective_members(nup)
     out = lambda path: decompress((seed_dir / 'romfs' / path).read_bytes(), d)
     invariants = output_invariants(nup, members, seed_dir, d)
+    replaced_maps, replaced_events = _economy_edits(manifest)
     full = [p for p in spoiler['placements'] if str(p.get('category', '')).startswith('full_')]
     # Reconstruct both alternate-talk rewards from the spoiler, rather than
     # accepting the generator's fallback configuration as independent evidence.
@@ -733,6 +761,7 @@ def verify(nup_path, seed_dir):
                 original = add_entries(original, chest_flows[path])
             before = _event_snapshot(original)
             after = _event_snapshot(out(path))
+            _undo_replaced_events(after, replaced_events.get(path, ()), path)
             for (name, param), actor in event_edits.get(path, {}).items():
                 before[name][param] = actor
                 report['events'] += 1
@@ -812,6 +841,12 @@ def verify(nup_path, seed_dir):
             continue
         before = Byml(decompress(nup.read(members[path]), d)).root
         after = Byml(out(path)).root
+        for position, field, original_value, value, _ in replaced_maps.get(path, ()):
+            actor = after['Actors'][position]
+            target = actor if field == 'Gyaml' else actor['Dynamic']
+            if target[field] != value:
+                raise ValueError('Rupee replacement missing: ' + path)
+            target[field] = original_value
         shop_actors = (manifest.get('skips', {}).get('story_fixes') or {}).get('bombchu_shop_actors') or {}
         if path in shop_actors:
             from oot_rando.formats.byml_writer import patch_strings
