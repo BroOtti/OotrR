@@ -1824,6 +1824,8 @@ def flow_fixes(stones, npc_gifts=None):
     """``(flow, report key, fix)`` of every story fix; the escape checks ask for ``stones``."""
     npc_gifts = npc_gifts or {}
     goron = npc_gifts.get('goron')
+    poes = npc_gifts.get('big_poes')
+    from oot_rando.patching import big_poes
     from oot_rando.patching.minigame_rewards import FIXES as MINIGAME_FIXES
     from oot_rando.patching import gerudo_fortress as gerudo
     from oot_rando.patching import link_goron
@@ -1859,6 +1861,8 @@ def flow_fixes(stones, npc_gifts=None):
         (SAGE_OF_WATER_FLOW, 'king_zora_gift_entry',
          partial(king_zora_gift_entry, shuffled=bool(npc_gifts.get('zora')))),
         (KING_ZORA_FLOW, 'king_zora_gift', king_zora_gift_after_morpha),
+        *(((big_poes.PATH, 'big_poe_reward_once', partial(big_poes.reward_once, flag=poes['flag'])),)
+          if poes else ()),
         (DOOR_FLOW, 'door_song_before_escape', door_song_before_escape),
         (ALL_SAGE_FLOW, 'revelation_forward', revelation_keeps_ganon_quest),
     )
