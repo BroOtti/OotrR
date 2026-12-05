@@ -902,10 +902,19 @@ def verify(nup_path, seed_dir):
             if path in KOKIRI_SHOP_MAPS and shop_presence.get('FlagName') == KOKIRI_SHOP_FLAG                     and shop_actor(a2.get('Gyaml', '')):
                 # Kokiri shop opened from the start: full stock always, short stock hidden.
                 if shop_presence.get('IsNegation'):
-                    shop_presence['FlagName'] = save_marker(manifest)
+                    # Seeds up to 0.8.7 hid it with the seed marker.
+                    shop_presence['FlagName'] = manifest.get('kokiri_shop_flag') or save_marker(manifest)
                 else:
                     del a2['Presence']
                 report['kokiri_shop'] = report.get('kokiri_shop', 0) + 1
+            talon_fix = (manifest.get('skips', {}).get('story_fixes') or {}).get('castle_talon')
+            if talon_fix and path == talon_fix['map'] and index == talon_fix['actor']:
+                # Castle Talon only while asleep (patching/child_castle_skip.py).
+                from oot_rando.patching import child_castle_skip
+                if a2.get('Hash') != child_castle_skip.CASTLE_TALON_HASH or 'Presence' in a2:
+                    raise ValueError('Unexpected castle Talon: ' + path)
+                a2['Presence'] = dict(child_castle_skip.CASTLE_TALON_PRESENCE)
+                report['story_fixes'] = report.get('story_fixes', 0) + 1
             if always_skulltulas and is_nocturnal_skulltula(a2):
                 a2['Dynamic'][NOCTURNAL_FIELD] = False
                 report['skulltulas_always_present'] = report.get('skulltulas_always_present', 0) + 1

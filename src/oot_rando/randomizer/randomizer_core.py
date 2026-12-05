@@ -21,7 +21,7 @@ from oot_rando.patching.qol_patches import (STATIC, STATIC_SOURCE_SHA256, DYNAMI
                          patch_forest, patch_baked_wall, sha256, cutscene_files, patch_dialogues,
                          quick_chest, CHEST_FLOW,
                          quick_small_chest, SMALL_CHEST_FLOW,
-                         KOKIRI_SHOP_MAPS, KOKIRI_SHOP_PACKS, open_kokiri_shop,
+                         KOKIRI_SHOP_MAPS, KOKIRI_SHOP_PACKS, KOKIRI_SHORT_STOCK_HIDDEN, open_kokiri_shop,
                          release_kokiri_shop_goods, BOMB_LIFT_PACKS, free_bomb_lift,
                          DC_BOULDER_MODULE, let_bombs_break_dc_boulder, SCRUB_FLOW, keep_one_scrub_good,
                          ACTION_GUIDE_FLOW, ocarina_guide_on_get,
@@ -564,7 +564,7 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                 current = raw_maps.get(path)
                 if current is None:
                     current = decompress(read(path), d)
-                patched, count = open_kokiri_shop(current, marker_name)
+                patched, count = open_kokiri_shop(current, KOKIRI_SHORT_STOCK_HIDDEN)
                 if count:
                     raw_maps[path], opened = patched, opened + count
             if not opened:
@@ -664,6 +664,11 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                 from oot_rando.patching.quest_guard import challenge_steps
                 castle_steps = challenge_steps(decompress(read(CHALLENGE_TABLE), d))
                 story['child_castle'] = {}
+                # The castle Talon only while asleep: no awake copy beside the ranch one.
+                talon_map = child_castle_skip.CASTLE_TALON_MAP
+                raw_maps[talon_map], talon_index = child_castle_skip.hide_awake_castle_talon(
+                    raw_maps.get(talon_map) or decompress(read(talon_map), d))
+                story['castle_talon'] = {'map': talon_map, 'actor': talon_index}
                 for path in child_castle_skip.GUARDED_FLOWS:
                     extra_raw[path], story['child_castle'][path] = child_castle_skip.guard_flow(
                         path, extra_raw.get(path) or decompress(read(path), d), castle_steps)
@@ -770,8 +775,9 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
         fairy_flags = {**great_fairy_saved_flags(), **dampe_saved_flags()} if settings.full is not None else {}
         # Save Warp request (patching/save_warp.py): never true in a save.
         from oot_rando.patching.save_warp import SAVE_WARP_FLAG
+        shop_flags = {KOKIRI_SHORT_STOCK_HIDDEN: True} if settings.full is not None else {}
         extra_raw[GAMEDATA] = add_saved_flags(gamedata_source, {marker_name: False, SAVE_WARP_FLAG: False,
-                                                                **fairy_flags,
+                                                                **fairy_flags, **shop_flags,
                                                                 **({goal_name: False} if goal_name else {})})
         # Bind a save only when the actual new-game opening completes. A True
         # default would incorrectly bind an old save when its missing flags initialize.
@@ -1067,6 +1073,8 @@ def generate(nup_path, output, settings, progress=None, save_seed_id=None, saves
                     'coverage': world['coverage'], 'skips': skips, 'progression_randomized': full is not None,
                     'complete_randomizer': False,
                     'validation': 'Static checks done; this composed seed is still to be tested in game.'}
+        if settings.full is not None:
+            manifest['kokiri_shop_flag'] = KOKIRI_SHORT_STOCK_HIDDEN   # older seeds: the seed marker
         if save_seed_id:
             manifest['save_seed_id'] = save_seed_id
         if saves_from:

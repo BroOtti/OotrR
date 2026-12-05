@@ -66,6 +66,34 @@ START_VALUES = {
     # offered (Mikus64, Discord, 03/12: no sleeping with child Zelda skipped).
     'HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda': True,
 }
+# The castle Talon (HyruleCastle_Static, at the crates) has no Presence: his wake-up scene
+# makes him run home. With the scene skipped he stayed there, already in his ranch state
+# (cucco-game talk, cuccos around him), beside the ranch Talon (Thonius, Discord, 05/12).
+# He now only exists while asleep (``Talon_AfterWakeUp`` false): in vanilla the scene sets
+# the flag as its last event, when he has already run off.
+CASTLE_TALON_MAP = 'Banc/HyruleCastle/HyruleCastle_Static.bcett.byml.zs'
+CASTLE_TALON = 'Npc_Hylia_Talon_Child'
+CASTLE_TALON_HASH = 5439531180495276262
+CASTLE_TALON_PRESENCE = {'FlagName': 'Talon_AfterWakeUp', 'IsCheckLazy': False, 'IsNegation': True}
+
+
+def castle_talon_index(actors):
+    found = [i for i, actor in enumerate(actors) if actor.get('Hash') == CASTLE_TALON_HASH]
+    if len(found) != 1 or actors[found[0]].get('Gyaml') != CASTLE_TALON or 'Presence' in actors[found[0]]:
+        raise ValueError('Unexpected castle Talon (already patched?).')
+    return found[0]
+
+
+def hide_awake_castle_talon(raw):
+    """Castle map: Talon at the crates only while asleep. Returns (raw, actor index)."""
+    from oot_rando.formats import byml_codec
+    document = byml_codec.load(raw)
+    actors = document['root']['Actors']
+    index = castle_talon_index(actors)
+    actors[index]['Presence'] = dict(CASTLE_TALON_PRESENCE)
+    return byml_codec.dump(document), index
+
+
 # Items the castle hands over (AP names), shuffled elsewhere instead.
 MOVED_ITEMS = ('Zeldas Letter', 'Zeldas Lullaby')
 STEP_PREFIX = 'RandoCastleSkip_'
