@@ -76,7 +76,7 @@ from oot_rando.patching.soul_adapter import RSDB_FILES
 from oot_rando.patching.soul_adapter import build_soul_files
 from oot_rando.patching.soul_adapter import presence_changes
 
-GENERATOR_VERSION = '0.12.29'  # Rupee Mania: economy presets and custom rupee replacements
+GENERATOR_VERSION = '0.12.30'  # keep_minor_when_full recorded (off) in new settings
 ADAPTER_VERSION = 'ap-glitchless-v5'   # v5: progressive tokens (every copy gives the next level)
 ADULT_MAP = MAP.replace('_Child_', '_Adult_')
 # The amiibo menu: given by Kaepora's first field arrival, now never played
@@ -1208,11 +1208,14 @@ def _build_full(nup, dictionaries_, members, settings, raw_maps, sources, read, 
     plan['event_places'] = map_places.event_places(plan['matches'], maps)     # NPC gifts: where the NPC stands
     from oot_rando.patching.repeatable_adapter import (prepare_repeatables, patch_repeatable_sources,
                                      build_repeatable_packs, register_repeatable_flags)
-    repeatables = prepare_repeatables(plan, maps)
+    repeatables = prepare_repeatables(
+        plan, maps, keep_when_full=rando_options.stored_value(settings.full, 'keep_minor_when_full'))
     repeatable_actors = {r['actor'] for r in repeatables}
     plan['repeatables'] = repeatables
     for record in repeatables:
         plan['matches'][record['id']]['tracking_flag'] = record['flag']
+        if record.get('seen_flag'):   # a rupee or heart kept for later (full pouch) has dropped
+            plan['matches'][record['id']]['seen_flag'] = record['seen_flag']
         for row in plan['spoiler']:
             if row['id'] == record['id']:
                 row['reward_actor'] = row['actor']
