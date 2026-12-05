@@ -259,6 +259,10 @@ class CastleFlows(unittest.TestCase):
                     self.assertEqual((step, expression), ('Step01', cs.DOOR_PAST_STEP01))
             self.assertNotIn('Complete', [step for _, step, _ in guarded])
 
+    def test_zelda_met_so_link_can_sleep(self):
+        # LinkSleepInBed offers sleep only once Zelda's courtyard scene has played (03/12).
+        self.assertIs(cs.START_VALUES['HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda'], True)
+
     def test_start_values_are_saved_flags(self):
         from oot_rando.patching.key_adapter import check_start_values
         from oot_rando.patching.quest_guard import check_expressions

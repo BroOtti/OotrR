@@ -153,6 +153,13 @@ class RepeatableSourceTests(unittest.TestCase):
         self.assertIsNone(add_sold_out_board(actors, 0, 3))
         self.assertEqual(len(actors), 2)
 
+    def test_sold_out_board_stays_on_the_shelf_under_a_raised_item(self):
+        # A shelf whose item was raised off the board (item_forms.ground_lift, 04/12).
+        actors = [{'Gyaml': 'Shop_Rando_Item_Medal_Light', 'Hash': 1, 'Translate': [0.0, 2.193, 0.0]}]
+        board = add_sold_out_board(actors, 0, 5, y=2.0)
+        self.assertEqual(board['Translate'][1], 2.0)
+        self.assertEqual(add_sold_out_board([dict(actors[0], Links=[])], 0, 6)['Translate'][1], 2.193)
+
     def test_shop_goods_of_shuffled_slots_are_sold_once(self):
         def good(actor):
             return {'Actor': f'Work/Actor/{actor}.engine__actor__ActorParam.gyml', 'StockNum': -1}

@@ -807,11 +807,13 @@ SOLD_OUT_BOARD = 'Shop_Board_SoldOut'
 BOARD_BACK = 0.25   # vanilla sold-out boards sit about this far behind their shelf
 
 
-def add_sold_out_board(actors, index, ident):
+def add_sold_out_board(actors, index, ident, y=None):
     """Put a native ``Shop_Board_SoldOut`` behind shelf ``actors[index]``, linked to it.
 
     As in the Kokiri shop before the Deku Tree: the shelf's AI tells the board
     linked by ``Reference`` whether it is sold out (board shown or hidden).
+    ``y``: the shelf's height in the original map, when its item was raised off the
+    board (item_forms.ground_lift): the board stays on the shelf.
     """
     shelf = actors[index]
     boards = {int(actor['Hash']) for actor in actors if actor.get('Gyaml') == SOLD_OUT_BOARD}
@@ -821,7 +823,8 @@ def add_sold_out_board(actors, index, ident):
     if ident in used:
         raise ValueError('Sold out board hash collision.')
     rotate = list(shelf.get('Rotate', [0.0, 0.0, 0.0]))
-    x, y, z = shelf['Translate']
+    x, shelf_y, z = shelf['Translate']
+    y = shelf_y if y is None else y
     yaw = rotate[1]
     def f32(value):   # as stored in the map, so that a replay compares equal
         return struct.unpack('<f', struct.pack('<f', value))[0]
@@ -904,7 +907,9 @@ def patch_repeatable_sources(records, maps, raw_maps):
             resource = shelf['resource']
             if resource not in documents:
                 documents[resource] = byml_codec.load(raw_maps.get(resource, maps[resource]['raw']))
-            add_sold_out_board(documents[resource]['root']['Actors'], shelf['index'], shelf['board_hash'])
+            # At the shelf's original height: its item may have been raised (ground_lift).
+            original = maps[resource]['root']['Actors'][shelf['index']]['Translate'][1]
+            add_sold_out_board(documents[resource]['root']['Actors'], shelf['index'], shelf['board_hash'], y=original)
     for resource, document in documents.items():
         raw_maps[resource] = byml_codec.dump(document)
     return sorted(documents)

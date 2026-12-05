@@ -286,6 +286,10 @@
     "rule": "can_use(Iron_Boots) or (Progressive_Scale, 2)",
     "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12): the rupees lie deep by the Water Temple."
    },
+   "LH Outside ZD Rupees Reach": {
+    "rule": "is_child and can_dive",
+    "why": "LH Outside ZD Rupee 1-2 (child map) lie under water beside Ruto's Letter, at its depth (y 125): the bottle's own rule (Mikus64, Discord #map-tracker-bugs, 03/12: shown available without a scale)."
+   },
    "LH Scarecrow Rupee Reach": {
     "rule": "Scarecrow",
     "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): the rupee by the warp pad is reached with the scarecrow."

@@ -732,7 +732,7 @@ LABEL_RULES = (
     (r'^HF East Pond Grotto Rupee \d$', 'HF Southeast Grotto', None),          # guess
     (r'^HF Bush Near ', 'Hyrule Field', None),
     (r'^HF Big Rock Near GV \d$', 'Hyrule Field', 'HF Big Rocks Breakable'),
-    (r'^LH Outside ZD Rupee \d$', 'Lake Hylia', None),
+    (r'^LH Outside ZD Rupee \d$', 'Lake Hylia', 'LH Outside ZD Rupees Reach'),   # under water, like Ruto's Letter
     (r'^LH Scarecrow by Warp Pad Rupee$', 'Lake Hylia', 'LH Scarecrow Rupee Reach'),
     (r'^DMC Lower Rupee \d$', 'DMC Lower Local', None),
     (r'^DMC Big Rock ', 'DMC Upper Local', 'DMC Big Rocks Breakable'),

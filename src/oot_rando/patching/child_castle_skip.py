@@ -14,7 +14,8 @@ Talon woken, Zelda met, Impa's send-off done.
 * **Saved flags.** ``Talon_AfterWakeUp`` and ``HavePlayedEvent.Dm_HrlCastle_0020`` are
   set by Talon's wake-up scene. That scene also clears ``HyruleCastle_IsMalonAppear``,
   so the first Malon is gone. ``HavePlayedEvent.Dm_MelodyGet_Zelda`` is set by
-  Impa's song. Impa's send-off flag (``Dm_HrlField_0020``) is already set at the start
+  Impa's song, ``HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda`` by Zelda's
+  courtyard scene (Link's bed offers sleep only after it). Impa's send-off flag (``Dm_HrlField_0020``) is already set at the start
   of every seed (:data:`oot_rando.patching.story_fixes.CLOCK_FLAG`).
 * **Nothing goes back.** The castle flows still request earlier steps: Kaepora's
   first field talk (``Step02``), the castle scenes (``Step03``, ``Step03_02``) and
@@ -60,6 +61,10 @@ START_VALUES = {
     'HavePlayedEvent.Dm_HrlCastle_0020': True,
     'HyruleCastle_IsMalonAppear': False,
     'HavePlayedEvent.Dm_MelodyGet_Zelda': True,
+    # Zelda's courtyard scene. Link's bed (LinkSleepInBed) reads it three times: unplayed,
+    # Navi only urges him to the Deku Tree and neither sleep (until morning or night) is
+    # offered (Mikus64, Discord, 03/12: no sleeping with child Zelda skipped).
+    'HavePlayedEvent.HyruleCastle_Goto_HyruleCastle_MeetZelda': True,
 }
 # Items the castle hands over (AP names), shuffled elsewhere instead.
 MOVED_ITEMS = ('Zeldas Letter', 'Zeldas Lullaby')
