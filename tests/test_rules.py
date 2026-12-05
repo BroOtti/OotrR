@@ -633,6 +633,18 @@ class N64PotNameTests(unittest.TestCase):
                     self.assertIn(member, logic.location_region)
 
 
+class PotionShopBottleTests(unittest.TestCase):
+    def test_the_bug_bottle_is_a_child_npc_gift(self):
+        """Big Brayn, 05/12: the bottle of the child Market potion shop's bug tutorial is a check."""
+        import re
+        from oot_rando.game.extra_sources import NPC_GIFTS
+        from oot_rando.paths import resource
+        text = resource('logic', 'world', 'remake.json').read_text(encoding='utf-8')
+        self.assertEqual(re.search(r'"Market Potion Shop Bottle": \{\s*"rule": "([^"]+)"', text).group(1), 'is_child')
+        self.assertIn(((), ('Souls|Market Potion Shop Bottle',), 'Npc_Hylia_020_Shop_Child',
+                       (('Event171', 'Item_Bottle'),)), NPC_GIFTS)
+
+
 class BigPoeSameRuleTests(unittest.TestCase):
     def test_both_rewards_share_the_sheet_rule(self):
         import re

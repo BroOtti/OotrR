@@ -515,6 +515,12 @@
     "why": "The Poe collector's 1st reward (the bottle, Event329: flow read 01/12). Team sheet (Token and Check naming): Adult and Epona and Bow; plus a bottle to carry the Big Poes (Ryan, 01/12). Same rule as Market 10 Big Poes, whatever the count."
    }
   },
+  "Market Potion Shop": {
+   "Market Potion Shop Bottle": {
+    "rule": "is_child",
+    "why": "The remake's bug-catching bottle (Npc_Hylia_020_Shop_Child Event171, flow read 05/12): the child Market potion shop keeper hands over a bottle to catch his bug (then refills it with a Red Potion, Event172). Big Brayn's request, Ryan 05/12: child in the Market potion shop (the exit rule already asks a child)."
+   }
+  },
   "DMC Hammer Grotto": {
    "DMC Lower Grotto Chest": {
     "rule": "can_use(Goron_Tunic)",

@@ -305,6 +305,10 @@ NPC_GIFTS = (
     # rupee at the 10th (the AP location; big_poe_count).
     ((), ('Souls|Market Big Poes 1st Reward',), 'Npc_Hylia_048_BottleShop', (('Event329', 'Item_Bottle'),)),
     (('Market 10 Big Poes',), (), 'Npc_Hylia_048_BottleShop', (('Event330', 'Obj_Rupee_Gold'),)),
+    # The child Market potion shop's bug tutorial (a remake reward, flow read 05/12): Event171
+    # gives the empty bottle the bug is caught in; Event172 later fills that bottle with a
+    # Red Potion (a refill, left as it is).
+    ((), ('Souls|Market Potion Shop Bottle',), 'Npc_Hylia_020_Shop_Child', (('Event171', 'Item_Bottle'),)),
     (('LLR Talons Chickens',), (), 'Minigame_FindOutCucco', (('Event23', 'Item_Bottle_Milk'),)),
     (('Kak 10 Gold Skulltula Reward',), (), 'GatheringTokenGold', (('Event398', 'Item_Wallet_Medium'),)),
     (('Kak 20 Gold Skulltula Reward',), (), 'GatheringTokenGold', (('Event75', 'Item_AgonyStone'),)),
