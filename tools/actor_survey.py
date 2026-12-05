@@ -59,6 +59,11 @@ def main():
             path = f'Banc/{args.layout}_{kind}.bcett.byml.zs'
             if path not in members:
                 lines.append(f'== {path}: not in the game')
+                word = args.layout.split('/')[-1].lower()
+                near = sorted(m for m in members if m.startswith('Banc/') and word in m.lower()
+                              and m.endswith('.bcett.byml.zs'))
+                for m in near[:40]:
+                    lines.append('   did you mean: ' + m)
                 continue
             root = Byml(decompress(nup.read(members[path]), dicts)).root
             lines.append(f'== {path}')
