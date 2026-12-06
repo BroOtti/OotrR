@@ -286,6 +286,10 @@
     "rule": "can_use(Iron_Boots) or (Progressive_Scale, 2)",
     "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12): the rupees lie deep by the Water Temple."
    },
+   "LH Outside ZD Rupees Reach": {
+    "rule": "is_child and can_dive",
+    "why": "LH Outside ZD Rupee 1-2 (child map) lie under water beside Ruto's Letter, at its depth (y 125): the bottle's own rule (Mikus64, Discord #map-tracker-bugs, 03/12: shown available without a scale)."
+   },
    "LH Scarecrow Rupee Reach": {
     "rule": "Scarecrow",
     "why": "Remake check left \"logic unknown\" by the whole-area rule (Ryan, 01/12: clear them all): the rupee by the warp pad is reached with the scarecrow."
@@ -509,6 +513,12 @@
    "Market Big Poes 1st Reward": {
     "rule": "is_adult and can_ride_epona and Bow and has_bottle",
     "why": "The Poe collector's 1st reward (the bottle, Event329: flow read 01/12). Team sheet (Token and Check naming): Adult and Epona and Bow; plus a bottle to carry the Big Poes (Ryan, 01/12). Same rule as Market 10 Big Poes, whatever the count."
+   }
+  },
+  "Market Potion Shop": {
+   "Market Potion Shop Bottle": {
+    "rule": "is_child",
+    "why": "The remake's bug-catching bottle (Npc_Hylia_020_Shop_Child Event171, flow read 05/12): the child Market potion shop keeper hands over a bottle to catch his bug (then refills it with a Red Potion, Event172). Big Brayn's request, Ryan 05/12: child in the Market potion shop (the exit rule already asks a child)."
    }
   },
   "DMC Hammer Grotto": {

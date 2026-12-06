@@ -216,6 +216,12 @@ OPTION_TIPS = {
                      'To be confirmed in game.',
     'chicken_count': 'The cucco lady in Kakariko gives her reward once this many of her cuccos are back in the '
                      'pen (vanilla: 7). Her lines name the new number. To be confirmed in game.',
+    'keep_minor_when_full': 'Repeatable sources such as trees, rocks, pots, crates and bushes keep their rupees '
+                            'and recovery hearts (and ammunition) if your wallet, hearts or ammo are full: break '
+                            'them again later to get the reward. Off (default): the location is done once you '
+                            'collect the reward, even if it is wasted; one you leave on the ground comes back '
+                            'with the source. The tracker\'s "Check off saved rupees and hearts" ticks saved '
+                            'ones off anyway.',
     'free_scarecrow': "No need to learn Scarecrow's Song: take the ocarina out where a scarecrow can appear "
                       'and he comes. Once he stands there, the ocarina plays as usual. In logic, scarecrow '
                       'spots need only the ocarina. To be confirmed in game.',
@@ -244,7 +250,8 @@ SETTING_GROUPS = (
       'shuffle_quest_rewards', 'shuffle_boss_rewards', 'shuffle_great_fairies', 'shuffle_song_items',
       'shopsanity', 'shuffle_scrubs']),
     ('Pots, crates and scenery', 'The first item of each source is shuffled, then the vanilla loot.',
-     ['shuffle_pots', 'shuffle_crates', 'shuffle_beehives', 'shuffle_bushes', 'shuffle_rocks', 'shuffle_trees']),
+     ['shuffle_pots', 'shuffle_crates', 'shuffle_beehives', 'shuffle_bushes', 'shuffle_rocks', 'shuffle_trees',
+      'keep_minor_when_full']),
     ('Dungeon contents', '',
      ['shuffle_mapcompass', 'shuffle_smallkeys', 'key_rings', 'key_rings_list', 'shuffle_bosskeys']),
     ('Enemy souls', '', ['shuffle_enemy_spawns']),
@@ -1662,6 +1669,13 @@ class Application(PartiesPage):
         self.show_unshuffled = tk.BooleanVar(value=bool(self.app_state.get('show_unshuffled', False)))
         ttk.Checkbutton(top, text='Show unshuffled checks', variable=self.show_unshuffled,
                         command=self.toggle_unshuffled).pack(side='right', padx=(0, 14))
+        self.check_off_saved = tk.BooleanVar(value=self.app_state.get('check_off_saved', True) is not False)
+        saved_box = ttk.Checkbutton(top, text='Check off saved rupees and hearts', variable=self.check_off_saved,
+                                    command=self.toggle_check_off_saved)
+        saved_box.pack(side='right', padx=(0, 14))
+        theme.Tooltip((saved_box,), 'Locations are checked off from the tracker even if the rupee or heart '
+                      'has been saved for later (full wallet or hearts) when you check it for the first time. '
+                      'New seeds only.', self.fonts)
         filters = self.tracker_filters = self.buttons(box, pady=(0, 12))
         self.counters = {}
         # The counters are the filters of the location list; each wears the mark of its rows.
@@ -3044,6 +3058,8 @@ class Application(PartiesPage):
             self.tracker = TrackerSession(self.artifact, self.slot.get(), save_path=self.save_path.get(),
                                           live=live, manual_directory=manual_directory)
             self.tracker.twins = {row['id']: row['twin'] for row in self.current_checks if row.get('twin')}
+            if hasattr(self, 'check_off_saved'):
+                self.tracker.check_off_saved = self.check_off_saved.get()
             self.spot_flags(refresh=False)
             if self.party_context:
                 imported = self.party_library.folder(self.party_context['id']) / 'imported-tracker.json'
@@ -3071,6 +3087,13 @@ class Application(PartiesPage):
         from oot_rando.tracker.map_model import shown_region
         return [dict(row, region=shown_region(row['region'])) if shown_region(row.get('region')) != row.get('region')
                 else row for row in rows]
+
+    def toggle_check_off_saved(self):
+        """Tracker and Map Tracker: a rupee or heart kept for later (full pouch) ticks its location."""
+        self.write_app_state(check_off_saved=bool(self.check_off_saved.get()))
+        if self.tracker:
+            self.tracker.check_off_saved = self.check_off_saved.get()
+            self.refresh_tracker()
 
     def toggle_unshuffled(self):
         """Tracker and Map Tracker: show or hide the checks this seed leaves as they are."""

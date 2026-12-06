@@ -91,6 +91,13 @@ GROUND_LIFT = {WORLD_TEMPLATE: 0.25}
 # plus LIFT_MARGIN. Lowest point (ActorInfo ModelAabbMin.Y) of the item models
 # reaching more than 0.02 below their origin; any other starts at the ground.
 LIFT_MARGIN = 0.05
+# Lowest lift of a pickup built on the token (see ground_lift).
+MIN_WORLD_LIFT = GROUND_LIFT[WORLD_TEMPLATE]
+# Clearance above a shelf board for a shop item raised by its model (see ground_lift).
+SHELF_MARGIN = 0.01
+# Models lifted on a shelf only (in the world, GROUND_LIFT already raises them): the gold
+# token reaches 0.14 below its origin (see GROUND_LIFT), sunk into the shelf (Discord, 04/12).
+SHELF_BOTTOM = {'Item_Token_Gold': -0.14}
 MODEL_BOTTOM = {
     'Item_AgonyStone': -0.046, 'Item_Arrow_Fire': -0.235, 'Item_Arrow_Ice': -0.228, 'Item_Arrow_Light': -0.377,
     'Item_Arrow_Normal': -0.043, 'Item_Bomb': -0.120, 'Item_Boomerang': -0.031, 'Item_Bottle': -0.088,
@@ -149,11 +156,24 @@ def ground_lift(before, after):
         return 0.0
     if after in GROUND_LIFT:
         return GROUND_LIFT[after]
+    if after.startswith(SHOP_PREFIX):
+        # A shelf holds its item by the origin, where the shop's own wares (and the arrow
+        # bundle copied for them) start at the bottom: a centred item model hung through
+        # the board, half under the shelf (medallions, maps: Discord, 04/12). Raised by
+        # how far its model hangs below its origin.
+        model = model_of(canonical_of(after))
+        bottom = MODEL_BOTTOM.get(model, SHELF_BOTTOM.get(model))
+        return 0.0 if bottom is None else round(-bottom + SHELF_MARGIN, 3)
     if not after.startswith((WORLD_PREFIX, WATER_PREFIX)):
         return 0.0
     bottom = MODEL_BOTTOM.get(model_of(canonical_of(after)))
     # Scaled about its origin (world_scale), the model reaches lower still.
-    return 0.0 if bottom is None else round(-bottom * world_scale(after) + LIFT_MARGIN, 3)
+    height = 0.0 if bottom is None else round(-bottom * world_scale(after) + LIFT_MARGIN, 3)
+    # Never lower than the gold token they are built on: the pickup is touched about its
+    # origin, and a spot partly sunk in a slope (KF Bean Platform Rupee 4, 0.2 below the
+    # others) held a Key Ring (no lift) and Ruto's Letter (0.17) that only the Hookshot
+    # could reach, where the token (0.25) and native pickups were picked up (Discord, 02/12).
+    return max(height, MIN_WORLD_LIFT)
 
 
 # Some key items placed in the world on the gold token are much smaller than it

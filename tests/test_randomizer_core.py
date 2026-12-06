@@ -67,7 +67,8 @@ class SettingsTests(unittest.TestCase):
                 Settings.from_dict(dict(base, custom_rupee_replacements=invalid)).validate()
 
     def test_require_all_keeps_the_identity_of_seeds_made_before_the_option(self):
-        settings = full_settings(spiritual_stones='all')
+        # Such a seed also kept rupees and hearts for a full pouch (keep_minor_when_full).
+        settings = full_settings(spiritual_stones='all', keep_minor_when_full=True)
         self.assertEqual(settings.full['spiritual_stones'], 'all')
         self.assertNotIn('spiritual_stones', settings.to_dict()['full'])
         self.assertEqual(settings_identity(settings, generator_version='0.12.0'), BEFORE_SPIRITUAL_STONES)
