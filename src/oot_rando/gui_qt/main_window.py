@@ -543,7 +543,7 @@ class RandomizerWindow(QMainWindow):
         if not norm:
             return ""
         p = Path(norm)
-        if p.name.upper() == TITLE or (p.name.lower() == "mods" and pc_port.is_port_folder(p.parent)):
+        if p.name.upper() == TITLE or pc_port.is_port_mods_dir(p) or pc_port.is_profile_mods_dir(p):
             return norm
         info = pc_port.resolve_longshot_update(norm)
         if info["status"] == "choose_channel":

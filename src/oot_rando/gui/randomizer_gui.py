@@ -854,16 +854,21 @@ class Application(PartiesPage):
             ok, text = True, f'Game file found ({size:.1f} GB).'
         self.nup_check.configure(text=('\u2713 ' if ok else '\u2715 ') + text, style='Ok.TLabel' if ok else 'Bad.TLabel')
         mods = self.mods.get().strip()
-        where = ('PC port: the mods folder next to the game exe (Hookshot, Longshot…). Emulator: the title '
-                 f'folder {TITLE} in its load folder.')
+        where = ('PC port: the mods folder next to the game exe (Hookshot, Longshot…), or of a Longshot '
+                 f'launcher profile. Emulator: the title folder {TITLE} in its load folder.')
         if not mods:
             ok, text = False, 'Choose where seeds go. ' + where
         else:
             try:
                 folder = validate_mod_directory(mods)
                 ok = True
-                text = (f'PC port: {folder.parent.name}/mods. Each seed gets its own sub-folder.'
-                        if folder.name.lower() == 'mods' else f'Emulator title folder ({TITLE}).')
+                if folder.name.lower() != 'mods':
+                    text = f'Emulator title folder ({TITLE}).'
+                elif pc_port.is_longshot_profile_folder(folder.parent):
+                    text = (f'Longshot profile "{pc_port.longshot_profile_name(folder.parent)}": mods. '
+                            'Each seed gets its own sub-folder.')
+                else:
+                    text = f'PC port: {folder.parent.name}/mods. Each seed gets its own sub-folder.'
                 if not folder.exists():
                     text += ' The folder is created at the first installation.'
             except ValueError:
@@ -1981,7 +1986,8 @@ class Application(PartiesPage):
         """A folder picked with Browse…: a port folder becomes its mods, a Longshot root or channel
         folder becomes the mods of the build to use; anything else is kept."""
         folder = pc_port.normalize_port_mods_dir(raw_path)
-        if not folder or Path(folder).name.upper() == TITLE or pc_port.is_port_mods_dir(folder):
+        if (not folder or Path(folder).name.upper() == TITLE or pc_port.is_port_mods_dir(folder)
+                or pc_port.is_profile_mods_dir(folder)):
             return folder
         return self.resolve_longshot_mods(folder) or folder
 

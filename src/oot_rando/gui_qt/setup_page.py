@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from oot_rando import __version__, desktop_shortcuts, native_dialogs, updater
+from oot_rando import __version__, desktop_shortcuts, native_dialogs, pc_port, updater
 from oot_rando.gui_qt.state import QtAppState
 from oot_rando.gui_qt.theme_qt import COLORS
 from oot_rando.randomizer.mods_folder import validate_mod_directory
@@ -372,8 +372,8 @@ class SetupPage(QWidget):
 
         mods = self.mods_edit.text().strip()
         where = (
-            "PC port: the mods folder next to the game exe (Hookshot, Longshot…). "
-            f"Emulator: the title folder {TITLE} in its load folder."
+            "PC port: the mods folder next to the game exe (Hookshot, Longshot…), or of a Longshot "
+            f"launcher profile. Emulator: the title folder {TITLE} in its load folder."
         )
         if not mods:
             ok, text = False, "Choose where seeds go. " + where
@@ -381,11 +381,15 @@ class SetupPage(QWidget):
             try:
                 folder = validate_mod_directory(mods)
                 ok = True
-                text = (
-                    f"PC port: {folder.parent.name}/mods. Each seed gets its own sub-folder."
-                    if folder.name.lower() == "mods"
-                    else f"Emulator title folder ({TITLE})."
-                )
+                if folder.name.lower() != "mods":
+                    text = f"Emulator title folder ({TITLE})."
+                elif pc_port.is_longshot_profile_folder(folder.parent):
+                    text = (
+                        f'Longshot profile "{pc_port.longshot_profile_name(folder.parent)}": mods. '
+                        "Each seed gets its own sub-folder."
+                    )
+                else:
+                    text = f"PC port: {folder.parent.name}/mods. Each seed gets its own sub-folder."
                 if not folder.exists():
                     text += " The folder is created at the first installation."
             except ValueError:

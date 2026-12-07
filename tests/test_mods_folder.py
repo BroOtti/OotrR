@@ -88,6 +88,32 @@ class ServiceTests(unittest.TestCase):
                     validate_mod_directory(invalid)
             self.assertFalse(mods.exists())
 
+    def test_mod_target_accepts_longshot_launcher_profiles(self):
+        from oot_rando import pc_port
+        from oot_rando.tracker.auto_tracker import save_roots
+        with tempfile.TemporaryDirectory() as directory:
+            profiles = Path(directory) / 'longshot' / 'profiles'
+            started = profiles / 'p-003c541e'      # started once: mods/ and saves/ exist
+            (started / 'mods').mkdir(parents=True)
+            (started / 'saves' / 'save').mkdir(parents=True)
+            (started / 'profile.json').write_text(json.dumps({'name': 'Randomizer', 'v': 1}), encoding='utf-8')
+            fresh = profiles / 'p-022f9447'        # just created in the launcher: no mods/ yet
+            fresh.mkdir()
+            (fresh / 'profile.json').write_text(json.dumps({'name': 'Test', 'v': 1}), encoding='utf-8')
+            for profile in (started, fresh):
+                with self.subTest(profile=profile.name):
+                    self.assertEqual(validate_mod_directory(profile / 'mods'), (profile / 'mods').resolve())
+                    self.assertTrue(pc_port.is_profile_mods_dir(profile / 'mods'))
+                    self.assertEqual(pc_port.normalize_port_mods_dir(profile), str(profile / 'mods'))
+            self.assertFalse((fresh / 'mods').exists())
+            self.assertEqual(pc_port.longshot_profile_name(started), 'Randomizer')
+            (fresh / 'profile.json').write_text('{broken', encoding='utf-8')
+            self.assertEqual(pc_port.longshot_profile_name(fresh), 'p-022f9447')
+            self.assertIn(started / 'saves' / 'save', save_roots(started / 'mods'))
+            for invalid in (started, started / 'saves', profiles / 'mods'):
+                with self.subTest(path=invalid), self.assertRaises(ValueError):
+                    validate_mod_directory(invalid)
+
     def test_generate_in_mods_writes_the_seed_there_and_archives_the_previous(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

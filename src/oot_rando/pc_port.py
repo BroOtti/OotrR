@@ -7,6 +7,7 @@ the exe's name: a folder holding ``image.bin`` and ``romfs`` is a port, and a ru
 the port when its exe sits in such a folder (or carries one of the known names). Longshot also
 has a native Linux build: the same folder, with ``bin/longshot`` (no '.exe').
 """
+import json
 import os
 import re
 from pathlib import Path
@@ -144,6 +145,38 @@ def is_port_mods_dir(path):
     """True when ``path`` is the ``mods`` folder of a built port."""
     path = Path(path)
     return path.name.lower() == 'mods' and is_port_folder(path.parent)
+
+
+# Longshot's launcher (2.x) keeps the game's data per profile, apart from the builds:
+# ``<data>/longshot/profiles/<id>/`` holds ``profile.json``, ``mods/``, ``saves/save/`` and
+# ``settings/``. A new profile has no ``mods/`` until the launcher (or a seed) creates it.
+PROFILE_FILE = 'profile.json'
+
+
+def is_longshot_profile_folder(folder):
+    """True when ``folder`` is a Longshot launcher profile (it holds ``profile.json``)."""
+    if not folder:
+        return False
+    try:
+        return (Path(folder) / PROFILE_FILE).is_file()
+    except OSError:
+        return False
+
+
+def is_profile_mods_dir(path):
+    """True when ``path`` is the ``mods`` folder of a Longshot launcher profile."""
+    path = Path(path)
+    return path.name.lower() == 'mods' and is_longshot_profile_folder(path.parent)
+
+
+def longshot_profile_name(folder):
+    """The name the launcher shows for a profile folder, else the folder's own name."""
+    folder = Path(folder)
+    try:
+        name = json.loads((folder / PROFILE_FILE).read_text(encoding='utf-8')).get('name')
+    except (OSError, ValueError, AttributeError):
+        name = None
+    return name.strip() if isinstance(name, str) and name.strip() else folder.name
 
 
 def _port_mtime(folder):
@@ -291,12 +324,15 @@ def resolve_longshot_update(current_path):
 
 
 def normalize_port_mods_dir(path):
-    """A picked folder, cleaned; a picked port folder (image.bin + romfs/) becomes its ``mods``."""
+    """A picked folder, cleaned; a picked port folder (image.bin + romfs/) or Longshot launcher
+    profile folder becomes its ``mods``."""
     raw = str(path or '').strip()
     if not raw:
         return ''
     folder = Path(os.path.normpath(os.path.expanduser(raw)))
-    return str(folder / 'mods') if is_port_folder(folder) else str(folder)
+    if is_port_folder(folder) or is_longshot_profile_folder(folder):
+        return str(folder / 'mods')
+    return str(folder)
 
 
 def resolve_stale_port_subpath(stale_path, old_mods, new_mods):

@@ -11,7 +11,7 @@ from oot_rando.randomizer.artifact import read_artifact
 from oot_rando.tracker.manual_tracker import ManualTracker
 from oot_rando.formats.save_file import load_snapshot
 from oot_rando.paths import state_dir
-from oot_rando.pc_port import KNOWN_EXES, port_exe
+from oot_rando.pc_port import KNOWN_EXES, is_longshot_profile_folder, port_exe
 from oot_rando.game.remake_world import ZONE_LABELS
 from oot_rando.patching.key_adapter import dungeon_keys
 from oot_rando.patching.soul_adapter import soul_name
@@ -486,6 +486,10 @@ def save_roots(hookshot_root=None, mods=None):
             root = root.parent
         roots.append(root / 'user' / 'save')
         roots.append(root / 'user' / 'save-work')
+        if is_longshot_profile_folder(root):
+            # Longshot launcher profile: ``profiles/<id>/saves/save``.
+            roots.append(root / 'saves' / 'save')
+            roots.append(root / 'saves' / 'save-work')
         try:
             from oot_rando import pc_port
             layout = pc_port.longshot_layout_root(root)

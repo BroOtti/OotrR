@@ -179,7 +179,8 @@ class QtAppState(QObject):
                     self.mods = str(rec["mods_dir"])
                     changed = True
 
-            if not self.mods or not Path(self.mods).is_dir():
+            # A new Longshot launcher profile has no mods/ yet: it is still the player's choice.
+            if not self.mods or not (Path(self.mods).is_dir() or pc_port.is_profile_mods_dir(self.mods)):
                 cand = _mods_dir_from_midna_config() or _default_eden_mods_dir()
                 if cand and Path(cand).is_dir():
                     self.mods = pc_port.normalize_port_mods_dir(cand)
